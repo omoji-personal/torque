@@ -995,11 +995,14 @@ def _overlay_upgrade(args: argparse.Namespace) -> int:
         _print_json(report)
     else:
         print(overlay.summary(report, args.path))
-        hooks = _hook_lines(report.get("hooks", []), report["mode"], args.path)
+        rows = report.get("hooks", [])
+        hooks = _hook_lines(rows, report["mode"], args.path)
         if hooks:
             print("\n".join(hooks))
+        if any(row["status"] == "to_convert" or (row["status"] == "missing" and report["mode"] == "build-only")
+               for row in rows):
             print("The overlay upgrade does not write hooks; " + ws.command_text(
-                ["torque", "workspace", "upgrade", args.path]) + " wires them.")
+                ["torque", "workspace", "upgrade", args.path]) + " does.")
     return 3 if report["failed"] else 0
 
 
