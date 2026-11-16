@@ -249,9 +249,6 @@ def _plan(root: Path, root_fd, mode: str) -> tuple[_Plan, dict]:
 
     # Overlay files at paths Torque does not ship (firm and client additions placed in the overlay).
     for path in sorted(set(overlay) - set(bundle) - previous):
-        local = plan.read(path)
-        if dropped(path, local):
-            continue
         from_overlay(path, None)
     # Additions the overlay held last run whose overlay file was deleted.
     for path in sorted(set(state["applied"]) - set(overlay) - set(bundle) - previous):

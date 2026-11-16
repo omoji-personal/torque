@@ -135,6 +135,30 @@ def test_overlay_addition_is_applied_at_its_host_path(workspace):
     assert rows(report, "reapplied") == [".claude/rules/firm.md"]
 
 
+def test_an_overlay_addition_whose_file_is_deleted_leaves_its_host_path(workspace):
+    root, _package = workspace
+    put(root, "overlay/claude/rules/firm.md", "# Firm rule\n")
+    overlay.upgrade(root)
+    (root / "overlay" / "claude" / "rules" / "firm.md").unlink()
+    report = overlay.upgrade(root)
+    assert rows(report, "removed") == [".claude/rules/firm.md"]
+    assert not (root / ".claude" / "rules" / "firm.md").exists()
+
+
+def test_old_claude_code_recipe_names_go_when_untouched_and_stay_when_edited(workspace):
+    root, package = workspace
+    put(package, "data/commands/help.md", "---\ndescription: Help recipe\n---\n\nhelp v1\n")
+    put(package, "data/commands/status.md", "---\ndescription: Status recipe\n---\n\nstatus v1\n")
+    put(root, ".claude/commands/help.md", "---\ndescription: Help recipe\n---\n\nhelp v1\n")  # as a21 installed it
+    put(root, ".claude/commands/status.md", "---\ndescription: Status recipe\n---\n\nstatus v1, edited\n")
+    report = overlay.upgrade(root)
+    assert rows(report, "removed") == [".claude/commands/help.md"]
+    assert set(rows(report, "added")) >= {".claude/commands/torque-help.md", ".claude/commands/torque-status.md"}
+    assert "edited" in read(root, ".claude/commands/status.md")
+    assert [row["reason"] for row in report["rows"] if row["path"] == ".claude/commands/status.md"] == [
+        "no_longer_shipped"]
+
+
 def test_a_file_no_longer_shipped_is_removed_when_unchanged_and_kept_when_edited(workspace):
     root, package = workspace
     edited = read(root, RULE) + "kept\n"
