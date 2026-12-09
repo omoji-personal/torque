@@ -122,10 +122,10 @@ One package lesson, observed in a developer org:
   fail on every insert. Edit managed records in Setup; remove a stray copy with a
   destructive deploy. Check: query the type for duplicate DeveloperName values.
 
-The platform lessons that used to be listed here apply to every org and moved: a handled
-fault that saves part of a collection, subflow faults, date conversion in GMT and debug runs
-that commit are in `salesforce-flow/references/gotchas.md` (items 1, 3, 4 and 6); a new
-field with no field access is in `salesforce-build/references/access-and-sharing.md`.
+Platform gotchas that apply to every org: a handled fault that saves part of a collection,
+subflow faults, date conversion in GMT and debug runs that commit are items 1, 3, 4 and 6 of
+`salesforce-flow/references/gotchas.md`; a new field with no field access is section 1 of
+`salesforce-build/references/access-and-sharing.md`.
 
 ## Surfaces
 
