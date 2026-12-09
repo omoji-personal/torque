@@ -26,7 +26,7 @@ work through delivery".
   `sf org generate password`, `sf org login`, `sf org list`, `sf alias list`.
   The gate refuses them, with or without an approval. To check which org an
   alias points to, run
-  `sf data query --query "SELECT Id, Name, IsSandbox, OrganizationType FROM Organization" --target-org ALIAS`
+  `sf data query --query "SELECT Id, Name, IsSandbox, OrganizationType FROM Organization" --target-org ALIAS --json`
   (metadata consent covers it).
 - Before running a script or any program the gate cannot check, tell the
   consultant whether it reaches an org and what it does; the host will ask them.

@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / "floor" / "AGENTS-floor.md"
 MAX_LINES = 60
 # Characters, markers included. Measured 7,487 for version 1 with the record-basis options and
-# the permission-set line (about 1,870 tokens at four characters each). 7,500 keeps the init AGENTS.md under 8 KB, a quarter of the
+# the permission-set line (about 1,870 tokens at four characters each); 7,493 for version 2. 7,500 keeps the init AGENTS.md under 8 KB, a quarter of the
 # 32 KiB Codex adds; past it, a line has to be cut before one is added.
 MAX_CHARS = 7_500
 MAX_LINE = 200
@@ -236,7 +236,8 @@ def test_upgrade_appends_to_a_file_without_markers_and_keeps_its_bytes(firm):
     assert code == 0
     # One line for what was done, one that the file's own instructions now sit beside the block.
     assert [line for line in out.splitlines() if "AGENTS.md" in line] == [
-        "Appended: the Torque block (version 1) at the end of AGENTS.md, which had none; your text above it "
+        f"Appended: the Torque block (version {ws.floor_block()[1]}) at the end of AGENTS.md, which had none; "
+        "your text above it "
         "is unchanged.", cli.OWN_TEXT_NOTE]
     raw = (firm / "AGENTS.md").read_bytes()
     assert raw.startswith(own.encode("utf-8") + b"\r\n\r\n<!-- torque:floor:begin ")

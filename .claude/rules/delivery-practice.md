@@ -17,8 +17,8 @@
 - Track asynchronous work by its exact job ID, then inspect and verify the result.
   Do not claim success from a queued job or substitute whichever job ran most recently.
 
-Ordinary operational errors and real capability limitations still need resolution.
-They are not reasons to restore the retired Torque enforcement system.
+Ordinary operational errors and real capability limitations still need resolution;
+do not add enforcement beyond the mode rules.
 
 In a build-only or connected workspace, the mode's own rule file (`build-only.md` or
 `production-approval.md`) takes precedence over this rule.

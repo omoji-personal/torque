@@ -1,11 +1,11 @@
-<!-- torque:floor:begin 1 -->
+<!-- torque:floor:begin 2 -->
 ## Torque: how to work in this workspace
 
 `torque workspace upgrade .` replaces this block; put firm instructions outside the markers.
 
 ### Start and finish
-- Work only for the client or initiative the consultant named. Start with `torque context --workspace . --client NAME`: it prints that client's notes, recent sessions and lessons from earlier work.
-- If `.claude/rules/` holds `build-only.md` or `production-approval.md`, read it first: that mode's rules come first.
+- Work only for the client or initiative the consultant named. Start with `torque context --workspace . --client NAME`: it prints the client's notes, recent sessions and earlier lessons.
+- If `rules/` in `.claude/` or `.agents/` holds `build-only.md` or `production-approval.md`, read it first: its rules win.
 - For a task with a recipe (validate a change, save a session, hand over), find it with `torque workflows list --workspace .` and read it with `torque workflows show NAME --workspace .` first.
 - Keep client files in `clients/SLUG/`. Internal work: `torque initiative add NAME --workspace .`, then `--initiative SLUG` in place of `--client`; its files go in `initiatives/SLUG/`.
 - When work changed or checked something, record it before you stop: `torque session add --workspace . --client NAME --summary TEXT --status prepared|executed|verified|incomplete|accepted`.
@@ -14,7 +14,8 @@
 - Mark one that helped: `torque lesson helpful ID --workspace . --client NAME`; one that is wrong: `torque lesson stale ID --reason TEXT --workspace . --client NAME`.
 
 ### Standing rules
-- Use only the named org; before consequential work resolve its alias once per session and reuse it: `sf data query --query "SELECT Id, Name, IsSandbox FROM Organization" --target-org ALIAS --json`.
+- Use only the named org.
+- Before consequential work resolve the alias once per session: `sf data query --query "SELECT Id, Name, IsSandbox, OrganizationType FROM Organization" --target-org ALIAS --json`.
 - Never print, paste or save a credential, access token, session id or sign-in address. Do not run `sf org display`, `sf org open --url-only` or `sf org auth show-*`.
 - Retrieve current metadata before you change a component and keep it as the baseline. Deploy only what you changed; in an org others also change, retrieve and compare again just before deploying.
 - Run a check-only deploy (`--dry-run --json`, saved to a file) before every real deploy. Never pipe a Salesforce command through a filter: the pipe hides its exit code.
@@ -40,13 +41,13 @@
 - In Apex and components, put what the admin should change in configuration (custom metadata, labels); a value in a flow or validation rule is already theirs. Note what was built and why.
 
 ### Read this file first (each is in this workspace)
-- Before you create or change any metadata other than a flow (fields, pages, Apex and more): read `.agents/skills/salesforce-build/SKILL.md`.
+- Before you create or change metadata other than a flow (fields, pages, Apex): read `.agents/skills/salesforce-build/SKILL.md`.
 - Before any flow work (build, change, review, debug, or saying when a flow runs): read `.agents/skills/salesforce-flow/SKILL.md`.
 - For discovery, a design decision, testing or UAT, a migration, a release, a hand-over, support or an estimate: read `.agents/skills/salesforce-delivery/SKILL.md`.
 - When asked to review or sign off a design or an org: read `.agents/skills/salesforce-architecture-review/SKILL.md`.
 - Before you write or fix a query: read `.agents/skills/salesforce-soql-review/SKILL.md`.
 - Before deploying changed Apex, Lightning components or flows: read `.agents/skills/salesforce-code-analyzer-review/SKILL.md`.
-- In an org with the `npsp`, `npe01`, `pmdm` or `outfunds` namespace: read `.agents/skills/salesforce-npsp/SKILL.md`.
+- In an org with the `npsp`, `npe01`, `npo02`, `npe03`, `pmdm` or `outfunds` namespace: read `.agents/skills/salesforce-npsp/SKILL.md`.
 - In an org with `GiftTransaction` (Nonprofit Cloud): read `.agents/skills/salesforce-nonprofit-cloud/SKILL.md`.
 
 ### Which command, when

@@ -2,7 +2,7 @@
 
 This file is the single source of instructions for any coding agent working on this
 repository (Claude Code, Codex, Gemini CLI, Cursor or others). Tool-specific files only
-point here.
+point here: `CLAUDE.md` and `GEMINI.md` import it.
 
 ## What this repo is
 
@@ -29,7 +29,7 @@ Necessary public attribution, license notices and dependency provenance are reta
 ## Agent assets, by tool
 
 - Workflow recipes: `torque workflows list` and `torque workflows show NAME` work for any agent. Claude Code also reads them as `.claude/commands/`.
-- Skills: `.agents/skills/` (read by agents that support the shared skills folder); workspaces get the same skills in `.claude/skills/`. List: `docs/skills.md`.
+- Skills: `.agents/skills/` (read by agents that support the shared skills folder); workspaces get the same skills in `.claude/skills/` and `.agents/skills/`. List: `docs/skills.md`.
 - Standing rules: `.claude/rules/*.md` are plain Markdown; any agent should read them before client work.
 - Worker roles: `.claude/agents/*.md` are plain role descriptions any agent can follow.
 - Antigravity (`agy`) reads `.agents/` only. A workspace gets the rules, recipes (as skills and slash commands) and worker roles there in its format, derived at `init` and `upgrade` by `src/torque/antigravity.py`; nothing for it is generated in this repository. See `docs/workspace-upgrades.md`.
