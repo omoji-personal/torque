@@ -19,11 +19,11 @@ Architectural constraints (discovered the hard way during v7.15.0 design):
    operator may not have `gemini` installed. dispatcher emits
    GEMINI_UNAVAILABLE with screenshot paths so operator can review manually.
 
-3. **Server-side capacity exhaustion**: `gemini-3-pro-preview` and
-   `gemini-2.5-pro` periodically return 500/MODEL_CAPACITY_EXHAUSTED from
-   Google's CodeAssist endpoint (NOT a per-user quota). Module walks a
-   fallback chain and emits MODELS_EXHAUSTED with the staged path retained
-   for retry if every model 500s.
+3. **Server-side capacity exhaustion**: a model can return
+   500/MODEL_CAPACITY_EXHAUSTED from Google's CodeAssist endpoint (NOT a
+   per-user quota). Module walks a fallback chain (jsc_common.models;
+   TORQUE_GEMINI_MODELS overrides it) and emits MODELS_EXHAUSTED with the
+   staged path retained for retry if every model 500s.
 
 4. **Anti-hallucination**: prompt forbids speculation. Each finding MUST
    cite a coordinate region or visible text. Findings without evidence are
@@ -32,6 +32,7 @@ Architectural constraints (discovered the hard way during v7.15.0 design):
 
 from __future__ import annotations
 from jsc_common.workspace import workspace_root, state_dir
+from jsc_common.models import DEFAULT_GEMINI_MODELS, gemini_models
 
 import hashlib
 import json
@@ -50,11 +51,8 @@ except ImportError:
     run_tool = subprocess.run
 
 
-DEFAULT_MODEL_CHAIN = (
-    "gemini-3-pro-preview",
-    "gemini-3-flash-preview",
-    "gemini-2.5-pro",
-)
+# The models to try come from jsc_common.models (TORQUE_GEMINI_MODELS overrides the default).
+DEFAULT_MODEL_CHAIN = DEFAULT_GEMINI_MODELS
 DEFAULT_TIMEOUT_S = 90
 STAGING_TTL_S = 3600  # 1h — staging_gc() removes anything older
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]")
@@ -338,7 +336,7 @@ def analyze_screenshot(
     flow_name: str = "unknown",
     profile: str = "admin",
     step_name: str = "unknown",
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> VisionAnalysisResult:
     """Stage a screenshot + invoke gemini vision + parse findings.
@@ -365,6 +363,7 @@ def analyze_screenshot(
             ),
         )
 
+    models = models or gemini_models()
     staged = _stage_screenshot(src, flow_name=flow_name, profile=profile, step_name=step_name)
     if staged is None:
         return VisionAnalysisResult(
@@ -471,7 +470,7 @@ def analyze_run_screenshots(
     *,
     flow_name: str,
     profile: str = "admin",
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> list[VisionAnalysisResult]:
     """Walk a runner output dir; analyze every .png screenshot.

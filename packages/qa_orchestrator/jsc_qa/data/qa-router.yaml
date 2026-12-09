@@ -84,13 +84,13 @@ surfaces:
     description: Multi-model adversarial audit (three independent model reviews and a synthesis)
     status: production
     invocation: Manual dispatch of the reviews when the consultant asks; Torque ships no runner
-    cost_warning: "EXPENSIVE \u2014 reserve for behavioral-rule changes + ship-gates"
+    cost_warning: "Costly: reserve for behavioral-rule changes and release gates"
   Hostile-QA:
-    description: Adversarial QA via hostile-qa-auditor subagent (Opus)
+    description: Adversarial QA via hostile-qa-auditor subagent
     status: production
     invocation: Agent dispatch with subagent_type=hostile-qa-auditor
-    cost_warning: "EXPENSIVE \u2014 operator should opt-in; do NOT auto-dispatch on\
-      \ every QA failure (per Gemini-R1-P0-1)"
+    cost_warning: "Costly: run only when the operator asks; never dispatch it automatically\
+      \ on a QA failure (per Gemini-R1-P0-1)"
   a11y:
     description: Accessibility automation (WCAG 2.1 AA via axe-core)
     status: deferred_phase_2_plus

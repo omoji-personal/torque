@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 from .harness import (
-    DEFAULT_MODEL_CHAIN,
     DEFAULT_TIMEOUT_S,
+    gemini_models,
     gemini_available,
     load_fixture,
     replay_directory,
@@ -29,7 +29,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
         return 2
     result = replay_fixture(
         fixture,
-        models=tuple(args.models.split(",")) if args.models else DEFAULT_MODEL_CHAIN,
+        models=tuple(args.models.split(",")) if args.models else None,
         timeout_s=args.timeout,
     )
     print(json.dumps(result.to_dict(), indent=2))
@@ -43,7 +43,7 @@ def cmd_replay_all(args: argparse.Namespace) -> int:
         return 2
     results = replay_directory(
         root,
-        models=tuple(args.models.split(",")) if args.models else DEFAULT_MODEL_CHAIN,
+        models=tuple(args.models.split(",")) if args.models else None,
         timeout_s=args.timeout,
     )
     summary = {
@@ -60,7 +60,7 @@ def cmd_check_env(args: argparse.Namespace) -> int:
     avail = gemini_available()
     print(json.dumps({
         "gemini_available": avail,
-        "default_model_chain": list(DEFAULT_MODEL_CHAIN),
+        "default_model_chain": list(gemini_models()),
         "default_timeout_s": DEFAULT_TIMEOUT_S,
         "ready": avail,
     }, indent=2))

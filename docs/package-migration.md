@@ -52,6 +52,7 @@ Default state is under `state/revert`, `state/qa-tests`, `state/meetings`, `stat
 | `config/parity.json` | `{ "script": "parity.py", "baseline_org": "explicit-alias" }`; launcher rejects traversal with either separator, drive/root forms and resolved escapes, then maps to `TORQUE_PARITY_SCRIPT` / `TORQUE_BASELINE_ORG`. The dispatcher rechecks containment beneath the selected client's `config` before execution, including direct package calls with a selected root |
 | Explicit browser connection | `TORQUE_BROWSER_CDP` or compatibility `JSC_BROWSER_CDP`; supplied CDP endpoint |
 | Explicit overlay probe | `TORQUE_TEST_RECORD_OBJECT`, optional `TORQUE_TEST_RECORD_FIELD`; no product-specific object inferred |
+| Gemini models | `TORQUE_GEMINI_MODELS`, comma-separated model IDs tried in order by screenshot vision and prompt replay; otherwise the default in `jsc_common/models.py` |
 
 Ordinary QA and execution do not read global bypass tokens. Compatibility token helpers are retained only behind their explicit commands and store state under `state/legacy-tokens`. Browser test-data writes require an identified sandbox/developer org or an explicit run-level production-write choice. An unknown org is not reclassified as safe by a token. Read-only smoke does not require a mutation token.
 

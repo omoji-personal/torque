@@ -1415,7 +1415,7 @@ def dispatch_taa(target_org: str, change_description: str) -> DispatchResult:
     return DispatchResult(
         surface="TAA", status="MANUAL_REQUIRED",
         detail=(
-            "TAA is EXPENSIVE (3-model panel + synthesis). Operator opt-in only.\n"
+            "TAA is costly (three model reviews and a synthesis).\n"
             "Reserve it for changes to behavioral rules and for release gates.\n"
             "Torque ships no runner for it: dispatch the reviews by hand when the consultant asks."
         ),
@@ -1428,8 +1428,8 @@ def dispatch_hostile_qa(target_org: str, change_description: str) -> DispatchRes
     return DispatchResult(
         surface="Hostile-QA", status="MANUAL_REQUIRED",
         detail=(
-            "Hostile-QA is EXPENSIVE (Opus subagent dispatch). Operator opt-in only.\n"
-            "Do NOT dispatch it automatically on a QA failure.\n"
+            "Hostile-QA is costly (a subagent review). Run it only when the operator asks.\n"
+            "Never dispatch it automatically on a QA failure.\n"
             "To invoke: dispatch the hostile-qa-auditor subagent via Agent tool with a "
             "specific brief about the change."
         ),

@@ -23,6 +23,7 @@ catches schema drift offline).
 
 from __future__ import annotations
 from jsc_common.workspace import workspace_root, state_dir
+from jsc_common.models import DEFAULT_GEMINI_MODELS, gemini_models
 
 import hashlib
 import json
@@ -50,11 +51,8 @@ from .contracts import (
 )
 
 
-DEFAULT_MODEL_CHAIN = (
-    "gemini-3-pro-preview",
-    "gemini-3-flash-preview",
-    "gemini-2.5-pro",
-)
+# The models to try come from jsc_common.models (TORQUE_GEMINI_MODELS overrides the default).
+DEFAULT_MODEL_CHAIN = DEFAULT_GEMINI_MODELS
 DEFAULT_TIMEOUT_S = 90
 INPUT_PLACEHOLDER = "{{INPUT}}"
 
@@ -239,11 +237,12 @@ def _invoke_gemini(
 def replay_fixture(
     fixture: Fixture,
     *,
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> ReplayResult:
     """Dispatch the fixture against gemini, parse output, validate shape."""
     started = time.monotonic()
+    models = models or gemini_models()
     if not gemini_available():
         return ReplayResult(
             fixture_name=fixture.name,
@@ -345,7 +344,7 @@ def replay_fixture(
 def replay_directory(
     fixtures_root: str | Path,
     *,
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> list[ReplayResult]:
     """Walk a directory of fixtures (one per subdir) + replay each."""
