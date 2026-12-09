@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - instruction audit fixes, 2026-12-09
+
+- Workspace block (floor) version 2: the org identity query is `SELECT Id, Name, IsSandbox, OrganizationType FROM Organization` with `--json`, as in the rules and recipes (the connected rule now adds `--json` too); the mode rule is looked for in `.agents/rules/` as well as `.claude/rules/`; the NPSP routing line names `npo02` and `npe03`, as the skill does. Still within 7,500 characters and 200 per line. `workspace upgrade` replaces a version 1 block.
+- Rules: `tools-and-artifacts.md` says when to involve the consultant in a sign-in (a page that demands a password or a device check), matching the block; `delivery-practice.md` says not to add enforcement beyond the mode rules, without the history.
+- Recipes: `small-change` says that in connected mode `torque approval request` replaces the redirected deploy; `update-jsc` and the three `qa-token-*` aliases are shorter and point to the current recipe. The NPSP skill points straight at the flow gotchas (items 1, 3, 4 and 6) and the field-access section.
+- Gemini models for screenshot vision and prompt replay come from one place, `jsc_common/models.py`; `TORQUE_GEMINI_MODELS` (comma-separated IDs) overrides the default. The default chain is now `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen` (Google's models page, 2026-12-09), replacing `gemini-3-pro-preview` (shut down) and `gemini-2.5-pro` (deprecated). `packages/jsc_common/tests/test_models.py`.
+- QA dispatcher and router: the Hostile-QA and TAA cost notes use plain wording and no model name; both stay run-on-request only, and Hostile-QA is never dispatched automatically on a QA failure.
+- Repository: `GEMINI.md` imports `AGENTS.md`, as `CLAUDE.md` does; `AGENTS.md` names both skill folders a workspace gets.
+
 ## 2.0.0a24 - recipes from one source, command reference in --help, a shorter recipe list, 2026-11-16 (not published to a package index)
 
 The 54 recipes keep their names, descriptions and routing; what each one carries, and what an agent reads
