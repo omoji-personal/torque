@@ -1,7 +1,9 @@
 # Your first Salesforce review with Torque
 
-A service desk wants to edit a field called **Callback Window**. Its permission
-set has two grants today. The proposed file has two grants too. Would you ship it?
+A service desk needs to edit **Callback Window** without losing access to
+**Preferred Contact Method**. In Salesforce, a permission set gives people
+access to things like records and fields. This exercise calls each access
+entry a **grant**. Can you spot which grant the first draft drops?
 
 Find the missing permission, check a revised file, then leave a handoff another
 person or assistant can pick up. Use the fictional files only. You can finish

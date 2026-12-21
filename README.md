@@ -1,20 +1,35 @@
 # Torque
 
-**One Salesforce mistake should teach more than one AI session.**
+**An open-source toolkit for planning, checking and handing off Salesforce changes with AI.**
 
-Torque is an open-source toolkit for Salesforce teams working with AI. It checks
-the proposed files, brings back lessons from earlier deployments and keeps the
-decisions and unfinished tests in a local handoff.
+Use Torque with Codex, Claude Code or Antigravity. It gives your assistant
+Salesforce workflows to follow, checks the proposed files for common mistakes
+and keeps a local record of decisions and tests. You can close the chat and
+pick up the work tomorrow, even with a different assistant.
 
 [Start on Mac or Windows](docs/first-run.md) · [Try the offline demo](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
 **Status** · 2.0.0a24, development alpha. Install from source.
 [Live validation](docs/validation.md) covers specific scenarios.
 
-## Two grants before. Two after. Would you ship it?
+## What would you ask Salesforce to do?
 
-The service desk asks to edit **Callback Window**. The proposed permission set
-has two access entries, just like the original.
+| Team | Example request | A question to keep with the work |
+| --- | --- | --- |
+| Sales | Remind the rep when a quote needs a follow-up. | What if the account changes hands first? |
+| Customer service | Create a task when a request becomes urgent. | If someone fixes a typo, will a second task appear? |
+| Nonprofit fundraising | Record how a donor wants to be contacted. | Can the right staff save that preference and see it again? |
+
+Torque helps turn requests like these into [requirements, checks and a handoff](docs/demo.md).
+In a [live test of the service example](docs/validation-alpha5.md) with synthetic
+records, the Salesforce automation kept one follow-up through repeated edits.
+Testing the screen as the intended user remained open.
+
+## Try one review before you install
+
+The service desk wants to edit **Callback Window** and keep its current access.
+A Salesforce permission set is a list of access rights. Each entry below is a
+grant. Both versions have two grants. Would you approve the proposal?
 
 | Permission set | Object access | Field access |
 | --- | --- | --- |
@@ -24,8 +39,8 @@ has two access entries, just like the original.
 <details>
 <summary><strong>See what Torque caught</strong></summary>
 
-The new grant replaced the old one. Against the original file, `torque check metadata`
-named the missing field and gave the reviewer a decision to make.
+The proposal dropped access to **Preferred Contact Method** from this set.
+Torque compared the files and named the missing field.
 
 ```text
 warning access.permission-set-removes-grants
@@ -33,9 +48,9 @@ This deploy removes 1 of the 2 grants the baseline has:
 fieldPermissions Demo_Service_Request__c.Preferred_Contact_Method__c.
 ```
 
-This is a shortened finding from the offline exercise below. The request was
-additive, so the reviewer kept both field grants. The warning cleared. If the removal
-was intentional, the reviewer could record why the grant should go.
+This is a shortened finding from the offline exercise below. The revised file
+keeps both field grants. The warning clears. The next person still needs to
+confirm who should be able to edit the fields and try it as that user.
 
 </details>
 

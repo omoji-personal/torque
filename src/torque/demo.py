@@ -555,7 +555,8 @@ See [setup for Mac and Windows](https://github.com/omoji-personal/torque/blob/ma
 ## 1. Review one change
 
 The service desk wants to edit Callback Window **and keep** its current access.
-Both `training/before` and `training/proposed` have two grants. Would you ship it?
+Each permission in this example is called a grant. Both `training/before` and
+`training/proposed` have two grants. Did the draft keep the same ones?
 These files are only for comparison. Callback Window is an illustrative field name
 outside the starter project. Do not deploy the training files.
 
