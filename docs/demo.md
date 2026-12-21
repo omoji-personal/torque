@@ -1,5 +1,9 @@
 # Try Torque without a Salesforce account
 
+Use the [first-run guide](first-run.md) for the Mac and Windows setup, assistant
+prompts and answer key. The current source adds a local permission review. Older
+releases including `v2.0.0a24` have the original demo described below.
+
 The offline demo gives you a complete sample consulting thread: discovery notes,
 a requirement with three acceptance criteria, a proposed Salesforce change,
 synthetic examples, a QA plan, an evidence ledger and a resumable handoff.
@@ -17,6 +21,21 @@ torque demo /absolute/private/torque-demo
 For machine-readable paths, add `--json`. Open the returned `START-HERE.md`.
 The created workspace is generic and its only client is explicitly named
 `synthetic-community-center`; its org is unconfigured.
+
+## First exercise on the current branch
+
+Read `START-HERE.md` in the new demo. Compare `training/proposed` and
+`training/revised` against `training/before` with `torque check metadata`.
+The first file replaces the grant for Preferred Contact Method with one for
+Callback Window. The second keeps both. The exercise never creates the
+Callback Window field or modifies the starter. The files are separate examples
+outside the project. Do not deploy them.
+
+Use the training commands in the new workspace to record a local observation
+and resume the work. The handoff under `artifacts/` is the initial snapshot.
+Run `torque handoff` with the workspace and client to see subsequent notes.
+
+## Original service request
 
 From the created directory, explore the example:
 

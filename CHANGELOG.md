@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The [first-run guide](docs/first-run.md) covers Mac and Windows setup from
+  a source ZIP and a practice handoff with Codex, Claude Code or Antigravity.
+- `torque demo` now includes three synthetic permission sets in `training/`.
+  Check a proposal and a revision against the same baseline. The new files
+  stay outside the sample project and leave all live acceptance tests open.
+  The installed-wheel smoke test exercises both comparisons and the handoff.
+
 ## 2.0.0a24 - recipes from one source, command reference in --help, a shorter recipe list, 2026-11-16 (not published to a package index)
 
 The 54 recipes keep their names, descriptions and routing; what each one carries, and what an agent reads

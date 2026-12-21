@@ -16,6 +16,23 @@ PERMSET = "Demo_Service_Request_Access"
 _XML = '<?xml version="1.0" encoding="UTF-8"?>\n'
 _NS = 'xmlns="http://soap.sforce.com/2006/04/metadata"'
 
+
+def _permission_set(*fields: str) -> str:
+    """Use the same XML shape for the starter and the separate training copies."""
+    grants = "".join(
+        f"    <fieldPermissions><editable>true</editable><field>{OBJECT}.{field}</field>"
+        "<readable>true</readable></fieldPermissions>\n" for field in fields
+    )
+    return _XML + f"""<PermissionSet {_NS}>
+    <description>Synthetic proposed access; no user assignment is created.</description>
+{grants}    <label>Demo Service Request Access</label>
+    <objectPermissions><allowCreate>true</allowCreate><allowDelete>false</allowDelete>
+        <allowEdit>true</allowEdit><allowRead>true</allowRead><modifyAllRecords>false</modifyAllRecords>
+        <object>{OBJECT}</object><viewAllRecords>false</viewAllRecords></objectPermissions>
+</PermissionSet>
+"""
+
+
 # Every example is authored for this demo; no customer fixtures or org identifiers.
 _FILES = {
     "context/discovery.md": """# Discovery — synthetic example
@@ -111,15 +128,7 @@ Selecting an actual client/org and performing live work is a separate step.
     </valueSetDefinition></valueSet>
 </CustomField>
 """,
-    f"project/force-app/main/default/permissionsets/{PERMSET}.permissionset-meta.xml": _XML + f"""<PermissionSet {_NS}>
-    <description>Synthetic proposed access; no user assignment is created.</description>
-    <fieldPermissions><editable>true</editable><field>{OBJECT}.{FIELD}</field><readable>true</readable></fieldPermissions>
-    <label>Demo Service Request Access</label>
-    <objectPermissions><allowCreate>true</allowCreate><allowDelete>false</allowDelete>
-        <allowEdit>true</allowEdit><allowRead>true</allowRead><modifyAllRecords>false</modifyAllRecords>
-        <object>{OBJECT}</object><viewAllRecords>false</viewAllRecords></objectPermissions>
-</PermissionSet>
-""",
+    f"project/force-app/main/default/permissionsets/{PERMSET}.permissionset-meta.xml": _permission_set(FIELD),
     "project/manifest/package.xml": _XML + f"""<Package {_NS}>
     <types><members>{OBJECT}</members><name>CustomObject</name></types>
     <types><members>{OBJECT}.{FIELD}</members><name>CustomField</name></types>
@@ -525,29 +534,88 @@ def create_demo(destination: Path) -> dict:
         add_note(root, CLIENT, change["id"], "Resolve the sample design questions. All live acceptance remains NOT_RUN; no org is configured.", "next_step")
         handoff = client / "artifacts/handoff.md"
         ws.atomic_write_new(handoff, ws.render_handoff(root, CLIENT))
+        # Keep the three alternatives outside the deployable sample and its evidence.
+        for variant, fields in (("before", (FIELD,)), ("proposed", ("Callback_Window__c",)),
+                                ("revised", (FIELD, "Callback_Window__c"))):
+            folder = root / "training" / variant
+            folder.mkdir(parents=True, mode=0o700)
+            ws.atomic_write_new(folder / f"{PERMSET}.permissionset-meta.xml", _permission_set(*fields))
         start = root / "START-HERE.md"
         ws.atomic_write_new(start, f"""# Torque offline consulting demo
 
-Everything here is synthetic. No Salesforce account, authentication, provider or
-paid service was used. You have a prepared consulting example and source files;
-no deployment, browser action or live verification has happened.
+Everything here is synthetic. No org is configured. The demo has no enforcement
+hooks. Stay in this folder and use only the local commands below. You need no
+Salesforce account or AI assistant. Nothing has been deployed or tested live.
 
-1. Read `clients/{CLIENT}/context/discovery.md` and `requirements.md`.
+Use the terminal from setup. Check `python -m torque --version` here first.
+If it fails, replace `python` with the path to the Python that installed
+Torque. If you installed with pipx, replace `python -m torque` with `torque`.
+See [setup for Mac and Windows](https://github.com/omoji-personal/torque/blob/main/docs/first-run.md).
+
+## 1. Review one change
+
+The service desk wants to edit Callback Window **and keep** its current access.
+Both `training/before` and `training/proposed` have two grants. Would you ship it?
+These files are only for comparison. Callback Window is an illustrative field name
+outside the starter project. Do not deploy the training files.
+
+```sh
+python -m torque check metadata training/proposed --baseline training/before --analyzer off
+python -m torque check metadata training/revised --baseline training/before --analyzer off
+```
+
+Look for `access.permission-set-removes-grants` in the first report. It names
+`Preferred_Contact_Method__c`. Read the lesson about deploying a permission set.
+The revision keeps the old grant and adds the new one. The second report should
+have no findings. Neither check tells you which people can edit a field.
+
+## 2. Leave a handoff
+
+Only after you see those results, record the finding. The next two commands
+should show the new note and the test that remains open.
+
+```sh
+python -m torque session add --workspace . --client {CLIENT} --status incomplete --check scripted --summary "Offline review kept Preferred Contact Method and added Callback Window." --not-covered "No deployment. Test that an editor can save and a read-only user cannot edit."
+python -m torque context --workspace . --client {CLIENT}
+python -m torque handoff --workspace . --client {CLIENT}
+```
+
+The saved handoff under `artifacts` is the starting snapshot. Run `torque handoff`
+to see later notes. The three live criteria should still be open.
+
+## 3. Try a fresh session
+
+Optional. Open this folder in Codex, Claude Code or Antigravity CLI (`agy`).
+Confirm the Torque version in that terminal first. An assistant can send what
+it reads to its provider. Use only this fictional example.
+
+> Read START-HERE.md. Run only the local context and handoff commands in
+> step 2 for {CLIENT}. Do not edit files, connect to Salesforce
+> or open a browser. Which permission was at risk? What was checked? Name one
+> positive and one negative user test that remain open. If the commands fail,
+> stop and show the error.
+
+Check the answer. It should distinguish a local file check from a person
+saving a value and from a read-only user being prevented from editing it.
+
+## Follow the original service request
+
+The following paths are inside `clients/{CLIENT}/`.
+
+1. Read `context/discovery.md` and `context/requirements.md`.
 2. Review `context/solution.md` and the Salesforce starter in `project/`.
 3. Compare `artifacts/sample-requests.json` with `artifacts/qa-plan.md` and
    `artifacts/evidence.json`. Local observations and unrun acceptance checks differ.
 4. Read `artifacts/handoff.md`, then record your own next decision in the journal.
 
-Run these local commands from this directory:
+Explore a workflow and the original change record from this directory:
 
 ```sh
-torque context --workspace . --client {CLIENT}
-torque workflows show discovery
-torque workflows show prep-changeset
-torque workflows show qa
-torque session list --workspace . --client {CLIENT}
-torque change show {change['id']} --workspace . --client {CLIENT}
-torque handoff --workspace . --client {CLIENT}
+python -m torque workflows show discovery
+python -m torque workflows show prep-changeset
+python -m torque workflows show qa
+python -m torque session list --workspace . --client {CLIENT}
+python -m torque change show {change['id']} --workspace . --client {CLIENT}
 ```
 
 For a real engagement, create a separate client and select its org explicitly.

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -150,6 +151,54 @@ def test_two_creators_do_not_merge_or_remove_each_others_workspace(tmp_path, off
     assert sum(result is not None for result in results) == 1
     assert (target / "START-HERE.md").is_file()
     assert len(ws.list_sessions(target, demo.CLIENT, limit=None)) == 2
+
+
+def test_first_run_review_and_handoff_as_written(tmp_path, monkeypatch, offline, capsys):
+    """Run the actual tutorial in a folder with spaces, with all external tools unavailable."""
+    from torque import cli
+    from torque.changes import get_change
+
+    result = demo.create_demo(tmp_path / "training demo")
+    root = Path(result["workspace"])
+    guide = Path(result["start_here"]).read_text(encoding="utf-8")
+    instructions = (Path(__file__).resolve().parents[1] / "docs/first-run.md").read_text(encoding="utf-8")
+    monkeypatch.chdir(root)
+    tutorial = guide.split("## 3.")[0]
+    commands = [line for line in tutorial.splitlines() if line.startswith("python -m torque ")]
+    assert len(commands) == 5
+    outputs = []
+    for command in commands:
+        assert command in instructions
+        words = shlex.split(command)
+        assert cli.main(words[3:]) == 0
+        outputs.append(capsys.readouterr().out)
+    assert "access.permission-set-removes-grants" in outputs[0]
+    assert "Preferred_Contact_Method__c" in outputs[0]
+    assert "access.permission-set-removes-grants" not in outputs[1]
+    for output in outputs[-2:]:
+        assert "Offline review kept Preferred Contact Method and added Callback Window." in output
+        assert "No deployment." in output
+    change = get_change(root, result["client"], result["change_id"])
+    assert change["assessment"]["not_yet_reported_pass"] == ["AC1", "AC2", "AC3"]
+    assert all("Callback_Window__c" not in p.read_text(encoding="utf-8")
+               for p in Path(result["project"]).rglob("*.xml"))
+
+
+def test_training_material_is_available_for_each_assistant(tmp_path, offline):
+    result = demo.create_demo(tmp_path / "practice")
+    root = Path(result["workspace"])
+    assert "@AGENTS.md" in (root / "CLAUDE.md").read_text(encoding="utf-8")
+    for name in ("AGENTS.md", ".agents/skills/qa/SKILL.md", ".claude/commands/qa.md"):
+        assert (root / name).is_file()
+    assert not (root / ".agents/hooks.json").exists()
+    assert not (root / ".claude/settings.json").exists()
+    for folder, expected in (("before", {demo.FIELD}), ("proposed", {"Callback_Window__c"}),
+                             ("revised", {demo.FIELD, "Callback_Window__c"})):
+        xml = root / "training" / folder / f"{demo.PERMSET}.permissionset-meta.xml"
+        tree = ET.parse(xml)
+        assert {field.text for field in tree.findall("{*}fieldPermissions/{*}field")} == {
+            f"{demo.OBJECT}.{name}" for name in expected}
+        assert len(tree.findall("{*}objectPermissions")) == 1
 
 
 SCENARIOS = ["alert-triage", "gift-payments", "grants-outbound-funds", "requirements-to-build"]

@@ -1,5 +1,9 @@
 # Installation and first use
 
+**Starting from a ZIP?** Follow the [Mac and Windows walkthrough](first-run.md).
+It covers the first local check, the expected warning and a handoff to Codex,
+Claude Code or Antigravity. It needs no Salesforce credentials.
+
 Torque is currently a source-distributed development alpha. The Python package
 name is `torque-salesforce`; the command is `torque`. Do not assume an index
 package with that name is this unpublished build. Install a checkout of a release
@@ -20,8 +24,8 @@ python3 -m venv .venv
 
 Python 3.10+ is required. The core dependency is PyYAML. macOS, Linux, and Windows
 are all exercised by the CI matrix (`.github/workflows/validate.yml`); see the
-[alpha 21 validation record](validation-alpha21.md) for the combinations actually
-run, and the [alpha 20 record](validation-alpha20.md) for what Windows does not yet cover.
+[alpha 24 validation record](validation-alpha24.md) for the latest tagged run,
+and the [alpha 20 record](validation-alpha20.md) for earlier Windows limitations.
 The demo path must be new and outside the checkout.
 
 Use the absolute `.venv/bin/torque` path from any working directory, or put that
@@ -83,9 +87,10 @@ Torque source directory:
 
 ```powershell
 py -3 -m venv .venv
-.venv\Scripts\python.exe -m pip install .
-.venv\Scripts\torque doctor
-.venv\Scripts\torque demo C:\Work\torque-demo
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m torque --version
+.\.venv\Scripts\python.exe -m torque doctor
+.\.venv\Scripts\python.exe -m torque demo ..\torque-demo
 ```
 
 The demo path must be new and outside the checkout, same as on macOS/Linux. Put

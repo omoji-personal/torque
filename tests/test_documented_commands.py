@@ -205,7 +205,9 @@ def test_the_hosts_table_says_what_each_host_loads():
     assert rows["Gate (build-only, connected)"][2].startswith("None")
     assert rows["`torque launch`, `torque doctor`"][2] == "No"
     # What comes from OpenAI's documentation says so, with its source.
-    assert "From OpenAI's Codex documentation, checked 2026-10-28, not run with Torque" in " ".join(table.split())
+    assert "From OpenAI's Codex documentation" in table
+    assert "[alpha 22 exercise](validation-alpha22.md)" in table
+    assert "simulated Salesforce CLI" in " ".join(table.split())
     for page in ("agent-configuration/agents-md", "build-skills", "agent-configuration/rules", "docs/hooks"):
         assert f"https://learn.chatgpt.com/" in table and page in table, page
     readme = (REPO / "README.md").read_text(encoding="utf-8")
