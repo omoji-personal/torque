@@ -1,5 +1,10 @@
 # Agent hosts
 
+[Try a session on Mac or Windows](first-run.md#try-an-assistant). Start in the
+generated demo folder. For OpenAI use Codex, for Anthropic use Claude Code,
+and for Google use Antigravity CLI (`agy`). A web chat without access to local
+files can discuss the sample but cannot run Torque on your computer.
+
 Torque runs under two agent hosts: Claude Code (`claude`) and Antigravity (`agy`, with Gemini
 models). Codex (`codex`) also reads part of a workspace, without the gate. This page says what
 works under each one today, what was checked in a live session and what only in tests, and
@@ -18,11 +23,14 @@ markers, playbook folder, hook file and launch options.
 | Gate (build-only, connected) | Hook in `.claude/settings.json` | Hook in `.agents/hooks.json` | None: Torque writes no `.codex/hooks.json` |
 | `torque launch`, `torque doctor` | Yes | Yes | No |
 
-(1) From OpenAI's Codex documentation, checked 2026-10-28, not run with Torque: Codex reads
+(1) From OpenAI's Codex documentation, Codex reads
 `AGENTS.md` from the project root down to the working folder
 ([AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md)) and the skills in
 `.agents/skills` from the working folder up to the repository root
 ([skills](https://learn.chatgpt.com/docs/build-skills)). Start it in the workspace folder.
+The [alpha 22 exercise](validation-alpha22.md) ran Codex and Antigravity on a
+synthetic field request with a simulated Salesforce CLI. That exercise did
+not test a Codex enforcement hook or a live Salesforce connection.
 
 (2) Codex's own rules are command-approval files in `.codex/rules/`, also from its
 documentation ([rules](https://learn.chatgpt.com/codex/agent-configuration/rules)). It names
@@ -42,8 +50,9 @@ reports its version and whether each host loads it.
 
 Codex can run repository hooks from `.codex/hooks.json` once the owner trusts them, and a
 hook there can deny a call ([hooks](https://learn.chatgpt.com/docs/hooks)). Torque ships no
-Codex adapter, so nothing enforces build-only or connected mode in a Codex session and
-`torque doctor` does not report on Codex. Do not use Codex in such a workspace.
+Codex adapter. The instructions check in `torque doctor` can inspect the
+workspace files for Codex. It cannot verify enforcement or launch Codex.
+Do not use Codex for a build-only or connected workspace.
 
 ## Choosing the host
 

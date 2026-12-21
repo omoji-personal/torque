@@ -86,8 +86,22 @@ def main():
         if options.require_wheel:
             assert "site-packages" in Path(doctor["installation"]["package"]).parts
         call("lesson", "show", "--workspace", str(private), "--client", "alpha")
-        demo = json.loads(call("demo", str(root / "demo"), "--json"))
+        demo = json.loads(call("demo", str(root / "training demo"), "--json"))
         assert not demo["org_calls"] and demo["synthetic"]
+        training = Path(demo["workspace"]) / "training"
+        for variant, expected in [("proposed", ["access.permission-set-removes-grants"]), ("revised", [])]:
+            report = json.loads(call("check", "metadata", str(training / variant), "--baseline",
+                                     str(training / "before"), "--analyzer", "off", "--json"))
+            assert report["scope"]["by_status"] == {"changed": 1}
+            assert [item["rule"] for item in report["findings"]] == expected
+            if expected:
+                assert "Preferred_Contact_Method__c" in report["findings"][0]["message"]
+        demo_args = ("--workspace", demo["workspace"], "--client", demo["client"])
+        call("session", "add", *demo_args, "--status", "incomplete", "--check", "scripted",
+             "--summary", "Offline permission review kept both fields.", "--not-covered", "No user tests.")
+        for command in ("context", "handoff"):
+            result = call(command, *demo_args)
+            assert "Offline permission review kept both fields." in result and "No user tests." in result
         record = json.loads(call("change", "show", demo["change_id"], "--workspace", demo["workspace"],
                                  "--client", demo["client"], "--json"))
         assert record["assessment"]["not_yet_reported_pass"] == ["AC1", "AC2", "AC3"]

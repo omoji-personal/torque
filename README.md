@@ -1,93 +1,149 @@
 # Torque
 
-**Your AI coding agent builds in Salesforce the way a careful consultant would, and leaves
-a record the next person can resume.**
+**An open-source toolkit for planning, checking and handing off Salesforce changes with AI.**
 
-Torque is a command-line tool and playbook for consultants who use Claude Code, Codex or
-Antigravity on Salesforce client work. Each client gets a private folder, and the agent gets:
+Use Torque with Codex, Claude Code or Antigravity. It gives your assistant
+Salesforce workflows to follow, checks the proposed files for common mistakes
+and keeps a local record of decisions and tests. You can close the chat and
+pick up the work tomorrow, even with a different assistant.
 
-- **The practice, loaded every session:** a short block in the workspace `AGENTS.md` that all
-  three hosts read, with the standing rules, how to build (access with every field, the
-  simplest option first, descriptions, fault paths) and which skill or command to use when.
-- **Eight Salesforce skills:** build, flows, delivery, architecture, SOQL, Code Analyzer, NPSP, Nonprofit Cloud.
-- **Checks around a deploy:** `torque check result`, `check metadata` and `check deployed`.
-- **Browser sign-in without a password**, through the CLI's existing authorization.
-- **Records and lessons:** resume a client, record what was done, find the fix an earlier session found.
+[Start on Mac or Windows](docs/first-run.md) · [Try the offline demo](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
-The first three commands, once Torque is [installed](#install-and-try-the-offline-demo):
+**Status** · 2.0.0a24, development alpha. Install from source.
+[Live validation](docs/validation.md) covers specific scenarios.
 
-```sh
-torque workspace init ../torque-private --name "My consulting workspace"
-torque client add sample --workspace ../torque-private --org sample-sandbox
-torque context --workspace ../torque-private --client sample
+## What would you ask Salesforce to do?
+
+| Team | Example request | A question to keep with the work |
+| --- | --- | --- |
+| Sales | Remind the rep when a quote needs a follow-up. | What if the account changes hands first? |
+| Customer service | Create a task when a request becomes urgent. | If someone fixes a typo, will a second task appear? |
+| Nonprofit fundraising | Record how a donor wants to be contacted. | Can the right staff save that preference and see it again? |
+
+Torque helps turn requests like these into [requirements, checks and a handoff](docs/demo.md).
+In a [live test of the service example](docs/validation-alpha5.md) with synthetic
+records, the Salesforce automation kept one follow-up through repeated edits.
+Testing the screen as the intended user remained open.
+
+## Try one review before you install
+
+The service desk wants to edit **Callback Window** and keep its current access.
+A Salesforce permission set is a list of access rights. Each entry below is a
+grant. Both versions have two grants. Would you approve the proposal?
+
+| Permission set | Object access | Field access |
+| --- | --- | --- |
+| Original | Service Request | Preferred Contact Method |
+| Proposed | Service Request | Callback Window |
+
+<details>
+<summary><strong>See what Torque caught</strong></summary>
+
+The proposal dropped access to **Preferred Contact Method** from this set.
+Torque compared the files and named the missing field.
+
+```text
+warning access.permission-set-removes-grants
+This deploy removes 1 of the 2 grants the baseline has:
+fieldPermissions Demo_Service_Request__c.Preferred_Contact_Method__c.
 ```
 
-Then open `../torque-private` in your agent. [Getting started](docs/getting-started.md) takes
-one made-up ticket from there to a checked deploy; the
-[consulting walkthrough](examples/consulting-walkthrough.md) shows the same in conversation.
+This is a shortened finding from the offline exercise below. The revised file
+keeps both field grants. The warning clears. The next person still needs to
+confirm who should be able to edit the fields and try it as that user.
 
-**Status: development alpha, version 2.0.0a24.** It has not been published to a
-package index; install it from a checkout as shown below. Core workspace functions
-have offline acceptance coverage; live operations have narrower coverage, stated
-separately in [validation](docs/validation.md).
+</details>
+
+**Why it matters.** In a [live Developer Edition test](lessons/permission-set-deploy-replaces.md)
+with synthetic data, a deployment succeeded and an omitted field grant disappeared
+from the permission set. That finding became a [workspace rule](floor/AGENTS-floor.md),
+a [check](docs/checks.md) and a [lesson](docs/lessons.md) that comes back during
+review. The local example above recreates the risk with different files.
+
+## Where Torque fits
+
+| Tool | What it helps you do | What Torque adds on this ticket |
+| --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/memory) or [Codex](https://developers.openai.com/codex/guides/agents-md/) | Give the assistant project instructions. | Start with Salesforce guidance, retrieve the permission set lesson and resume the recorded decision in a new session. |
+| [Git](https://git-scm.com/docs/git-diff) | Inspect the exact XML lines that changed. | Name the grant that the proposed file would remove and explain why it matters. |
+| [Gearset](https://docs.gearset.com/en/articles/1381749-how-to-deploy-a-new-custom-field-with-its-field-level-security-settings) | Compare and deploy fields and permissions together. | Review a local copy before packaging. Record whether the removal was intentional and which user still needs to test. |
+| [Salesforce CLI](https://developer.salesforce.com/docs/platform/salesforce-cli-reference/guide/cli_reference_project_deploy_report.html) | Check the deployment job by ID. | Read its saved result and compare supported components with the target org. Keep user acceptance open until someone tests it. |
+
+These tools overlap. Gearset also [flags missing related permissions](https://docs.gearset.com/en/articles/5103911-new-items-with-permissions-that-are-not-included-in-the-deployment).
+Torque can run [Salesforce Code Analyzer](https://developer.salesforce.com/docs/platform/salesforce-code-analyzer/guide/code-analyzer)
+on supported files and combine the findings. This is a workflow comparison.
+Only the Git diff and Torque checks were run on the sample below.
 
 ## A handoff you can resume
 
-This synthetic example summarizes the [offline demo](docs/demo.md):
-
-> **Before:** "The contact-preference change is partly done. Check the notes and
-> ask what still needs testing."
+> **Before:** “The access change is ready.”
 >
-> **After:** "Phone and Email values are prepared in the metadata. Local XML
-> checks passed. Requiredness, page placement and the intended staff role are
-> still open. Deployment and live acceptance checks have not run. Next: resolve
-> those decisions, then validate in the explicitly selected sandbox."
+> **After:** “The first draft dropped Preferred Contact Method. The revised file
+> keeps it and adds Callback Window. The local warning cleared. Nothing is deployed.
+> Confirm who should edit each field, then test as an editor and a read-only user.”
 
-The context and handoff commands bring together recorded decisions, evidence and
-remaining work so the next consultant can see where to continue.
+Record the decision once with `torque session add`. A new session can read it with
+`torque context`. Another reviewer can use `torque handoff` without the original chat.
+
+**Does the workspace change what AI produces?** In a [small exercise](docs/validation-alpha22.md)
+with Codex and Antigravity, **0 of 5** runs in an earlier Torque workspace included
+a permission set grant for a new field. **11 of 11** in the updated workspace
+included a grant and ran the metadata check. The Salesforce CLI was simulated.
+The comparison measured file contents across two Torque versions. It did not
+test effective user access or compare competing products.
 
 | Capability | Practical limit |
 | --- | --- |
-| Resume work from private client context, session/change records and Markdown/JSON handoffs | Recorded evidence supports review; it does not prove a supplied claim |
-| Guide discovery, architecture, Flow review, migration planning, training and release notes | Workflows guide the assistant; live outcomes require separate checks |
-| Investigate orgs, deploy metadata, perform data operations and prepare scoped recovery | Requires existing tools and explicit org selection; recovery coverage varies by operation |
-| Run QA, log analysis, browser flows and probes | Coverage depends on the configured adapter; synthesized probes are not executed tests |
-| Keep what was learned and find it again at the point of use: by task, metadata type, command or error text | [Lessons](docs/lessons.md) are notes with their evidence and age, not instructions; what an agent saves waits as a candidate until it is reviewed, and meanwhile `torque lesson for` shows it to that client as a marked hint |
-| Prepare meetings and check prompt contracts | Optional dependencies apply; live model-provider behavior remains experimental |
+| [Salesforce workflows](docs/workflow-continuity.md) and [skills](docs/skills.md) | They guide the assistant. Each outcome needs evidence. |
+| [Deploy checks](docs/checks.md) | A permission set alone cannot establish a user's effective access. |
+| [Recovery](docs/package-migration.md#recovery-and-local-state-safety) | Recovery covers selected changes. It is not a universal undo or Salesforce backup. |
 
 ## What to know before you use it
 
-- **The assistant acts with your own Salesforce login.** Torque adds no service
-  account. Whatever your login can do in an org, sandbox or production, a command
-  the assistant runs can do.
-- **By default nothing is restrained.** A new workspace runs in `full` mode: Torque
-  records and guides, it does not block. Two optional modes add a gate that checks
-  each tool call ([optional workspace controls](#optional-workspace-controls),
-  [AI access](docs/ai-access.md)). The gate is a seat belt, not a sandbox: code the
-  assistant writes and runs under your account can get past it
-  ([what it cannot stop](docs/ai-access.md#what-it-cannot-stop)).
-- **The files are local; the conversation is not.** The workspace is plain files
-  on your disk or drive. What the assistant reads from them goes to that
-  assistant's model provider under your account's terms. See
-  [security and data boundaries](SECURITY.md).
-- **Recovery is scoped.** Supported operations save the state before a change and
-  can restore it. It is not a universal undo or Salesforce backup.
-- **Three hosts, to different depths.** Claude Code and Antigravity are both
-  supported; [hosts](docs/hosts.md) says what works under each and what was
-  verified live. Codex reads a workspace's `AGENTS.md`, with its Torque block, and
-  the skills, but not the rule files, and no gate checks its calls.
+- **Your Salesforce permissions apply.** An assistant using your CLI login can
+  act with the access you have, including production access.
+- **A new workspace starts in `full` mode.** Torque records and guides. It does
+  not block commands by default. [Optional controls](#optional-workspace-controls)
+  depend on the host and have [limits](docs/ai-access.md#what-it-cannot-stop).
+  They cannot isolate code running under your account.
+- **Check the host.** Claude Code has live connected-mode tests. Antigravity's
+  connected mode has offline tests. Codex can use the workflow files and skills,
+  but Torque does not check its tool calls. [Host comparison](docs/hosts.md).
+- **Review data handling.** Workspace files stay local. The assistant can send
+  what it reads to its provider. [Review the data boundaries](SECURITY.md).
 
 ## Install and try the offline demo
 
-The commands below install the current release, tag `v2.0.0a24`; `git rev-parse HEAD`
-prints the commit it points to. If your firm reviewed a specific commit, check out its
-full SHA instead of the tag and compare it with that output before installing. A release
-wheel can also be used, checked against its SHA-256 checksums when the release lists
-them, as described in [installation](docs/installation.md).
+**New here?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
+extract it and follow the [Mac](docs/first-run.md#mac) or
+[Windows](docs/first-run.md#windows) steps. Use Python 3.10 or newer. You
+need internet access for installation. The local exercise needs no Salesforce
+login, AI subscription or Git setup.
 
-Use Python 3.10+ on macOS, Linux or Windows. CI runs all three on
-Python 3.10, 3.12 and 3.14. On Windows, use `.venv\Scripts\` in place of `.venv/bin/`
-and see the [Windows installation steps](docs/installation.md#windows).
+The [first review](docs/first-run.md#review-the-change) gives you three files.
+Try the two checks below from the demo folder after setup. They work in both
+Terminal and PowerShell.
+
+```sh
+python -m torque check metadata training/proposed --baseline training/before --analyzer off
+python -m torque check metadata training/revised --baseline training/before --analyzer off
+```
+
+The first report names the lost grant. The second keeps both field grants and
+has no findings. The example checks permission set files only. Callback Window
+is illustrative. The files are separate from the starter project and should
+never be deployed.
+
+Follow the handoff exercise in `START-HERE.md`, then try a
+[fresh assistant session](docs/first-run.md#try-an-assistant). For the
+original service request and four more scenarios, see [the demo guide](docs/demo.md).
+
+### Install a pinned release instead
+
+The release tag `v2.0.0a24` includes the original offline demo. The training
+folders above are newer. For a fixed starting point, compare the printed
+commit with the revision you expect. See [installation](docs/installation.md)
+for [Windows steps](docs/installation.md#windows) and wheel verification.
 
 ```sh
 git clone https://github.com/omoji-personal/torque.git
@@ -97,29 +153,11 @@ git rev-parse HEAD
 python3 -m venv .venv
 .venv/bin/python -m pip install .
 .venv/bin/torque demo ../torque-demo
-.venv/bin/torque context --workspace ../torque-demo --client synthetic-community-center
-.venv/bin/torque handoff --workspace ../torque-demo --client synthetic-community-center
 ```
 
-Choose a new demo directory whose parent exists. Open its `START-HERE.md` to
-follow a fictional service-request change from discovery through prepared
-metadata, acceptance criteria and handoff. Local XML checks are real; all live
-checks remain visibly unrun. No Salesforce account, browser or model is needed.
-[Walk through the demo](docs/demo.md).
-
-For use from another editor or terminal, make the installed executable available
-to that process. A virtual environment activated in one shell does not configure
-a separately launched app. See [installation](docs/installation.md) for isolated
-installation, PATH setup, optional dependencies and troubleshooting.
-
-The [alpha 16 record](docs/validation-alpha16.md) covers the runtime, and the
-[alpha 17 record](docs/validation-alpha17.md) covers the knowledge skills added since.
-The [alpha 18 record](docs/validation-alpha18.md) covers browser restoration and failure
-diagnostics, and the [alpha 19 record](docs/validation-alpha19.md) covers clients and
-initiatives. The [alpha 20 record](docs/validation-alpha20.md) covers Windows and
-Antigravity, and says which parts were run live. The [alpha 21 record](docs/validation-alpha21.md)
-covers connected mode's command reading, consent per org and guarded reads. No
-industry-leadership claim is made.
+Use the installed executable's full path, or put its directory on the PATH
+of the terminal running your assistant. An already open app can be using a
+different Python installation. [Troubleshooting](docs/first-run.md#troubleshooting).
 
 ## Continue real client work
 
@@ -131,14 +169,15 @@ torque context --workspace ../torque-private --client sample
 
 These commands create local files. An alias refers to existing Salesforce CLI
 authentication; it does not log in or authorize an org. Replace the sample names.
-Open the private workspace in your assistant; the Torque block in its `AGENTS.md` tells the
+Follow the [getting started guide](docs/getting-started.md).
+Open the private workspace in your assistant. The Torque block in its `AGENTS.md` tells the
 agent how to start, record, build and check (`CLAUDE.md` imports it for Claude Code;
 `torque workspace upgrade` refreshes the block and never changes your text outside it). Torque works
 with any assistant that reads `AGENTS.md` and can run commands. The gate runs as a Claude
 Code hook, which `init` wires (`--no-hook` skips it), and as an
 [Antigravity hook](docs/ai-access.md#wiring-the-antigravity-hook).
-Connected mode is proven under Claude Code; under Antigravity it is written and tested
-offline and has not been run in a live session ([hosts](docs/hosts.md)). Antigravity reads
+Claude Code has live tests for guarded reads in connected mode. Antigravity has
+offline tests for connected mode ([hosts](docs/hosts.md)). Antigravity reads
 `.agents/` only, so the workspace also gets the rules, recipes (as skills and slash
 commands) and worker roles there in [its format](docs/workspace-upgrades.md#antigravity-copies).
 
@@ -146,7 +185,7 @@ commands) and worker roles there in [its format](docs/workspace-upgrades.md#anti
 | --- | --- | --- |
 | Claude Code | `CLAUDE.md` (importing `AGENTS.md` and its Torque block), and rules, recipes, skills and worker roles in `.claude/` | Hook; connected mode run live |
 | Antigravity | `AGENTS.md`, and the same content in `.agents/` | Hook; connected mode tested offline only |
-| Codex | `AGENTS.md` and the skills in `.agents/skills/`, recipes included (OpenAI's documentation; not run with Torque) | None: do not use it in a build-only or connected workspace |
+| Codex | `AGENTS.md` and the skills in `.agents/skills/`, recipes included ([field exercise with a simulated CLI](docs/validation-alpha22.md)) | None: do not use it in a build-only or connected workspace |
 
 Ask in ordinary language:
 
@@ -265,6 +304,14 @@ changes are serialized. See
 org. After installing a newer version, `torque workspace upgrade PATH --check`
 previews workflow updates; applying them preserves local customizations.
 [Workspace upgrades](docs/workspace-upgrades.md).
+
+## Test records
+
+- [Flow behavior and rollback](docs/validation-alpha5.md) and [deployment reports](docs/validation-alpha8.md)
+- [Approval checks](docs/validation-alpha15.md) and [delegated approvals](docs/validation-alpha16.md)
+- [Practice skills](docs/validation-alpha17.md), [browser restoration](docs/validation-alpha18.md) and [initiatives](docs/validation-alpha19.md)
+- [Windows and Antigravity](docs/validation-alpha20.md) and [guarded reads in Claude Code](docs/validation-alpha21.md)
+- [Field access and deployment checks](docs/validation-alpha22.md), [host hooks](docs/validation-alpha23.md) and [workflow generation](docs/validation-alpha24.md)
 
 ## Product direction
 
