@@ -51,21 +51,21 @@ def make_workspace(path: Path, monkeypatch) -> Path:
 def _powershell(script: str, folder: Path) -> None:
     """Run a script in Windows PowerShell. PowerShell is not one of the offline runner's local
     tools, so cmd.exe (which is) starts it, as the review's reproduction did; the script only
-    parses, or hands words to the recording program, and its PATH holds Windows' own folders. Its modules
-    are Windows' own too: with a new profile there is no list of commands yet, and PowerShell looks through
-    every installed module for the first one, which took minutes on a machine with many."""
-    (folder / "script.ps1").write_text(script, encoding="utf-8-sig")
+    parses, or hands words to the recording program, and its PATH holds Windows' own folders. No script here
+    uses a cmdlet: for the first one PowerShell looks through the installed modules, which on a new machine
+    with other work took more than the three minutes below."""
+    (folder / "script.ps1").write_text("$PSModuleAutoLoadingPreference = 'None'\n" + script, encoding="utf-8-sig")
     (folder / "run.cmd").write_text(f'@"{POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass '
                                     '-File "%~dp0script.ps1"\n', encoding="utf-8")
     env = {"PATH": f"{SYSTEM}{os.pathsep}{SYSTEM / 'WindowsPowerShell' / 'v1.0'}",
            "SystemRoot": os.environ.get("SystemRoot", r"C:\Windows"), "TEMP": str(folder), "TMP": str(folder),
-           "USERPROFILE": str(folder), "PSModulePath": str(SYSTEM / "WindowsPowerShell" / "v1.0" / "Modules")}
+           "USERPROFILE": str(folder)}
     subprocess.run([CMD, "/d", "/c", str(folder / "run.cmd")], cwd=folder, env=env, capture_output=True,
                    timeout=180, stdin=subprocess.DEVNULL)
 
 
 PARSE = r"""
-$lines = [IO.File]::ReadAllText((Join-Path $PWD 'lines.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+$lines = [IO.File]::ReadAllText($PSScriptRoot + '\lines.txt', [Text.Encoding]::UTF8).Split([char]30)
 $found = foreach ($line in $lines) {
   $t = $null; $e = $null
   $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$t, [ref]$e)
@@ -78,17 +78,16 @@ $found = foreach ($line in $lines) {
   }
   @($words) -join [char]31
 }
-[IO.File]::WriteAllText((Join-Path $PWD 'words.json'), (ConvertTo-Json -InputObject @($found)))
+[IO.File]::WriteAllText($PSScriptRoot + '\words.txt', (@($found) -join [char]30))
 """
 
 
 def powershell_words(lines: list[str], folder: Path) -> list[list[str]]:
     """The words Windows PowerShell's parser reads in each line. Parse only: nothing runs."""
     folder.mkdir(exist_ok=True)
-    (folder / "lines.json").write_text(json.dumps(lines), encoding="utf-8")
+    (folder / "lines.txt").write_bytes("\x1e".join(lines).encode("utf-8"))
     _powershell(PARSE, folder)
-    found = json.loads((folder / "words.json").read_text(encoding="utf-8-sig"))
-    found = [found] if isinstance(found, str) else found
+    found = (folder / "words.txt").read_bytes().decode("utf-8").split("\x1e")
     assert not [line for line in found if line.startswith("ERROR ")], found
     return [line.split("\x1f") for line in found]
 
