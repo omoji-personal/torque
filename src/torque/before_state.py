@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -106,10 +107,24 @@ DESTRUCTIVE_FLAGS = ("--pre-destructive-changes", "--post-destructive-changes", 
                      "--postdestructivechanges")
 
 
+_KINDS = {kind.casefold(): kind for kind in (*METADATA_LAYOUTS, "File", "Agent", "DigitalExperience", "BotVersion")}
+
+
+def proper_kind(kind: str) -> str:
+    """A metadata type in its own spelling: the CLI takes `customlabel` for `CustomLabel`."""
+    return _KINDS.get(kind.strip().casefold(), kind.strip())
+
+
 def payload_needles(component: str) -> list[str]:
     """Path fragments of the local files a component is deployed from."""
     kind, _, name = component.partition(":")
+    kind = proper_kind(kind)
+    component = f"{kind}:{name}"
     parent, _, child = name.partition(".")
+    # The CLI sends every version of a bot with any of them, and a permission set can be a folder of parts.
+    if kind in ("BotVersion", "PermissionSet"):
+        folder = f"/bots/{parent}" if kind == "BotVersion" else f"/permissionsets/{name}"
+        return [folder + "/", folder + "."]
     if kind in CONTAINER_NEEDLES:
         return [n.format(name=name, parent=parent, child=child) for n in CONTAINER_NEEDLES[kind]]
     return ["/" + n for n in _needles(component)] + ["/" + name.split(".")[-1] + "."]
@@ -332,6 +347,8 @@ def capture_records(workspace, client, change_id, org, records: list[str], run=N
 
 def _manifest_components(path: Path) -> list[str]:
     try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ws.WorkspaceError(f"manifest is not a regular file: {path}")
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             raise ws.WorkspaceError(f"manifest is too large to read: {path}")
         tree = ET.fromstring(path.read_bytes())

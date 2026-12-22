@@ -405,13 +405,11 @@ def main() -> int:
     finally:
         _os.environ.pop("JSC_PROD_ALIASES", None)
 
-    # F-DP-9: caveat footer present in MANUAL_REQUIRED branches when gemini missing
-    # (we can't easily mock gemini availability cross-process; the prod-blocked
-    # detail above already includes the privacy posture, which is the equivalent
-    # discipline gate. Caveat footer exists as a constant; verify it's wired.)
-    check("F-DP-9 CLAUDE_ONLY_CAVEAT defined", hasattr(dispatcher, "CLAUDE_ONLY_CAVEAT"))
-    check("F-DP-9b caveat mentions claude_only",
-          "claude_only" in dispatcher.CLAUDE_ONLY_CAVEAT)
+    # Optional review needs evidence from the provider, regardless of host.
+    check("F-DP-9 previous caveat name still points to the manual-review guidance",
+          dispatcher.CLAUDE_ONLY_CAVEAT == dispatcher.PROVIDER_NOTE and "manual review" in dispatcher.PROVIDER_NOTE)
+    check("F-DP-9b unavailable analysis conveys no model result or host assumption",
+          "No model review ran" in dispatcher.PROVIDER_NOTE and "claude_only" not in dispatcher.PROVIDER_NOTE)
 
     # F-DP-10: AI-Prompt invocation_command now references the operator-CLI
     # since auto-dispatch is gated to DEFERRED

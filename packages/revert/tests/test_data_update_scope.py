@@ -34,6 +34,8 @@ def snapshot(*, fields=("Name",), legacy=False):
     ("Name=first nAmE=last", ["Name"]),
     ("Description='line one\nline two'", ["Description"]),
     ("Description=\"{'key': 'Name=fake'}\" Phone=123", ["Description", "Phone"]),
+    ("Name=one\ufeffPhone=2", ["Name", "Phone"]),        # the CLI ends a pair at this invisible character
+    ("Name=one\x1cPhone=2", ["Name"]),                   # and not at this one
     ("Name=bad unpaired", None),
     ("Name='bad' Other='unclosed", None),
 ])

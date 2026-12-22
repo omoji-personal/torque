@@ -618,8 +618,7 @@ def capture_bulk_outcome(ctx, sf_json, exit_code: int) -> tuple[str, int, str | 
     return final if final[0] in ("complete", "applied_partial", "failed") else outcome
 
 
-def auto_enqueue_if_pending(ctx, snap_status: str, job_id: str | None,
-                            sf_report_command: list[str]) -> str | None:
+def auto_enqueue_if_pending(ctx, snap_status: str, job_id: str | None) -> str | None:
     """Codex-v7.17-P1-02 closure: when underlying returns pending_finalize_required
     AND we have a job_id, enqueue to post_deploy_polling so `jsc post-deploy daemon`
     can finalize.
@@ -636,7 +635,6 @@ def auto_enqueue_if_pending(ctx, snap_status: str, job_id: str | None,
             alias=ctx.org.alias,
             operation_type=ctx.operation_type,
             job_id=job_id,
-            sf_report_command=sf_report_command,
         )
         ctx.manifest.setdefault("payload", {})
         ctx.manifest["payload"]["polling_queue_entry_id"] = queue_entry_id

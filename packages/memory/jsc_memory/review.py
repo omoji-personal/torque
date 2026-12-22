@@ -89,6 +89,11 @@ def build(scopes: Scopes) -> dict:
         if reasons:
             recheck.append(_entry(item, counted, reasons=reasons))
     report["recheck"] = recheck
+    # Lessons shipped with Torque are read-only here, so they are listed apart and not in "recheck".
+    report["shipped_overdue"] = [_entry(item, tally(item)) for item in sorted(
+        (item for item in recall.platform_lessons() if item.origin == "shipped" and item.state == "active"
+         and item.review_by and item.review_by < today and not tally(item).stale_mark),
+        key=lambda item: (item.review_by, item.id))]
     report["stale"] = [_entry(item, tally(item), reason=tally(item).stale_mark["reason"],
                               since=tally(item).stale_mark["at"][:10],
                               superseded_by=tally(item).stale_mark["superseded_by"])
@@ -119,7 +124,7 @@ def _displayed(report: dict, scope_of: dict, terms: list) -> None:
         cleaned, found = scrubber.scrub(text or "", firm_terms=terms if wider else None, generalize=wider)
         return scrubber.WITHHELD if found.refused else cleaned
 
-    for name in ("candidates", "unbacked", "recheck", "stale", "promote", "firm_worthy"):
+    for name in ("candidates", "unbacked", "recheck", "shipped_overdue", "stale", "promote", "firm_worthy"):
         for entry in report[name]:
             for key in ("title", "when", "do", "reason"):
                 if entry.get(key):
@@ -135,10 +140,12 @@ def render(report: dict) -> str:
              "This report changes nothing. Each line names the command that acts on it; a lesson is accepted, "
              "retired or promoted on the consultant's word.", ""]
 
-    def section(title: str, rows: list, empty: str) -> None:
+    def section(title: str, rows: list, empty: str, note: str = "") -> None:
         lines.append(f"## {title} ({len(rows)})")
         lines.append("")
         lines.extend(rows or [empty])
+        if rows and note:
+            lines.extend(["", note])
         lines.append("")
 
     section("Candidates waiting", [
@@ -164,6 +171,11 @@ def render(report: dict) -> str:
         f"  Still true: `torque lesson verify {item['id']}`. Not any more: `torque lesson stale {item['id']} "
         f"--reason \"...\"`"
         for item in report["recheck"]], "None.")
+    section("Shipped with Torque, past their review date", [
+        f"- {item['id']} (review by {item['review_by']}): {item['title']}" for item in report["shipped_overdue"]],
+        "None.", "Salesforce may have changed since these were written; a newer Torque version may have checked them "
+        "again. Until then, check one against the current release before relying on it. Not true any more: `torque "
+        "lesson stale ID --reason \"...\"`, and report it to the Torque repository.")
     section("Marked stale", [
         f"- {item['id']} ({item['scope']}, since {item['since']}): {item['title']}: {item['reason'] or 'no reason'}"
         + (f" (superseded by {item['superseded_by']})" if item["superseded_by"] else "") + "\n"
@@ -243,7 +255,7 @@ def render_stats(report: dict) -> str:
         f"Captured: {report['captured']['total']} (by source: {listed(report['captured']['by_source'])}; by scope: "
         f"{listed(report['captured']['by_scope'])})",
         f"Events: {listed(report['events'])} (shown counts prints of a lesson, once per session and surface "
-        "when the session is known; it is not a judgement)",
+        "when the session is known and once a day in torque context; it is not a judgement)",
         f"Shown by surface: {listed(report['shown_by_surface'])}",
         f"Candidates waiting: {report['candidates_waiting']}"
         + (f"; the oldest is {oldest['id']} ({oldest['days']} days): torque lesson review" if oldest else ""),

@@ -104,16 +104,19 @@ def test_malformed_sidecar_is_invalid(tmp_path, monkeypatch):
 
 
 def test_delegated_write_leaves_settings_and_sidecar_agent_readable(tmp_path, monkeypatch):
-    """F12: files the setup delegate writes are 0644 (dirs 0755) so a
-    different agent account can read them; mkstemp otherwise leaves 0600."""
+    """F12: files the setup delegate writes are 0644 so a different agent account can
+    read them; mkstemp otherwise leaves 0600. The .claude folder that `workspace init`
+    made keeps its mode, whatever this machine's umask gave it (requirement 22); one
+    this call creates is 0755 (test_settings_dir_relaxes_only_when_this_call_created_it)."""
     root = delegated_workspace(tmp_path, monkeypatch)
+    folder_mode = (root / ".claude").stat().st_mode
     permissions.write_settings(root, profile="unattended", with_hooks=True, delegated=True, model_id=MODEL,
                                root_owner=FAKE_OWNER, **CLEAN)
     settings_path = root / ".claude" / "settings.json"
     sidecar_path = root / permissions.PROFILE_FILE
     assert oct(settings_path.stat().st_mode & 0o777) == oct(0o644)
     assert oct(sidecar_path.stat().st_mode & 0o777) == oct(0o644)
-    assert oct((root / ".claude").stat().st_mode & 0o777) == oct(0o755)
+    assert (root / ".claude").stat().st_mode == folder_mode
 
 
 def test_owner_write_keeps_a15_modes(tmp_path, monkeypatch):

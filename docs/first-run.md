@@ -16,8 +16,7 @@ this exercise without Git, Salesforce, a browser extension or an AI account.
 
 1. [Download the main branch ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip)
    or choose **Code > Download ZIP** on [GitHub](https://github.com/omoji-personal/torque).
-   This guide uses the training files on `main`. The older `v2.0.0a24` release
-   has the [original demo](demo.md) without the training folders.
+   The training files this guide uses are on `main` and in release `v2.0.0a25`.
 2. Extract the ZIP into a new, short, writable folder. Open the extracted
    `torque-main` folder containing `pyproject.toml`, `README.md` and `src`.
    Leave room next to it for a new folder named `torque-demo`.

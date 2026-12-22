@@ -21,6 +21,9 @@ import re
 # Set by a hook in its own process to state the host it runs under (the
 # Antigravity adapter does); unset means Claude Code. launch.verify_launch reads it.
 HOOK_HOST_ENV = "TORQUE_HOOK_HOST"
+# A launcher may select the recipe layout for its own process tree. Never use
+# this preference for an approval, hook identity, or connected launch.
+WORKFLOW_HOST_ENV = "TORQUE_WORKFLOW_HOST"
 
 
 class UnknownHost(ValueError):
@@ -129,6 +132,16 @@ def for_workspace(config: dict) -> Host:
         return resolve(config["host"])
     except UnknownHost as exc:
         raise UnknownHost(f'workspace.json "host": {exc}') from None
+
+
+def workflow_layout(name: str) -> Host:
+    """Codex and Antigravity read the same installed .agents/skills copies."""
+    if name.strip().casefold() in ("codex", "chatgpt"):
+        return ANTIGRAVITY
+    try:
+        return resolve(name)
+    except UnknownHost:
+        raise UnknownHost("unknown workflow host. Choose claude, codex or antigravity (agy)") from None
 
 
 def recipe_name(host: Host, name: str) -> str:

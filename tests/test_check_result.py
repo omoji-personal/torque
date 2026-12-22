@@ -53,6 +53,122 @@ def test_succeeded_validate(tmp_path):
     assert f"torque check metadata --changed-from {path}" in out.splitlines()[-1]
 
 
+@pytest.mark.parametrize("result", [
+    {"checkOnly": True, "numberComponentsTotal": 1},
+    {"checkOnly": True, "numberComponentErrors": 1},
+    {**VALIDATE_OK["result"], "status": "FinalizingDeploy"},
+    {**VALIDATE_OK["result"], "success": False},
+    {**VALIDATE_OK["result"], "done": False},
+    {**VALIDATE_OK["result"], "checkOnly": "unknown"},
+    {**VALIDATE_OK["result"], "numberComponentsTotal": 9},
+    {key: value for key, value in VALIDATE_OK["result"].items() if key != "id"},
+    {**VALIDATE_OK["result"], "numberComponentErrors": 1},
+    {**VALIDATE_OK["result"], "numberComponentErrors": False},
+    {**VALIDATE_OK["result"], "numberComponentsDeployed": "2"},
+    {**VALIDATE_OK["result"], "numberTestErrors": "unknown"},
+    {**VALIDATE_OK["result"], "numberTestErrors": 0.25},
+    {**VALIDATE_OK["result"], "numberTestsCompleted": 0, "numberTestsTotal": 2},
+    {**VALIDATE_OK["result"], "details": {"componentFailures": ["partial"]}},
+    {**VALIDATE_OK["result"], "details": {"componentSuccesses": {"success": False}}},
+    {**VALIDATE_OK["result"], "files": VALIDATE_OK["result"]["files"] + [{"state": "unexpected"}]},
+    {**VALIDATE_OK["result"], "numberTestErrors": 1},
+    {**VALIDATE_OK["result"], "details": {"runTestResult": {"numFailures": "1"}}},
+    {**VALIDATE_OK["result"], "files": []},
+    {key: value for key, value in VALIDATE_OK["result"].items() if key != "checkOnly"},
+])
+def test_inconclusive_or_conflicting_result_requests_the_job_report(tmp_path, result):
+    path = tmp_path / "validation.json"
+    path.write_text(json.dumps(result), encoding="utf-8")
+    code, output, _ = run("check", "result", str(path), "--json")
+    assert code == 0  # The command successfully read the file.
+    step = json.loads(output)["next_step"]
+    assert f"deploy report --job-id {result.get('id', 'ID')} --target-org ALIAS" in step
+    assert "then deploy" not in step and "check deployed" not in step
+    assert run("check", "result", str(path))[1].splitlines()[-1] == "Next: " + step
+
+
+@pytest.mark.parametrize("fixture,expected", [
+    (VALIDATE_OK, "reported_success"),
+    (DEPLOY_FAILED, "failed"),
+    ({"result": {**VALIDATE_OK["result"], "numberTestsCompleted": 8}}, "conflicting_counts"),
+    ({"result": {**VALIDATE_OK["result"], "numberTestErrors": 1}}, "failure_without_detail"),
+    ({"result": {**VALIDATE_OK["result"], "done": False}}, "pending"),
+    ({"result": {**VALIDATE_OK["result"], "status": "hidden-status"}}, "incomplete"),
+])
+def test_summary_contains_only_fixed_labels_flags_and_counts(tmp_path, fixture, expected):
+    path = tmp_path / "hidden-file.json"
+    data = {**fixture, "message": "hidden-error", "result": {**fixture["result"], "targetOrg": "hidden-org"}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, out, err = run("check", "result", str(path), "--counts-only", "--json")
+    assert code == 0 and not err
+    summary = json.loads(out)
+    assert summary["assessment"] == expected
+    assert summary["scope_verified"] is summary["target_verified"] is False
+    assert summary["check_only"] == data["result"]["checkOnly"]
+    for value in ("hidden", data["result"]["id"], "ApexClass", "Shift", "assertion", str(tmp_path)):
+        assert value.lower() not in out.lower()
+    assert json.loads(run("check", "result", str(path), "--json")[1])["assessment"] == expected
+
+
+def test_summary_never_echoes_file_or_cli_error_and_flags_ambiguous_files(tmp_path):
+    path = tmp_path / "hidden.json"
+    for text in (None, '{"status": 1, "message": "hidden"}', '{'):
+        if text:
+            path.write_text(text, encoding="utf-8")
+        code, out, err = run("check", "result", str(path), "--counts-only")
+        assert code == 2 and not err and "hidden" not in out
+        assert json.loads(out)["assessment"] == "unreadable"
+    successful = json.dumps(VALIDATE_OK)
+    for text in (successful + "\n" + json.dumps(DEPLOY_FAILED),
+                 successful.replace('"success": true', '"success": false, "success": true'),
+                 successful[:-1], successful.replace('"status": 0', '"status": false')):
+        path.write_text(text, encoding="utf-8")
+        assert json.loads(run("check", "result", str(path), "--counts-only")[1])["assessment"] == "ambiguous_json"
+        assert "then deploy" not in run("check", "result", str(path))[1]
+
+
+def test_malformed_id_is_not_inserted_into_a_command(tmp_path):
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({**VALIDATE_OK["result"], "id": "malformed value"}))
+    step = json.loads(run("check", "result", str(path), "--json")[1])["next_step"]
+    assert "malformed" not in step and "--job-id ID" in step
+
+
+@pytest.mark.parametrize("unexpected", [
+    {"success": False}, {"error": "hidden issue"}, {"problemType": "Error"},
+    {"fullName": ["hidden"]}, {"type": {"hidden": "unexpected"}},
+])
+def test_successful_envelope_cannot_hide_an_invalid_file(tmp_path, unexpected):
+    result = VALIDATE_OK["result"]
+    first, *rest = result["files"]
+    path = tmp_path / "hidden.json"
+    path.write_text(json.dumps({**result, "files": [{**first, **unexpected}, *rest]}), encoding="utf-8")
+    code, out, err = run("check", "result", str(path), "--counts-only")
+    assert code == 0 and not err and "hidden" not in out
+    assert json.loads(out)["assessment"] == "incomplete"
+    assert "then deploy" not in run("check", "result", str(path))[1]
+
+
+@pytest.mark.parametrize("other", [
+    '"data": ' + json.dumps(DEPLOY_FAILED["result"]), '"warnings": [NaN]', '"warnings": [1e999]',
+])
+def test_more_than_one_result_or_invalid_json_constants_need_review(tmp_path, other):
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps(VALIDATE_OK)[:-1].replace(', "warnings": []', '') + ', ' + other + '}')
+    code, out, err = run("check", "result", str(path), "--counts-only")
+    assert code == 0 and not err and json.loads(out)["assessment"] == "ambiguous_json"
+
+
+def test_cli_error_without_message_overrides_success_and_real_success_still_gets_readback(tmp_path):
+    path = tmp_path / "deploy.json"
+    result = {**VALIDATE_OK["result"], "checkOnly": False}
+    path.write_text(json.dumps({"status": 1, "result": result}), encoding="utf-8")
+    data = json.loads(run("check", "result", str(path), "--json")[1])
+    assert data["cli_error"] and "deploy report" in data["next_step"]
+    path.write_text(json.dumps({"status": 0, "result": result}), encoding="utf-8")
+    assert "torque check deployed" in run("check", "result", str(path))[1]
+
+
 def test_failed_deploy_with_component_and_test_failures(tmp_path):
     path = tmp_path / "deploy.json"
     path.write_text(json.dumps(DEPLOY_FAILED), encoding="utf-8")
@@ -156,6 +272,62 @@ def test_changed_from_refuses_a_result_without_a_component_list(tmp_path):
     assert code == 2 and "no per-component list" in err and "sf project deploy report" in err
 
 
+@pytest.mark.parametrize("detail", [{"files": []}, {"details": {"componentSuccesses": []}},
+                                    {"files": [{"state": "Changed"}]}])
+def test_empty_or_unusable_lists_cannot_turn_a_reported_change_into_an_empty_scope(tmp_path, detail):
+    body = {**COUNTS_ONLY["result"], "id": "malformed value", **detail}
+    path = tmp_path / "totals.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    counts = json.loads(run("check", "result", str(path), "--counts-only")[1])["counts"]
+    assert counts["created"] is None and counts["failed"] == 1
+    code, _, err = run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")
+    assert code == 2 and "no per-component list" in err and "malformed" not in err and "--job-id ID" in err
+
+
+@pytest.mark.parametrize("case", ["two jobs", "duplicate keys", "deleted and created", "conflicting detail"])
+def test_conflicting_evidence_cannot_select_the_first_scope(tmp_path, case):
+    body = VALIDATE_OK["result"]
+    first = body["files"][0]
+    if case == "two jobs":
+        content = json.dumps(body) + "\n" + json.dumps(DEPLOY_FAILED)
+    elif case == "duplicate keys":
+        content = '{"files":[],' + json.dumps(body)[1:]
+    elif case == "deleted and created":
+        content = json.dumps({**body, "files": [*body["files"], {**first, "state": "Deleted"}]})
+    else:
+        deleted = {"componentType": first["type"], "fullName": first["fullName"], "deleted": True}
+        content = json.dumps({**body, "details": {"componentSuccesses": [deleted]}})
+    path = tmp_path / "conflict.json"
+    path.write_text(content, encoding="utf-8")
+    summary = json.loads(run("check", "result", str(path), "--counts-only")[1])
+    step = json.loads(run("check", "result", str(path), "--json")[1])["next_step"]
+    assert "then deploy" not in step
+    if case in ("two jobs", "duplicate keys"):
+        assert summary["assessment"] == "ambiguous_json" and "--job-id" not in step
+        assert "counts" not in summary and "check_only" not in summary
+    else:
+        assert summary["assessment"] == "conflicting_components" and summary["counts"]["created"] is None
+    code, _, err = run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")
+    assert code == 2 and "one unambiguous" in err
+
+
+def test_failed_job_with_clear_details_still_supports_offline_troubleshooting(tmp_path):
+    path = tmp_path / "failed.json"
+    path.write_text(json.dumps(DEPLOY_FAILED), encoding="utf-8")
+    code, _, err = run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")
+    assert code == 0 and not err
+
+
+def test_zero_components_is_distinct_from_missing_evidence(tmp_path):
+    path = tmp_path / "empty.json"
+    data = {**VALIDATE_OK["result"], "numberComponentsTotal": 0, "files": []}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert set(json.loads(run("check", "result", str(path), "--counts-only")[1])["counts"].values()) == {0}
+    assert run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")[0] == 0
+    path.write_text(json.dumps({**data, "numberComponentErrors": 1}), encoding="utf-8")
+    assert run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")[0] == 2
+
+
 def test_changed_from_reads_the_same_tolerant_way(tmp_path):
     from check_fixtures import Tree
     t = Tree(tmp_path / "p")
@@ -164,3 +336,88 @@ def test_changed_from_reads_the_same_tolerant_way(tmp_path):
     path.write_bytes(json.dumps(VALIDATE_OK).encode("utf-16"))
     r = t.check(changed_from=str(path))
     assert r["scope"]["in_scope"] == 1 and r["scope"]["deploy_result"]["id"] == "0Af000000000003AAA"
+
+
+def _succeeded(details, files=None, total=1):
+    return {"checkOnly": False, "done": True, "id": "0Af000000000005AAA", "status": "Succeeded", "success": True,
+            "numberComponentsTotal": total, "numberComponentsDeployed": total, "numberComponentErrors": 0,
+            "files": files or [], "details": {"componentSuccesses": details, "runTestResult": {"numTestsRun": "0"}}}
+
+
+MANIFEST = {"componentType": "", "fullName": "package.xml", "created": "false", "changed": "true", "deleted": "false"}
+
+
+@pytest.mark.parametrize("manifest", ["destructiveChanges.xml", "destructiveChangesPre.xml",
+                                      "destructiveChangesPost.xml"])
+def test_destructive_manifest_entries_do_not_block_a_succeeded_deploy(tmp_path, manifest):
+    deleted = {"componentType": "ApexClass", "fullName": "OldService", "created": "false", "changed": "false",
+               "deleted": "true"}
+    body = _succeeded([MANIFEST, {**MANIFEST, "fullName": manifest}, deleted])
+    path = tmp_path / "destructive.json"
+    path.write_text(json.dumps({"status": 0, "result": body}), encoding="utf-8")
+    summary = json.loads(run("check", "result", str(path), "--counts-only")[1])
+    assert summary["assessment"] == "reported_success"
+    assert summary["counts"]["deleted"] == 1 and summary["counts"]["created"] == 0
+
+
+def test_an_unnamed_entry_that_is_not_a_manifest_still_needs_review(tmp_path):
+    field = {"componentType": "CustomField", "fullName": "Shift__c.Hours__c", "created": "true"}
+    body = _succeeded([MANIFEST, field, {**MANIFEST, "fullName": "Shift__c.Notes__c"}])
+    path = tmp_path / "unnamed.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "incomplete"
+
+
+def test_a_settings_component_named_two_ways_counts_once(tmp_path):
+    # Seen in a real saved result: the local file list says Settings, the server says SecuritySettings.
+    files = [{"fullName": "Security", "type": "Settings", "state": "Changed", "filePath": "x"}]
+    server = {"componentType": "SecuritySettings", "fullName": "Security", "created": "false", "changed": "true",
+              "deleted": "false"}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(_succeeded([MANIFEST, server], files)), encoding="utf-8")
+    summary = json.loads(run("check", "result", str(path), "--counts-only")[1])
+    assert summary["assessment"] == "reported_success"
+    assert summary["counts"]["changed"] == 1
+
+
+def test_the_server_count_is_compared_with_the_server_list(tmp_path):
+    # A field deploy whose local file list also names the parent object it did not change.
+    files = [{"fullName": "Shift__c.Hours__c", "type": "CustomField", "state": "Created", "filePath": "x"},
+             {"fullName": "Shift__c", "type": "CustomObject", "state": "Unchanged", "filePath": "y"}]
+    field = {"componentType": "CustomField", "fullName": "Shift__c.Hours__c", "created": "true", "changed": "false",
+             "deleted": "false"}
+    path = tmp_path / "field.json"
+    path.write_text(json.dumps(_succeeded([MANIFEST, field], files)), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "reported_success"
+    path.write_text(json.dumps(_succeeded([MANIFEST, field], files, total=2)), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "conflicting_counts"
+
+
+COVERAGE = {"numTestsRun": "3", "numFailures": "0", "codeCoverageWarnings": {
+    "name": "ShiftService", "message": "Test coverage of selected Apex Class is 62%, at least 75% test coverage is "
+                                       "required"}}
+
+
+def _stopped(tmp_path, status, tests=None):
+    result = {**VALIDATE_OK["result"], "status": status, "success": False,
+              "details": {"componentSuccesses": [], "runTestResult": tests or {"numTestsRun": "0"}}}
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({"status": 1, "result": result, "warnings": []}), encoding="utf-8")
+    return str(path)
+
+
+def test_a_deploy_that_failed_only_on_coverage_says_to_raise_it(tmp_path):
+    """The warning is the reason: saving the same report again would only repeat it."""
+    out = run("check", "result", _stopped(tmp_path, "Failed", COVERAGE))[1]
+    assert "ShiftService: Test coverage of selected Apex Class is 62%" in out
+    assert "test coverage" in out.splitlines()[-1] and "deploy report" not in out.splitlines()[-1]
+
+
+def test_a_canceled_deploy_says_to_start_again(tmp_path):
+    out = run("check", "result", _stopped(tmp_path, "Canceled"))[1]
+    assert "canceled" in out.splitlines()[-1] and "deploy report" not in out.splitlines()[-1]
+
+
+def test_a_failed_deploy_with_nothing_listed_still_asks_for_the_report(tmp_path):
+    out = run("check", "result", _stopped(tmp_path, "Failed"))[1]
+    assert "does not list what failed" in out.splitlines()[-1] and "deploy report" in out.splitlines()[-1]

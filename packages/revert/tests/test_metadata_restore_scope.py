@@ -260,3 +260,13 @@ def test_wrapper_recovery_uses_only_scoped_source_even_inside_unrelated_project(
     assert deploy.run(args) == 0
     assert observed["paths"] == ["objects/Request__c/fields/Note__c.field-meta.xml"]
     assert observed["command"][observed["command"].index("--source-dir")+1] == "force-app"
+
+
+def test_a_metadata_restore_ignores_source_tracking_conflicts(tmp_path):
+    """The restore runs from a new temporary project, so on an org that tracks source changes the CLI reports the very
+    change being undone as a conflict and stops. Torque's own check for later changes has already passed by then."""
+    from jsc_revert.cli import build_parser
+    command = planner.build_revert_command(field_fixture(tmp_path), tmp_path)
+    assert command.count("--ignore-conflicts") == 1
+    args = build_parser().parse_args(command[command.index("deploy"):])
+    assert args.operation_type == "revert" and "--ignore-conflicts" in deploy._options(args)

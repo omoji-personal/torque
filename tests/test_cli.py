@@ -221,6 +221,131 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli("ai-regression", "replay", "fixture")[0], 2)
         self.assertEqual(observed, [(["--help"], None), (["replay", "fixture"], str(self.alpha))])
 
+    def test_saved_json_validation_is_standalone_and_never_prints_keys_or_values(self):
+        from jsc_ai_prompt_regression import harness
+        spec, response = self.root / "spec.json", self.root / "response.json"
+        target = {"target_name": "Example", "mode": "Fields", "field_paths": ["category"], "strict_keys": True}
+        spec.write_text(json.dumps({"specs": [target]}), encoding="utf-8")
+        os.environ["TORQUE_EXTERNAL_AI"] = "off"
+        with patch.object(harness, "_invoke_gemini", side_effect=AssertionError("unexpected dispatch")):
+            for body, expected in [('{"category":"hidden"}', 0), ('{"hidden":"hidden"}', 1),
+                                   ('{}', 1), ('{"category": 1, "category": 2}', 2),
+                                   ('{"category":NaN}', 2), ('{"category":1e999}', 2), ('not json hidden', 2)]:
+                response.write_text(body, encoding="utf-8")
+                code, output, err = self.run_cli("ai-regression", "check-output", str(spec), str(response))
+                self.assertEqual(code, expected, err)
+                self.assertNotIn("hidden", output + err)
+                if expected != 2:
+                    self.assertIs(json.loads(output)["provider_called"], False)
+            for bad in ([], dict(target, active=False), {"specs": {}}, {"mode": "invalid"}, None,
+                        dict(target, field_paths={"category": 1}), dict(target, target_name="   "),
+                        dict(target, mode="Records", field_mappings="invalid | JSON Field: k Salesforce Field: k")):
+                spec.write_text(json.dumps(bad), encoding="utf-8")
+                response.write_text('{"category":"hidden"}', encoding="utf-8")
+                self.assertEqual(self.run_cli("ai-regression", "check-output", str(spec), str(response))[0], 2)
+            spec.write_text(json.dumps([{"target_name": "Items", "mode": "Records", "base_path": "items",
+                                         "sobject_type": "Example", "field_mappings": {"category": "Category"}}]))
+            for body, expected in [('{"items":[{"category":"hidden"}]}', 0), ('{"items":[{"hidden":1}]}', 1)]:
+                response.write_text(body)
+                code, out, err = self.run_cli("ai-regression", "check-output", str(spec), str(response))
+                self.assertEqual(code, expected)
+                self.assertNotIn("hidden", out + err)
+
+    def test_process_preference_disables_secondary_providers_before_input_or_staging(self):
+        from jsc_ai_prompt_regression import harness
+        from jsc_browser_tests import vision
+        from meeting_processor import cli as meeting
+        for setting in ("off", "OFF", "typo"):
+            os.environ["TORQUE_EXTERNAL_AI"] = setting
+            with patch.object(vision, "staging_gc", side_effect=AssertionError("staged")), \
+                    patch.object(harness, "load_fixture", side_effect=AssertionError("opened fixture")), \
+                    patch.object(meeting, "extract_frames", side_effect=AssertionError("opened video")):
+                self.assertEqual(vision.analyze_screenshot("missing.png").status, "GEMINI_UNAVAILABLE")
+                self.assertEqual(harness.replay_fixture(types.SimpleNamespace(name="test")).status,
+                                 "GEMINI_UNAVAILABLE")
+                self.assertTrue(json.loads(self.run_cli("ai-regression", "check-env")[1])["external_ai_disabled"])
+                for operation in ("replay", "replay-all"):
+                    code, _, err = self.run_cli("ai-regression", operation, "missing", *self.context_args())
+                    self.assertEqual(code, 2)
+                    self.assertIn("disabled", err)
+                code, _, err = self.run_cli("meeting", "--video", "absent", "--analyze", "--output", "chosen")
+                self.assertEqual(code, 2)
+                self.assertIn("disabled", err)
+
+    def test_qa_opt_out_precedes_org_lookup_and_inventory_for_both_optional_surfaces(self):
+        from jsc_qa import dispatcher
+        with patch.object(dispatcher, "_is_production_alias", side_effect=AssertionError("looked up org")), \
+                patch.object(dispatcher, "_vision_manifest_inventory", side_effect=AssertionError("read inventory")), \
+                patch.object(dispatcher, "_dispatch_ai_prompt_active", side_effect=AssertionError("read fixtures")):
+            for setting in ("off", "OFF", "unexpected"):
+                os.environ["TORQUE_EXTERNAL_AI"] = setting
+                os.environ["TORQUE_AI_FIXTURES"] = str(self.root / "hidden-fixtures")
+                for action in (dispatcher.dispatch_vision, dispatcher.dispatch_ai_prompt):
+                    result = action("synthetic-dev", "hidden task")
+                    self.assertEqual(result.status, "MANUAL_REQUIRED")
+                    self.assertIn("disabled", result.detail)
+                    self.assertFalse(result.metadata or result.raw_output)
+                    for marker in ("hidden", "synthetic-dev", "claude", "not installed"):
+                        self.assertNotIn(marker, result.detail.lower())
+                    self.assertEqual(action("", "hidden task").status, "ERROR")
+            os.environ.pop("TORQUE_AI_FIXTURES", None)
+            self.assertIn("disabled", dispatcher.dispatch_ai_prompt("synthetic-dev", "test").detail)
+
+    def test_qa_missing_provider_never_assumes_which_host_is_running(self):
+        from jsc_ai_prompt_regression import harness
+        from jsc_qa import dispatcher
+        os.environ.pop("TORQUE_EXTERNAL_AI", None)
+        os.environ["TORQUE_WORKSPACE"] = str(self.alpha)
+        os.environ["TORQUE_AI_FIXTURES"] = str(self.root)
+        with patch.object(harness, "gemini_available", return_value=False):
+            result = dispatcher.dispatch_ai_prompt("synthetic-dev", "test")
+        self.assertEqual(result.status, "MANUAL_REQUIRED")
+        self.assertIn("manual review", result.detail.lower())
+        self.assertNotIn("claude_only", result.detail.lower())
+
+    def test_vision_failure_keeps_source_only_and_withholds_provider_diagnostics(self):
+        from jsc_browser_tests import vision
+        os.environ["TORQUE_WORKSPACE"] = str(self.alpha)
+        os.environ.pop("TORQUE_EXTERNAL_AI", None)
+        src = self.root / "synthetic.png"
+        src.write_bytes(vision.PNG_MAGIC + b"fixture")
+        staging = self.alpha / "state/vision-staging"
+        with patch.object(vision, "gemini_available", return_value=True), \
+                patch.object(vision, "_invoke_gemini") as invoke:
+            for error, status in [("CAPACITY", "MODELS_EXHAUSTED"), ("AUTH_FAILED", "AUTH_FAILED")]:
+                invoke.return_value = (1, "", "private sample", error)
+                result = vision.analyze_screenshot(src, flow_name="long" * 60, models=("test",))
+                self.assertEqual(result.status, status)
+                self.assertNotIn("private sample", str(result.to_dict()))
+                self.assertEqual(list(staging.iterdir()), [])
+            invoke.side_effect = OSError("synthetic")
+            with self.assertRaises(OSError):
+                vision.analyze_screenshot(src, models=("test",))
+            self.assertEqual(list(staging.iterdir()), [])
+        self.assertEqual(src.read_bytes(), vision.PNG_MAGIC + b"fixture")
+
+    def test_meeting_analysis_counts_completed_frames_separately_from_extraction(self):
+        from meeting_processor import cli as meeting
+        os.environ.pop("TORQUE_EXTERNAL_AI", None)
+        src, dest = self.root / "synthetic.mp4", self.root / "extraction"
+        src.touch()
+        frames = [types.SimpleNamespace(id=str(i), timestamp_seconds=i, timestamp_display="sample",
+                                        path=f"frame-{i}.jpg", diff_score=0) for i in range(2)]
+        sample = types.SimpleNamespace(frames=frames, total_sampled=2, kept_by_diff=1, kept_by_min_interval=1,
+                                       dropped_static=0, scroll_collapsed=0, duration_seconds=5, processing_time_seconds=0)
+        with patch.object(meeting, "extract_frames", return_value=sample), \
+                patch.object(meeting.shutil, "which", return_value="fake"), patch.object(meeting.time, "sleep"), \
+                patch.object(meeting.subprocess, "run"), patch.object(meeting, "run_tool") as run_tool:
+            for count in (0, 1, 2):
+                run_tool.side_effect = [types.SimpleNamespace(returncode=int(i >= count), stdout="test")
+                                        for i in range(2)]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    code = meeting.main(["--video", str(src), "--output", str(dest), "--analyze"])
+                self.assertEqual(code, 0)
+                meta = json.loads((dest / "meta.json").read_bytes())
+                self.assertEqual(meta["analysis"], {"requested": True, "completed": count, "missing": 2 - count})
+                self.assertEqual("analyzed_with" in meta, count > 0)
+
     def test_meeting_output_explicit_or_selected_client(self):
         seen = []
         def delegate(argv):

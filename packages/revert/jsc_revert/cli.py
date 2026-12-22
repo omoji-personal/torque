@@ -467,16 +467,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     pdp_poll = pdp_sub.add_parser("poll", help="run one polling pass + exit")
     pdp_poll.add_argument("--queue-dir", default=None)
+    pdp_poll.add_argument("--target-org", "-o", default=None,
+        help="only this org's jobs (connected mode needs it)")
     pdp_poll.set_defaults(func=lambda a: _proxy_post_deploy_main(["poll"] +
+        (["--target-org", a.target_org] if a.target_org else []) +
         (["--queue-dir", a.queue_dir] if a.queue_dir else [])))
 
     pdp_daemon = pdp_sub.add_parser("daemon", help="loop polling until SIGINT/SIGTERM")
     pdp_daemon.add_argument("--queue-dir", default=None)
+    pdp_daemon.add_argument("--target-org", "-o", default=None, help="only this org's jobs")
     pdp_daemon.add_argument("--interval", type=int, default=60)
     pdp_daemon.add_argument("--timeout", type=int, default=0,
         help="0 = forever; otherwise exit after N seconds")
     pdp_daemon.set_defaults(func=lambda a: _proxy_post_deploy_main(["daemon",
         "--interval", str(a.interval), "--timeout", str(a.timeout)] +
+        (["--target-org", a.target_org] if a.target_org else []) +
         (["--queue-dir", a.queue_dir] if a.queue_dir else [])))
 
     pdp_show = pdp_sub.add_parser("show", help="list queue entries")

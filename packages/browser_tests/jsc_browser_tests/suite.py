@@ -108,7 +108,7 @@ async def _live_preflight(config):
                                        headed=config.get("headed", False))
         try:
             selected_seed = {"users": {p: seed["users"][p] for p in needed}}
-            return await login_as_preflight(sess.page, selected_seed, admin_auth)
+            return await login_as_preflight(sess.page, selected_seed, admin_auth, auth.sign_in_client(sess, sf))
         finally:
             await auth.close_session(sess)
 

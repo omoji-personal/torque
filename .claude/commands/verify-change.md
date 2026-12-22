@@ -8,7 +8,7 @@ Verify that a deployed or configured change is in the org as intended and works 
 
 **Interface:** Guided recipe using existing tools. A slash command is an assistant instruction, not a separate shell executable.
 
-First, ask for the lessons that fit this work and read them before you act:
+First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task deploy --path <source-folder-or-package.xml> --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
 and what is wrong with `torque lesson stale <id> --reason <why>`.
@@ -36,6 +36,9 @@ and what is wrong with `torque lesson stale <id> --reason <why>`.
      revokes. Find which side is right; redeploy or record why.
    - `could-not-compare` or `not-in-org`: no verdict. For a flow whose latest version is not active,
      activate it first, then run the check again.
+
+   Exit 2 with "No comparable components were selected" means nothing was read back: the result lists only
+   unchanged, deleted, failed or unsupported items. Confirm each deletion in the org itself.
 
    A grant row or a permission set entry is a grant, not a user's access. The report does not show
    assignment, what a user sees or whether the change does what was asked; the checks below and a

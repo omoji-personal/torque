@@ -87,10 +87,7 @@ def run(args: argparse.Namespace) -> int:
             status=snapshot_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")])
         if snapshot_status == "pending_finalize_required" and request_id:
-            c.auto_enqueue_if_pending(ctx, snapshot_status, request_id,
-                ["sf", "package", "install", "report",
-                 "--target-org", args.target_org,
-                 "--request-id", request_id, "--json"])
+            c.auto_enqueue_if_pending(ctx, snapshot_status, request_id)
 
         # Post: re-query installed packages, diff
         t0 = time.monotonic()

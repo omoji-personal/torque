@@ -119,7 +119,10 @@ org's own for a call to that org.
   segment is never read as schema. A REST request is a read only as a GET with options the
   gate knows (`--method GET`, `--header`, `--target-org`, `--include`, `--json`,
   `--api-version`, `--stream-to-file`); with a body, a file, another option, or a word the
-  shell fills in, it is a write that needs an approval.
+  shell fills in, it is a write that needs an approval. `torque revert post-deploy poll
+  --target-org ALIAS` asks for the state of that org's submitted jobs, and a bulk job's results
+  name the records it changed; without the org it is refused, and `post-deploy daemon`, which
+  goes on asking, is for the consultant.
 - `debug_logs`: Apex logs: `sf apex get log`, `sf apex list log`, an `ApexLog` row, and a query whose
   source is `ApexLog`. A query that merely mentions the word is classed by what it reads.
 - `counts`, `config_records`, `test_records`: per org only, for [guarded reads](guarded-reads.md).
@@ -268,10 +271,27 @@ the data files a `sf data import tree` plan names, the manifest, the project fil
 named component comes from (a bundle, such as an Aura or Lightning component, a static
 resource or an Experience bundle, binds every file in its folder; a component kept in a
 shared file, such as a custom label, workflow rule or sharing rule, binds that whole file;
-an object's child binds its object folder), the destructive manifests (the components they
-delete need no local file), every package folder for a deploy with no selector, and for an MCP call every file
-or folder its input names. A named file that does not exist, a link, or a named component
-with no file in the project's package folders is refused rather than hashed as empty. A 15-minute window (30 for a browser
+an object's child binds its object folder), the rest of a component when the command names
+one of its files (`-d classes/A.cls` also binds `A.cls-meta.xml`), the destructive manifests
+(the components they delete need no local file), every package folder for a deploy with no
+selector, the local bundle of an agent that is published or previewed, for a package version
+its package folder, the metadata folders and definition file its entry in `sfdx-project.json`
+names and the profiles in every package folder, and for an MCP call every file
+or folder its input names. Any other word of the command that names something on disk is
+bound as well (`--body @file`, `graphql --body FILE`, `--definition-file`, `--spec`), except
+after an option that takes a name or a value (`--name`, `--api-name`, `--values`), and so are
+the files the form data of a request file uploads. A command that
+reads source through the project also binds `sfdx-project.json`, the files its `replacements`
+put into the source, and every `.forceignore` from the deployed folders up to the project (the
+nearest one above it when the project has none). A
+file that appears after the grant counts as a change. `--flags-dir` is refused on a write: its
+files would decide what the command does. Not bound: a value `replacements` takes from an
+environment variable. A named file that does not exist, a link, something that is
+not a regular file (a pipe or a device), or a named component
+with no file in the project's package folders is refused rather than hashed as empty; a linked
+`.forceignore` binds the file it leads to. Also refused: a plan, a request file or an
+`sfdx-project.json` that cannot be read as JSON, a file name that no file can have, a command written with colons
+(`sf project:deploy:start`), and `--use-most-recent`, whose job can be another by then. A 15-minute window (30 for a browser
 window) with 60 seconds of clock skew; single use. The gate decides every other part of a
 call first and uses the approval only when the whole call is allowed, so a call refused for
 another reason leaves its approval unused.
@@ -279,7 +299,8 @@ another reason leaves its approval unused.
 Above 2,000 files or 20 MB the gate cannot check the files in its time budget. A raw `sf`
 command that large is refused at request; the same deploy through `torque deploy` (or
 `data`, `org`) is accepted, and its wrapper checks the full file digest itself before it
-runs, with no time limit.
+runs, with no time limit. For `sf package version create`, which has no Torque route, the
+limit is 10,000 files or 100 MB.
 
 Every use is recorded before it is allowed: if the `approval_consume` event or the activity
 log line cannot be written, the call is refused and the approval stays unused. Check-only

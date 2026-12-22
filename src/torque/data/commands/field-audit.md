@@ -8,7 +8,7 @@ Review a set of fields for how they are defined, how full they are and what uses
 
 **Interface:** Guided recipe using existing tools. A slash command is an assistant instruction, not a separate shell executable.
 
-First, ask for the lessons that fit this work and read them before you act:
+First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task field-build --type CustomField --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
 and what is wrong with `torque lesson stale <id> --reason <why>`.

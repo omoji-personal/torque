@@ -18,7 +18,8 @@ from torque.checks import deployed
 
 REPO = Path(__file__).resolve().parents[1]
 RECIPE = REPO / "workflows" / "small-change.md"
-# The recipe's torque steps in order (step 7's `torque deploy` is an alternative to the sf deploy).
+# The recipe's torque steps in order. Step 7 names two alternatives to its sf deploy: `torque deploy` for a recovery
+# bundle and, in connected mode, `torque approval request`.
 STEPS = ["context", "lesson for", "check metadata", "check result", "check metadata", "check result",
          "check deployed", "browser login", "session add"]
 
@@ -36,7 +37,7 @@ def heads():
         words = command.split()
         head = " ".join(words[1:3]) if words[1] in ("check", "lesson", "browser", "session") else words[1]
         # A step named again in the next sentence ("fix what `torque check result` names") is one step.
-        if head != "deploy" and found[-1:] != [head]:
+        if head not in ("deploy", "approval") and found[-1:] != [head]:
             found.append(head)
     return found
 
@@ -102,3 +103,12 @@ def test_a_small_change_walked_from_context_to_the_session_record(tmp_path, monk
     text = json.dumps(record)
     for word in ("read-back", "rendered", "staff user", "acme-sbx", "mobile layout", "Left in the org"):
         assert word in text, word
+
+
+def test_production_gets_the_validated_job_and_no_second_deploy():
+    text = " ".join((REPO / "workflows/small-change.md").read_text(encoding="utf-8").split())
+    validate, deploy = text.index("6. Validate"), text.index("7. Deploy")
+    assert "sf project deploy validate" in text[validate:deploy] and "deploy quick" not in text[validate:deploy]
+    step = text[deploy:text.index("8. Read the deploy back")]
+    assert "sf project deploy quick --job-id <job-id> --target-org <org-alias> --json > deploy.json" in step
+    assert step.index("In production") < step.index("deploy quick") and "owner's go" in step

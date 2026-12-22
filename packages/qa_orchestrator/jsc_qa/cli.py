@@ -107,6 +107,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     # Compute union of required surfaces across all matched change-types
     all_surfaces_to_dispatch = {}  # surface_name → 'required_automated' (priority)
+    left_out = {"optional": set(), "deferred": set()}
     one_of_groups = []  # list of (change_type_id, [surface_names]) — operator picks 1
     for ct in matches:
         grouped = router.required_surfaces(ct, is_production=is_production, router=rt)
@@ -115,6 +116,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         for s in grouped["required_manual"]:
             if s not in all_surfaces_to_dispatch:
                 all_surfaces_to_dispatch[s] = "required_manual"
+        for kind, names in left_out.items():
+            names.update(grouped.get(kind, ()))
         if grouped["one_of"]:
             one_of_groups.append((ct["id"], grouped["one_of"]))
 
@@ -175,6 +178,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         is_production=is_production,
         surface_results=surface_results,
         skipped_via_token=skipped_via_token,
+        left_out={kind: sorted(names - set(all_surfaces_to_dispatch)) for kind, names in left_out.items()},
     ))
 
     return report.result_exit_code(surface_results, bool(skipped_via_token))

@@ -77,7 +77,7 @@ def test_real_pending_shapes_queue_exact_job(context, monkeypatch, capsys, async
     assert '--async' in calls[0][0] and '--wait' not in calls[0][0]
     assert len(calls) == (1 if async_mode else 2)
     entries = post_deploy_polling._load_entries(next(context.rglob('queue.jsonl')))
-    assert entries[0]['job_id'] == JOB and JOB in entries[0]['sf_report_command']
+    assert entries[0]['job_id'] == JOB and JOB in post_deploy_polling.report_command(entries[0])
     assert 'may still be running' in capsys.readouterr().err
     # Poll the real queued snapshot through report and preserve unknown readiness.
     monkeypatch.setattr(post_deploy_polling, '_iso_now', lambda **kw: '2099-01-01T00:00:00Z')
@@ -132,7 +132,7 @@ def test_quick_timeout_retains_job(context, monkeypatch):
     assert deploy_quick.run(build_parser().parse_args(['deploy-quick', '-o', 'synthetic-org', '--job-id', JOB])) == c.EXIT_IN_PROGRESS
     assert manifest(context)['payload']['deploy_id'] == promoted
     entries = post_deploy_polling._load_entries(next(context.rglob('queue.jsonl')))
-    assert entries[0]['job_id'] == promoted and promoted in entries[0]['sf_report_command']
+    assert entries[0]['job_id'] == promoted and promoted in post_deploy_polling.report_command(entries[0])
     assert manifest(context)['payload']['report_cwd'] == str(Path.cwd())
     monkeypatch.setattr(post_deploy_polling, '_iso_now', lambda **kw: '2099-01-01T00:00:00Z')
     def report(cmd, **kw):

@@ -274,3 +274,22 @@ def test_lessons_not_shown_for_half_a_year_are_listed_for_a_check(scopes, monkey
     assert [entry["id"] for entry in review.build(alpha)["recheck"]] == [moved.id]
     feedback.edit(alpha, moved.id, ["promoted_to=rule:flows"])
     assert review.build(alpha)["recheck"] == []
+
+
+def test_the_review_names_shipped_lessons_past_their_review_date(run, scopes, monkeypatch):
+    alpha = scopes("alpha")
+    shipped = [item for item in recall.platform_lessons() if item.origin == "shipped"]
+    first = min(item.review_by for item in shipped)
+    monkeypatch.setattr(record, "today", lambda: first)
+    assert review.build(alpha)["shipped_overdue"] == []
+    monkeypatch.setattr(record, "today", lambda: "2099-01-01")
+    report = review.build(alpha)
+    assert {entry["id"] for entry in report["shipped_overdue"]} == {item.id for item in shipped}
+    assert [entry["review_by"] for entry in report["shipped_overdue"]] == sorted(item.review_by for item in shipped)
+    assert report["recheck"] == []                             # those are the workspace's own, which it can change
+    one = report["shipped_overdue"][0]
+    feedback.stale(alpha, one["id"], "changed in the spring release")
+    assert one["id"] not in {entry["id"] for entry in review.build(alpha)["shipped_overdue"]}
+    out = run("review")[1]
+    assert f"## Shipped with Torque, past their review date ({len(shipped) - 1})" in out
+    assert "a newer Torque version may have checked them again" in out

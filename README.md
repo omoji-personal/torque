@@ -2,15 +2,16 @@
 
 **An open-source toolkit for planning, checking and handing off Salesforce changes with AI.**
 
-Use Torque with Codex, Claude Code or Antigravity. It gives your assistant
+Torque is a command-line tool and a private folder per client, for Salesforce
+consultants and admins who work with an AI assistant.
+Use it with Codex, Claude Code or Antigravity. It gives your assistant
 Salesforce workflows to follow, checks the proposed files for common mistakes
 and keeps a local record of decisions and tests. You can close the chat and
 pick up the work tomorrow, even with a different assistant.
 
 [Start on Mac or Windows](docs/first-run.md) · [Try the offline demo](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
-**Status** · 2.0.0a24, development alpha. Install from source.
-[Live validation](docs/validation.md) covers specific scenarios.
+**Status** · 2.0.0a25, development alpha. Install from source. [What has been tested, and how](docs/validation.md).
 
 ## What would you ask Salesforce to do?
 
@@ -102,8 +103,9 @@ test effective user access or compare competing products.
 
 - **Your Salesforce permissions apply.** An assistant using your CLI login can
   act with the access you have, including production access.
-- **A new workspace starts in `full` mode.** Torque records and guides. It does
-  not block commands by default. [Optional controls](#optional-workspace-controls)
+- **A new workspace starts in `full` mode.** Torque records and guides. Your
+  commands run as usual; the one thing it refuses is an assistant's change to a
+  client's consent, approval and control records. [Optional controls](#optional-workspace-controls)
   depend on the host and have [limits](docs/ai-access.md#what-it-cannot-stop).
   They cannot isolate code running under your account.
 - **Check the host.** Claude Code has live connected-mode tests. Antigravity's
@@ -111,6 +113,12 @@ test effective user access or compare competing products.
   but Torque does not check its tool calls. [Host comparison](docs/hosts.md).
 - **Review data handling.** Workspace files stay local. The assistant can send
   what it reads to its provider. [Review the data boundaries](SECURITY.md).
+
+Choose a local recipe per session with `torque workflows show session-resume --workspace . --host codex`
+(also `claude` or `agy`). Share progress through session records: use `--resolves ID`
+for an incomplete item finished later and `--corrects ID` for an earlier mistake.
+For offline checks use `--in-org n/a`. To assess a deployment result without showing component
+names or error text, use `torque check result RESULT.json --counts-only`.
 
 ## Install and try the offline demo
 
@@ -140,15 +148,15 @@ original service request and four more scenarios, see [the demo guide](docs/demo
 
 ### Install a pinned release instead
 
-The release tag `v2.0.0a24` includes the original offline demo. The training
-folders above are newer. For a fixed starting point, compare the printed
+The release tag `v2.0.0a25` includes the demo with the training folders above.
+For a fixed starting point, compare the printed
 commit with the revision you expect. See [installation](docs/installation.md)
 for [Windows steps](docs/installation.md#windows) and wheel verification.
 
 ```sh
 git clone https://github.com/omoji-personal/torque.git
 cd torque
-git checkout --detach v2.0.0a24
+git checkout --detach v2.0.0a25
 git rev-parse HEAD
 python3 -m venv .venv
 .venv/bin/python -m pip install .
@@ -312,6 +320,7 @@ previews workflow updates; applying them preserves local customizations.
 - [Practice skills](docs/validation-alpha17.md), [browser restoration](docs/validation-alpha18.md) and [initiatives](docs/validation-alpha19.md)
 - [Windows and Antigravity](docs/validation-alpha20.md) and [guarded reads in Claude Code](docs/validation-alpha21.md)
 - [Field access and deployment checks](docs/validation-alpha22.md), [host hooks](docs/validation-alpha23.md) and [workflow generation](docs/validation-alpha24.md)
+- [Undo, access checks and shorter instructions](docs/validation-alpha25.md)
 
 ## Product direction
 

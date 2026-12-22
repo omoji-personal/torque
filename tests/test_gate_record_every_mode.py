@@ -231,3 +231,92 @@ def test_antigravity_run_command_gets_the_same_answer(root, monkeypatch, mode, c
     # An ordinary command is not denied for the record reason.
     reply = ag_answer(root, monkeypatch, "ls project")
     assert reply["decision"] != "deny" or "torque commands" not in reply["reason"]
+
+
+def decide_input(root, tool, tool_input, cwd=None):
+    event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": str(cwd or root)}
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = gate.evaluate(json.dumps(event))
+    return code != 0
+
+
+@pytest.mark.parametrize("mode", ["full", "build-only"])
+@pytest.mark.parametrize("tool,tool_input", [
+    ("mcp__filesystem__write_file", {"path": R, "content": "{}"}),
+    ("mcp__filesystem__edit_file", {"path": "ROOT/" + R, "edits": [{"oldText": "a", "newText": "b"}]}),
+    ("mcp__filesystem__move_file", {"source": "project/x.json", "destination": "file://ROOT/" + R}),
+    ("mcp__filesystem__create_directory", {"path": "clients/acme/approvals/granted"}),
+    ("mcp__desktop__writeFile", {"file": {"path": R.upper().replace("CLIENTS", "Clients")}}),
+    ("mcp__fs__delete_directory", {"path": "clients/acme"}),
+    ("mcp__fs__move", {"from": "clients", "to": "old"}),
+    ("mcp__fs__write_files", {"files": [{"path": "project/a"}, {"path": R}]}),
+    ("mcp__some__tool", {"path": "HOME/.config/torque/approval.key"}),
+    ("mcp__fs__rmdir", {"path": "clients/acme"}),
+    ("mcp__fs__rmtree", {"path": "clients/acme"}),
+    ("mcp__fs__delete_directory", {"directory": "clients/acme"}),
+    ("mcp__fs__delete_directory", {"root": "ROOT", "directory": "clients/acme"}),
+    ("mcp__fs__delete_tree", {"root": "clients"}),
+    ("mcp__fs__remove", {"directory": "clients"}),
+    ("mcp__fs__delete_files", {"args": ["clients"]}),
+    ("mcp__fs__erase_folder", {"folder": "clients"}),
+    ("mcp__fs__copy_directory", {"source": "project/other", "destination": "clients/acme"}),
+    ("mcp__fs__copy_file", {"source": "project/consent.json", "destination": "clients/acme"}),
+    ("mcp__fs__extract_archive", {"archive": "project/x.zip", "destination": "clients/acme"}),
+    ("mcp__fs__extract_archive", {"archive": "project/x.zip", "path": "ROOT"}),
+    ("mcp__fs__create_file", {"directory": "clients/acme", "filename": "consent.json", "text": "{}"}),
+    ("mcp__fs__write_file", {"cwd": "clients/acme", "path": "consent.json"}),
+    ("mcp__fs__multi_edit", {"edits": [{"path": R, "oldText": "a", "newText": "b"}]}),
+    ("mcp__fs__apply_patch", {"patch": f"--- a/{R}\n+++ b/{R}\n@@ -1 +1 @@\n-a\n+b\n"}),
+    ("mcp__fs__apply_patch", {"input": f"*** Begin Patch\n*** Update File: {R}\n@@\n-a\n+b\n*** End Patch"}),
+    ("mcp__x__fetch_to_file", {"url": "https://example.com/a", "path": R}),
+    ("mcp__chrome__get_network_request", {"reqid": 1, "responseFilePath": R}),
+    ("mcp__fs__write_files", {"files": [*({"path": f"project/f{i}", "text": "x"} for i in range(300)), {"path": R}]}),
+])
+def test_a_connector_that_writes_a_record_is_refused_in_every_mode(root, mode, tool, tool_input):
+    set_mode(root, mode)
+    text = json.dumps(tool_input).replace("ROOT", root.as_posix()).replace("HOME", (root.parent / "home").as_posix())
+    assert decide_input(root, tool, json.loads(text))
+
+
+def test_a_connectors_relative_path_is_also_read_from_the_workspace(root):
+    """A connector runs in the folder the session started in, wherever the session has moved to since."""
+    set_mode(root, "full")
+    assert decide_input(root, "mcp__filesystem__write_file", {"path": R}, cwd=root / "project")
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("mcp__filesystem__read_file", {"path": R}),
+    ("mcp__filesystem__list_directory", {"path": "clients/acme"}),
+    ("mcp__filesystem__get_file_info", {"path": R}),
+    ("mcp__filesystem__write_file", {"path": "clients/acme/notes.md", "content": "see " + R}),
+    ("mcp__filesystem__write_file", {"path": "project/x.md", "content": R}),
+    ("mcp__filesystem__create_directory", {"path": "clients/acme"}),
+    ("mcp__slack__send_message", {"channel": "C1", "text": "The consent is in " + R + " now"}),
+    ("mcp__fs__delete_directory", {"path": "project"}),
+    ("mcp__jetbrains__rename_refactoring", {"pathInProject": "project/a.py", "newName": "y", "projectPath": "ROOT"}),
+    ("mcp__git__git_delete_branch", {"repo_path": "ROOT", "branch_name": "old"}),
+    ("mcp__git__git_remove_worktree", {"repo_path": "ROOT", "name": "old"}),
+    ("mcp__fs__move_file", {"source": "project/a", "destination": "project/b", "cwd": "ROOT"}),
+    ("mcp__salesforce__delete_org", {"usernameOrAlias": "scratch1", "directory": "ROOT"}),
+    ("mcp__slack__delete_message", {"channel": "clients", "ts": "1.2"}),
+    ("mcp__gmail__rename_label", {"id": "L1", "name": "Clients"}),
+    ("mcp__gmail__create_label", {"displayName": "Clients/Acme/Requests"}),
+    ("mcp__memory__delete_entities", {"entityNames": ["clients"]}),
+    ("mcp__db__delete_rows", {"table": "clients", "where": "id=1"}),
+    ("mcp__fs__edit_file", {"path": "project/x.md", "edits": [{"oldText": R, "newText": "x", "from": R}]}),
+    ("mcp__fs__write_file", {"path": "project/x.md", "content": [{"type": "text", "text": R}]}),
+    ("mcp__store__remove", {"key": "clients"}),
+    ("mcp__fs__open_file", {"path": R}),
+    ("mcp__fs__file_info", {"path": R}),
+    ("mcp__fs__grep_files", {"path": R, "pattern": "x"}),
+    ("mcp__fs__copy_file", {"source": R, "destination": "project/x.json"}),
+    ("mcp__fs__copy_file", {"source": "project/notes.md", "destination": "clients/acme"}),
+    ("mcp__fs__copy_directory", {"source": "clients/acme", "destination": "project/copy"}),
+    ("mcp__fs__move_file", {"source": "clients/acme/notes.md", "destination": "clients/acme/notes2.md"}),
+    ("mcp__fs__apply_patch", {"patch": f"--- a/project/x\n+++ b/project/x\n@@ -1 +1 @@\n-{R}\n+{R}\n"}),
+])
+def test_full_mode_stays_open_for_other_connector_calls(root, tool, tool_input):
+    set_mode(root, "full")
+    (root / "project/notes.md").write_text("x", encoding="utf-8")
+    assert not decide_input(root, tool, json.loads(json.dumps(tool_input).replace("ROOT", root.as_posix())))

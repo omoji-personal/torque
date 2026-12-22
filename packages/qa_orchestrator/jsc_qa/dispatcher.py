@@ -18,7 +18,7 @@ Ship history:
 """
 
 from __future__ import annotations
-from jsc_common.workspace import workspace_root, state_dir
+from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
 import sys
 
 import json
@@ -861,6 +861,13 @@ def dispatch_side_eff(target_org: str, change_description: str) -> DispatchResul
             metadata={"logs_analyzed": 0, "analysis_scope": "no_logs_found", "change_execution_proven": False},
         )
     status = "FAIL" if counts["p0_count"] or counts["p1_count"] else "PASS"
+    if status == "PASS" and data.get("logs_cut_off"):
+        return DispatchResult(
+            "Side-Eff", "MANUAL_REQUIRED",
+            f"The debug log from {target_org} is cut off, and the part that is there shows no P0 or P1 finding: the rest was not checked. Lower the log levels of the trace flag, reproduce the change, then rerun QA.",
+            duration_seconds=time.monotonic()-started, invocation_command=invocation,
+            metadata={"logs_analyzed": data["logs_analyzed"], "logs_cut_off": data["logs_cut_off"], "analysis_scope": data.get("analysis_scope", "available_logs"), "findings_summary": summary, "change_execution_proven": False},
+        )
     return DispatchResult(
         "Side-Eff", status,
         f"Analyzed {data['logs_analyzed']} available log(s): P0={counts['p0_count']}, P1={counts['p1_count']}, P2={counts['p2_count']}. This covers the available logs only; it does not prove the change executed or that unlogged effects are absent.",
@@ -1415,7 +1422,7 @@ def dispatch_taa(target_org: str, change_description: str) -> DispatchResult:
     return DispatchResult(
         surface="TAA", status="MANUAL_REQUIRED",
         detail=(
-            "TAA is EXPENSIVE (3-model panel + synthesis). Operator opt-in only.\n"
+            "TAA is costly (three model reviews and a synthesis).\n"
             "Reserve it for changes to behavioral rules and for release gates.\n"
             "Torque ships no runner for it: dispatch the reviews by hand when the consultant asks."
         ),
@@ -1428,8 +1435,8 @@ def dispatch_hostile_qa(target_org: str, change_description: str) -> DispatchRes
     return DispatchResult(
         surface="Hostile-QA", status="MANUAL_REQUIRED",
         detail=(
-            "Hostile-QA is EXPENSIVE (Opus subagent dispatch). Operator opt-in only.\n"
-            "Do NOT dispatch it automatically on a QA failure.\n"
+            "Hostile-QA is costly (a subagent review). Run it only when the operator asks.\n"
+            "Never dispatch it automatically on a QA failure.\n"
             "To invoke: dispatch the hostile-qa-auditor subagent via Agent tool with a "
             "specific brief about the change."
         ),
@@ -1445,11 +1452,8 @@ _TARGET_ORG_RE = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Operator overrides remain JSC_PROD_ORG_PATTERN / JSC_PROD_ALIASES per
 # hooks-discipline.md; NO hardcoded client aliases in framework code
 # (privacy-and-logging.md). Closes R2-CONSENSUS-1.
-CLAUDE_ONLY_CAVEAT = (
-    "\n\n[ORCHESTRATION CAVEAT — claude_only environment]\n"
-    "This surface uses the Gemini CLI when it is installed, and it ran without it. "
-    "Run it again where that CLI is available."
-)
+PROVIDER_NOTE = "\n\nNo model review ran. Use an approved environment for manual review."
+CLAUDE_ONLY_CAVEAT = PROVIDER_NOTE  # compatibility for callers importing the earlier name
 
 
 def _validate_target_org(target_org: str) -> str | None:
@@ -1528,14 +1532,16 @@ def _vision_manifest_inventory(target_org: str):
     """
     import hashlib
     from pathlib import Path
-    from jsc_browser_tests.diagnostics import artifact_component
+    from jsc_browser_tests.diagnostics import artifact_child, artifact_component
 
     qa_base = state_dir("qa-tests").resolve()
     scope = workspace_root().resolve()
     if not qa_base.is_relative_to(scope):
         raise ValueError("Browser evidence path escapes the selected client")
     manifests = []
-    for label in dict.fromkeys((artifact_component(target_org), target_org)):
+    # The writer shortens the folder name when the workspace path is long (Windows).
+    names = (artifact_child(qa_base, target_org).name, artifact_component(target_org), target_org)
+    for label in dict.fromkeys(names):
         target_root = qa_base / label
         if target_root.is_symlink():
             raise ValueError("Browser target evidence directory must not be a symlink")
@@ -1646,6 +1652,11 @@ def dispatch_vision(target_org: str, change_description: str) -> DispatchResult:
                               duration_seconds=time.monotonic() - t0,
                               invocation_command="(invalid target_org)")
 
+    if external_ai_disabled():
+        return DispatchResult("Vision", "MANUAL_REQUIRED",
+                              "External analysis disabled. Review screenshots in an approved environment.",
+                              invocation_command="(manual review)")
+
     # Retain the existing optional provider-disclosure setting for this route.
     if _is_production_alias(target_org) and os.environ.get("JSC_VISION_PROD_OK") != "1":
         return DispatchResult(
@@ -1692,7 +1703,7 @@ def dispatch_vision(target_org: str, change_description: str) -> DispatchResult:
             "Vision", "MANUAL_REQUIRED",
             f"Optional gemini CLI is unavailable. {len(screenshots)} screenshot(s) "
             f"listed by {manifest_path} are available for manual review."
-            + CLAUDE_ONLY_CAVEAT,
+            + PROVIDER_NOTE,
             duration_seconds=time.monotonic() - t0,
             invocation_command="(gemini absent — manual review)", metadata=metadata,
         )
@@ -1752,6 +1763,11 @@ def dispatch_ai_prompt(target_org: str, change_description: str) -> DispatchResu
     error = _validate_target_org(target_org)
     if error:
         return DispatchResult("AI-Prompt", "ERROR", error)
+    if external_ai_disabled():
+        return DispatchResult("AI-Prompt", "MANUAL_REQUIRED",
+                              "External analysis disabled. For a saved response, check its shape locally with "
+                              "torque ai-regression check-output SPEC.json RESPONSE.json.",
+                              invocation_command="(manual review)")
     if not os.environ.get("TORQUE_AI_FIXTURES"):
         return DispatchResult("AI-Prompt", "MANUAL_REQUIRED", "Configure this client's config/ai-fixtures directory to run prompt regression (direct package callers may set TORQUE_AI_FIXTURES). Bundled synthetic fixtures demonstrate the contract only.")
     return _dispatch_ai_prompt_active(target_org, change_description)
@@ -1816,7 +1832,7 @@ def _dispatch_ai_prompt_active(target_org: str, change_description: str) -> Disp
                 f"{len(fixture_dirs)} fixture(s) available for manual review: "
                 + ", ".join(fixture_dirs[:10])
                 + ("…" if len(fixture_dirs) > 10 else "")
-                + CLAUDE_ONLY_CAVEAT
+                + PROVIDER_NOTE
             ),
             duration_seconds=time.monotonic() - t0,
             invocation_command="(gemini absent — manual review)",

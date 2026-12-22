@@ -98,7 +98,9 @@ def recipes(root: Path, problems: list) -> dict:
             problems.append(f"workflows/{name}.md does not start with its heading, the catalogue description and "
                             f"the interface line of kind {record['kind']}")
         body = render(name, text, shared, problems, used)
-        page = "---\ndescription: " + json.dumps(record["description"]) + "\n---\n\n" + body + FOOTER
+        # An old name opens when typed, but Claude Code does not list it to the model at the start.
+        unlisted = "disable-model-invocation: true\n" if record["kind"] == "compatibility" else ""
+        page = "---\ndescription: " + json.dumps(record["description"]) + "\n" + unlisted + "---\n\n" + body + FOOTER
         result[f".claude/commands/{name}.md"] = page.encode("utf-8")
     listed = set(names)
     for path in sorted((root / "workflows").glob("*.md")):

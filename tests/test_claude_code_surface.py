@@ -194,6 +194,41 @@ def test_workflows_show_names_the_commands_of_the_workspaces_host(firm):
     assert agy.rstrip("\n") == (firm / ".agents/skills/diagnose/SKILL.md").read_text(encoding="utf-8").rstrip("\n")
 
 
+def test_workflow_host_preference_is_per_read_and_keeps_the_workspace_and_launch_host(firm, monkeypatch):
+    config = (firm / ws.CONFIG).read_bytes()
+    (firm / ".agents/skills/torque-context/SKILL.md").write_text("SHARED", encoding="utf-8")
+    (firm / ".claude/commands/torque-context.md").write_text("NATIVE", encoding="utf-8")
+    args = ["workflows", "show", "context", "--workspace", str(firm)]
+    monkeypatch.setenv("TORQUE_WORKFLOW_HOST", "codex")
+    assert invoke(*args)[1].strip() == "SHARED"
+    assert invoke(*args, "--host", "claude")[1].strip() == "NATIVE"
+    monkeypatch.setenv("TORQUE_WORKFLOW_HOST", "claude")
+    for host in ("codex", "chatgpt", "agy", "antigravity", "gemini"):
+        assert invoke(*args, "--host", host)[1].strip() == "SHARED"
+    assert invoke(*args, "--host", "unknown")[0] == 2
+    assert (firm / ws.CONFIG).read_bytes() == config
+    assert hosts.for_workspace(json.loads(config)) is hosts.CLAUDE
+    with pytest.raises(hosts.UnknownHost):
+        hosts.resolve("codex")
+
+
+def test_empty_workflow_host_variable_is_unset_and_an_unknown_one_only_stops_a_recipe_read(firm, monkeypatch):
+    show = ["workflows", "show", "context", "--workspace", str(firm)]
+    monkeypatch.delenv("TORQUE_WORKFLOW_HOST", raising=False)
+    default = invoke(*show)
+    assert default[0] == 0
+    for empty in ("", "  "):
+        monkeypatch.setenv("TORQUE_WORKFLOW_HOST", empty)
+        assert invoke("workflows", "list")[0] == 0
+        assert invoke(*show) == default
+    monkeypatch.setenv("TORQUE_WORKFLOW_HOST", "unknown")
+    for listing in (["workflows", "list"], ["workflows", "list", "--json"], ["workflows", "show", "context", "--json"]):
+        assert invoke(*listing)[0] == 0
+    code, _, err = invoke(*show)
+    assert code == 2 and "unknown workflow host" in err
+    assert invoke(*show, "--host", "claude")[0] == 0
+
+
 def test_workflows_show_reads_the_hosts_local_copy_under_its_name(firm):
     on_antigravity(firm)
     # Antigravity renames /context but not /security-review.

@@ -8,7 +8,8 @@ phase can only run if the operator waits synchronously. This module provides:
 1. **Queue model**: a JSON queue at $JSC_REVERT_DIR/_polling_queue/ that holds
    "this snapshot is waiting on this job id" entries.
 2. **Poll worker**: a daemonizable poller that iterates the queue, runs
-   `sf project deploy report --job-id <id> --json` (or sf bulk equivalent),
+   `sf project deploy report --job-id <id> --json` (or its bulk or package
+   equivalent, rebuilt by report_command() and never read from the queue),
    updates the snapshot manifest with terminal status when the job completes,
    removes from queue, and writes a synthesis line to the audit log.
 3. **Operator-friendly invocations**:
@@ -35,6 +36,7 @@ from jsc_common.workspace import state_dir
 import argparse
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -80,19 +82,45 @@ DEFAULT_DAEMON_TIMEOUT_S = int(os.environ.get("JSC_REVERT_POLL_DAEMON_TIMEOUT_S"
 #   "alias": "sample-prod",
 #   "operation_type": "data_bulk_update" | "deploy_metadata" | "package_install",
 #   "job_id": "750ABC0000XYZ",
-#   "sf_report_command": ["sf", "project", "deploy", "report", "--job-id", ...] OR ["sf", "data", "bulk", "report", ...],
 #   "submitted_at": "2026-05-15T23:00:00Z",
 #   "retry_count": 0,
 #   "next_poll_at": "2026-05-15T23:01:00Z",
 #   "status": "pending" | "complete" | "failed" | "polling_exhausted" | "tombstoned"
 # }
 
+# What asks for each kind of job, and the option its ID follows. Every other kind that has a wrapper is a deployment.
+_REPORTS = {"data_bulk_import": ("data", "import", "resume", "--job-id"),
+            "data_bulk_update": ("data", "update", "resume", "--job-id"),
+            "data_bulk_upsert": ("data", "upsert", "resume", "--job-id"),
+            "data_bulk_delete": ("data", "delete", "resume", "--job-id"),
+            "package_install": ("package", "install", "report", "--request-id"),
+            "package_uninstall": ("package", "uninstall", "report", "--request-id"),
+            **dict.fromkeys(("deploy_metadata", "deploy_quick_promote", "deploy_resume", "revert"),
+                            ("project", "deploy", "report", "--job-id"))}
+_JOB_ID = re.compile(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?")
+_ALIAS = re.compile(r"[^\s\x00-\x1f-][^\x00-\x1f]*")
+
+
+def report_command(entry: dict) -> list[str] | None:
+    """The status command for this entry's job, or None when it names no plain job.
+
+    The queue is an ordinary file in the client's folder. A command stored there would run with the consultant's org
+    sign-ins, unseen by the gate, so none is stored and one left by an earlier version is ignored.
+    """
+    kind, job_id, alias = (entry.get(key) for key in ("operation_type", "job_id", "alias"))
+    if not all(isinstance(value, str) for value in (kind, job_id, alias)):
+        return None
+    if kind not in _REPORTS or not _JOB_ID.fullmatch(job_id) or not _ALIAS.fullmatch(alias):
+        return None
+    *words, option = _REPORTS[kind]
+    return ["sf", *words, "--target-org", alias, option, job_id, "--json"]
+
+
 _TOMBSTONE_STATUSES = ("complete", "applied_partial", "failed", "polling_exhausted", "tombstoned")
 
 
 def enqueue(snapshot_id: str, org_id_short: str, alias: str,
             operation_type: str, job_id: str,
-            sf_report_command: list[str],
             queue_dir: Path | None = None) -> str:
     """Add an entry to the polling queue. Returns queue_entry_id."""
     qd = queue_dir or _queue_dir()
@@ -105,7 +133,6 @@ def enqueue(snapshot_id: str, org_id_short: str, alias: str,
         "alias": alias,
         "operation_type": operation_type,
         "job_id": job_id,
-        "sf_report_command": sf_report_command,
         "submitted_at": _iso_now(),
         "retry_count": 0,
         "next_poll_at": _iso_now(offset_s=DEFAULT_POLL_INTERVAL_S),
@@ -117,8 +144,8 @@ def enqueue(snapshot_id: str, org_id_short: str, alias: str,
     return entry["queue_entry_id"]
 
 
-def poll_once(queue_dir: Path | None = None) -> dict:
-    """Run one pass of the queue. Returns {polled, completed, failed, deferred}."""
+def poll_once(queue_dir: Path | None = None, target_org: str | None = None) -> dict:
+    """Run one pass of the queue, or of one org's entries in it. Returns {polled, completed, failed, deferred}."""
     qd = queue_dir or _queue_dir()
     queue_file = qd / "queue.jsonl"
     if not queue_file.exists():
@@ -130,7 +157,7 @@ def poll_once(queue_dir: Path | None = None) -> dict:
         entries = _load_entries(queue_file)
         now = _iso_now()
         for e in entries:
-            if e.get("status") in _TOMBSTONE_STATUSES:
+            if e.get("status") in _TOMBSTONE_STATUSES or (target_org is not None and e.get("alias") != target_org):
                 continue
             stats["polled"] += 1
             if e["next_poll_at"] > now:
@@ -167,7 +194,7 @@ def poll_once(queue_dir: Path | None = None) -> dict:
 
 def run_daemon(queue_dir: Path | None = None,
                poll_interval_s: int = DEFAULT_POLL_INTERVAL_S,
-               timeout_s: int = DEFAULT_DAEMON_TIMEOUT_S) -> int:
+               timeout_s: int = DEFAULT_DAEMON_TIMEOUT_S, target_org: str | None = None) -> int:
     """Loop poll_once until SIGINT/SIGTERM or timeout. Returns exit code."""
     qd = queue_dir or _queue_dir()
     qd.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -180,7 +207,7 @@ def run_daemon(queue_dir: Path | None = None,
 
     started = time.monotonic()
     while not stop["flag"]:
-        stats = poll_once(qd)
+        stats = poll_once(qd, target_org)
         if stats["polled"] > 0 or stats["completed"] + stats["failed"] + stats["exhausted"] > 0:
             print(f"[post-deploy-poll] {stats}", flush=True)
         if timeout_s and (time.monotonic() - started) > timeout_s:
@@ -254,6 +281,9 @@ def _poll_one(entry: dict) -> str:
     """
     import subprocess
     from . import tool_launch
+    command = report_command(entry)
+    if command is None:
+        return "pending"  # Nothing to ask an org about.
     try:
         snap_dir, saved = mf.load_by_id(entry["org_id_short"], entry["alias"], entry["snapshot_id"])
     except (FileNotFoundError, ValueError, KeyError):
@@ -300,7 +330,7 @@ def _poll_one(entry: dict) -> str:
             entry.setdefault("observation_paths", []).append(str(artifact))
         return parsed, proc.returncode
 
-    data, code = observe(entry["sf_report_command"])
+    data, code = observe(command)
     if not isinstance(data, dict):
         return "pending"
     op_type = entry.get("operation_type", "")
@@ -393,9 +423,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p1 = sub.add_parser("poll", help="run one polling pass")
     p1.add_argument("--queue-dir", default=None)
+    p1.add_argument("--target-org", "-o", default=None, help="only this org's jobs")
 
     p2 = sub.add_parser("daemon", help="loop until SIGINT/SIGTERM")
     p2.add_argument("--queue-dir", default=None)
+    p2.add_argument("--target-org", "-o", default=None, help="only this org's jobs")
     p2.add_argument("--interval", type=int, default=DEFAULT_POLL_INTERVAL_S)
     p2.add_argument("--timeout", type=int, default=DEFAULT_DAEMON_TIMEOUT_S)
 
@@ -406,11 +438,11 @@ def main(argv: list[str] | None = None) -> int:
     qd = Path(args.queue_dir).expanduser() if args.queue_dir else None
 
     if args.cmd == "poll":
-        stats = poll_once(qd)
+        stats = poll_once(qd, args.target_org)
         print(json.dumps(stats, indent=2))
         return 0
     if args.cmd == "daemon":
-        return run_daemon(qd, poll_interval_s=args.interval, timeout_s=args.timeout)
+        return run_daemon(qd, poll_interval_s=args.interval, timeout_s=args.timeout, target_org=args.target_org)
     if args.cmd == "show":
         qf = (qd or _queue_dir()) / "queue.jsonl"
         if not qf.exists():

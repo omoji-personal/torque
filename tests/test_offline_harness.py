@@ -28,6 +28,21 @@ def harness():
     return _module(ROOT / "scripts/test-offline.py", "torque_offline_harness_under_test")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows wrapper layout")
+def test_windows_git_shell_supplies_only_the_requested_local_utility(harness, tmp_path, monkeypatch):
+    wrapper = tmp_path / "Git/bin/bash.exe"
+    folder = tmp_path / "Git/usr/bin"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.touch()
+    folder.mkdir(parents=True)
+    for tool in ("bash", "rm", "curl", "ssh"):
+        (folder / f"{tool}.exe").touch()
+    monkeypatch.setattr(harness.shutil, "which", lambda name: str(wrapper) if name == "bash" else None)
+    assert harness.local_tool("bash") == str(folder / "bash.exe")
+    assert harness.local_tool("rm") == str(folder / "rm.exe")
+    assert all(harness.local_tool(name) is None for name in harness.LIVE_TOOLS)
+
+
 def _sentinel(directory, name, marker):
     directory.mkdir(exist_ok=True)
     if os.name == "nt":

@@ -422,3 +422,70 @@ def test_logs_that_were_found_are_fetched_and_analyzed(monkeypatch):
     data = json.loads(output)
     assert data["logs_analyzed"] == 1 and data["analysis_scope"] == "latest_available_log"
     assert [f["category"] for f in data["findings"]] == ["unhandled-exception"]
+
+
+# No score without evidence: a file with nothing to judge gets none, and a cut-off log says so.
+WHOLE = log("EXECUTION_STARTED", "CODE_UNIT_STARTED|[EXTERNAL]|execute_anonymous_apex", "EXECUTION_FINISHED")
+CUT = [WHOLE.replace("EXECUTION_FINISHED", "USER_DEBUG|[1]|DEBUG|x") + "\n*********** MAXIMUM DEBUG LOG SIZE REACHED ***********",
+       WHOLE + "\n*** Skipped 4032812 bytes of detailed log\n" + WHOLE,
+       "\n".join(WHOLE.splitlines()[:-1])]
+
+
+@pytest.fixture
+def run(tmp_path):
+    def main(content, *options):
+        path = tmp_path / "x.log"
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return _main(["--log-file", str(path), *options])
+    return main
+
+
+@pytest.mark.parametrize("text", ["", "milk\neggs\nbread\n", "64.0 APEX_CODE,FINEST;DB,INFO\n", '{"status": 1}'])
+def test_a_file_without_log_events_gets_no_score(run, text):
+    code, out, err = run(text)
+    assert code == 2 and "score" not in out and "no debug-log events" in err and "x.log" in err
+    code, out, _ = run(text, "--json")
+    data = json.loads(out)
+    assert code == 2 and data["score"] is None and data["logs_analyzed"] == 0 and "no debug-log events" in data["error"]
+
+
+def test_a_whole_log_and_an_excerpt_still_get_their_score(run):
+    for text in (WHOLE, "  Number of SOQL queries: 5 out of 100", "|FATAL_ERROR|System.NullPointerException"):
+        code, out, _ = run(text)
+        assert code == 0 and "health score" in out and "cut off" not in out
+
+
+@pytest.mark.parametrize("text", CUT)
+def test_a_cut_off_log_says_so(run, text):
+    code, out, _ = run(text)
+    assert code == 0 and "cut off" in out
+    data = json.loads(run(text, "--json")[1])
+    assert data["logs_cut_off"] == 1 and data["logs_analyzed"] == 1
+
+
+def test_a_debug_message_about_the_size_limit_is_not_a_cut(run):
+    assert "cut off" not in run(WHOLE.replace("execute_anonymous_apex", "MAXIMUM DEBUG LOG SIZE REACHED"))[1]
+
+
+@pytest.mark.parametrize("line,priority", [("Number of query rows: 49000 out of 50000", 1),
+                                           ("Number of DML rows: 8000 out of 10000", 2)])
+def test_the_row_limits_count_too(line, priority):
+    [finding] = run_all_parsers(log("EXECUTION_STARTED", "CUMULATIVE_LIMIT_USAGE", "LIMIT_USAGE_FOR_NS|(default)|",
+                                    "  " + line, "CUMULATIVE_LIMIT_USAGE_END", "EXECUTION_FINISHED"))
+    assert finding.severity == priority and "rows" in finding.message
+
+
+def test_a_log_saved_by_windows_powershell_is_read(run):
+    code, out, _ = run(b"\xff\xfe" + WHOLE.encode("utf-16-le"))
+    assert code == 0 and "health score" in out
+
+
+def test_a_missing_file_is_an_error_not_a_traceback(tmp_path):
+    code, out, err = _main(["--log-file", str(tmp_path / "absent.log")])
+    assert code == 2 and not out and "absent.log" in err
+
+
+def test_an_org_log_without_events_is_not_a_clean_result(monkeypatch):
+    monkeypatch.setattr(cli, "run_tool", _sf(ONE_LOG, body="64.0 APEX_CODE,NONE"))
+    code, out, _ = _main(["--target-org", "synthetic", "--json"])
+    assert code == 2 and json.loads(out)["score"] is None

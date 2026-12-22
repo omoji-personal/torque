@@ -263,6 +263,40 @@ def test_short_cli_routes_apply_suite_completion_rules(tmp_path, monkeypatch, ca
     assert SID not in manifests[0].read_text(encoding="utf-8") + output.getvalue()
 
 
+def test_deep_windows_artifact_path_keeps_the_full_digest_and_short_paths(tmp_path, monkeypatch):
+    from jsc_browser_tests import diagnostics as d
+    units = len(str(tmp_path.resolve()).encode("utf-16-le")) // 2
+    monkeypatch.setattr(d, "_PATH_BUDGET", units + 42)
+    first = "X" * 80
+    short = d.artifact_child(tmp_path, "abc")
+    assert short.name == d.artifact_component("abc")
+    path = d.artifact_child(tmp_path, first)
+    assert path.parent == tmp_path.resolve() and len(path.name) == 41
+    assert path.name[-13:] == d.artifact_component(first)[-13:]
+    assert path != d.artifact_child(tmp_path, first + "Y")
+    assert d.artifact_child(tmp_path, first, "run") == d.artifact_child(path, "run")
+
+
+def test_staged_screenshots_from_earlier_versions_also_expire(tmp_path, monkeypatch):
+    """Up to alpha 24 a staged copy was named after its flow, profile and step, and stayed when every model failed."""
+    from jsc_browser_tests import vision
+    monkeypatch.setenv("TORQUE_WORKSPACE", str(tmp_path))
+    monkeypatch.delenv("JSC_ROOT", raising=False)
+    staging = vision.state_dir("vision-staging")
+    staging.mkdir(parents=True)
+    old_name, new_name = staging / "Intake-case_worker-save-0a1b2c3d4e5f.png", staging / f"frame-{'a' * 32}.png"
+    fresh, note, target = staging / "Intake-admin-open-1a1b2c3d4e5f.png", staging / "notes.txt", tmp_path / "kept.png"
+    for path in (old_name, new_name, fresh, note, target):
+        path.write_bytes(b"synthetic")
+    for path in (old_name, new_name, note, target):
+        os.utime(path, (1, 1))
+    if os.name != "nt":
+        (staging / "link.png").symlink_to(target)
+    assert vision.staging_gc() == 2
+    assert not old_name.exists() and not new_name.exists()
+    assert fresh.exists() and note.exists() and target.exists()
+
+
 def test_target_org_and_flow_labels_cannot_escape_artifact_directory(tmp_path, monkeypatch):
     client = tmp_path / "client"
     client.mkdir()

@@ -66,6 +66,8 @@ def register(subparsers) -> None:
                     "whatever the deploy outcome; 2 when it could not be read.")
     res.add_argument("result", metavar="RESULT.json")
     res.add_argument("--json", action="store_true")
+    res.add_argument("--counts-only", action="store_true",
+                     help="JSON assessment and counts only. Omit paths, IDs, names and diagnostic text.")
     from . import deployed
     deployed.register(actions)
 
@@ -92,20 +94,43 @@ def result_json(r) -> dict:
     return {"schema_version": 1, "command": "torque check result", "file": r.path, "id": r.id,
             "status": r.status, "success": r.success, "done": r.done, "check_only": r.check_only,
             "target_org": r.target_org or None, "counts": r.counts(), "declared": r.declared,
+            "assessment": r.assessment(),
             "component_detail": r.detail,
             "component_failures": [{"type": f.type, "name": f.name, "problem": f.problem,
                                     "problem_type": f.problem_type, "line": f.line, "column": f.column,
                                     "file": f.file_path} for f in r.failures],
-            "test_failures": r.test_failures, "tests_run": r.tests_run, "coverage_warnings": r.coverage_warnings,
+            "test_failures": r.test_failures, "tests_run": r.tests_run, "test_errors": r.test_errors,
+            "coverage_warnings": r.coverage_warnings,
             "cli_error": r.cli_error or None, "read_notes": r.read_notes, "next_step": report.next_step(r)}
+
+
+def result_summary(r) -> dict:
+    """Allow only fixed labels, booleans and counts, even with missing or invalid inputs."""
+    result = {"schema_version": 1, "command": "torque check result", "assessment": "unreadable",
+              "target_verified": False, "scope_verified": False}
+    if r is not None and r.ambiguous_json:
+        # There is no single result whose counts or deployment type we could report.
+        result["assessment"] = r.assessment()
+    elif r is not None:
+        result.update(assessment=r.assessment(), check_only=r.check_only, done=r.done,
+                      counts=r.counts(), declared=r.declared, tests_run=r.tests_run, test_errors=r.test_errors,
+                      component_failure_details=len(r.failures), test_failure_details=len(r.test_failures),
+                      coverage_warnings=len(r.coverage_warnings))
+    return result
 
 
 def _result(parsed, out, err) -> int:
     try:
         r = deploy_result.read(parsed.result)
     except deploy_result.ResultError as exc:
+        if parsed.counts_only:
+            out.write(json.dumps(result_summary(None), indent=2) + "\n")
+            return 2
         err.write(f"torque check result: {exc}\n")
         return 2
+    if parsed.counts_only:
+        out.write(json.dumps(result_summary(r), indent=2) + "\n")
+        return 0
     out.write((json.dumps(result_json(r), indent=2, ensure_ascii=False) if parsed.json else report.result_text(r))
               + "\n")
     return 0

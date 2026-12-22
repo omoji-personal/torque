@@ -174,3 +174,11 @@ def test_shipped_lesson_text_has_no_long_dashes():
     for path in [*FILES, catalogue]:
         text = path.read_text(encoding="utf-8")
         assert "—" not in text and "–" not in text, path.name
+
+
+def test_shipped_lessons_do_not_all_fall_due_at_once():
+    """Each week's share can be re-checked in one sitting; lessons on one subject may share a day."""
+    due: dict = {}
+    for name, item in SHIPPED.items():
+        due.setdefault(item.review_by, []).append(name)
+    assert max(len(names) for names in due.values()) <= 8, {day: len(names) for day, names in due.items()}

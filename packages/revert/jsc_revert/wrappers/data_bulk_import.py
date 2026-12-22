@@ -87,9 +87,7 @@ def run(args: argparse.Namespace) -> int:
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json"),
                                 str(snap_input)])
         if snap_status == "pending_finalize_required" and job_id:
-            c.auto_enqueue_if_pending(ctx, snap_status, job_id,
-                ["sf", "data", "import", "resume", "--target-org", args.target_org,
-                 "--job-id", job_id, "--json"])
+            c.auto_enqueue_if_pending(ctx, snap_status, job_id)
         # Codex-R1-P1-06: fetch inserted IDs via bulk results
         if snap_status in ("complete", "applied_partial") and job_id:
             success_csv = ctx.snap_dir / "after_success.csv"

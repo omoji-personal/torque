@@ -27,10 +27,15 @@ access. The fix is then a small change like any other.
    torque check metadata <project-folder> --changed-from dry-run.json
    ```
 
-   On a failed validation, fix what `torque check result` names and validate again.
+   On a failed validation, fix what `torque check result` names and validate again. For production, validate
+   with `sf project deploy validate` in place of the dry-run and note its job ID.
 7. Deploy the same components: `sf project deploy start --metadata <Type:Name> --target-org <org-alias> --json > deploy.json`
    (or `torque deploy --metadata <Type:Name> --target-org <org-alias> --workspace <private-path> --client <client-name>`
    for a recovery bundle), then `torque check result deploy.json`.
+   In production, deploy the validated job instead, after the owner's go:
+   `sf project deploy quick --job-id <job-id> --target-org <org-alias> --json > deploy.json`.
+   In connected mode (the rules hold `production-approval.md`), `torque approval request` replaces the
+   redirected deploy: request the command without `> deploy.json`, stop, and run what it prints once granted.
 8. Read the deploy back:
    `torque check deployed --target-org <org-alias> --changed-from deploy.json --as-permission-set <permission-set>`.
    `same` is containment, not proof that it works; `/verify-change` says what each status needs.

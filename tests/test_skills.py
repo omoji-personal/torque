@@ -301,7 +301,8 @@ def test_skills_are_listed_in_the_docs():
 
 
 def test_version_is_alpha17_or_later():
-    assert re.fullmatch(r"2\.0\.0a(\d+)", torque.__version__) and int(torque.__version__[6:]) >= 17
+    number = re.fullmatch(r"2\.0\.0a(\d+)(\.dev\d+)?", torque.__version__)
+    assert number and int(number.group(1)) >= 17
     assert f'version = "{torque.__version__}"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
 

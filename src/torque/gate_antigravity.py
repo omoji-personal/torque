@@ -377,48 +377,57 @@ def main() -> int:
     watchdog.daemon = True
     watchdog.start()
     try:
-        try:
-            # This hook states its host: a launch record written for another host does not bind here.
-            os.environ[hosts.HOOK_HOST_ENV] = hosts.ANTIGRAVITY.key
-            payload = json.loads(gate._hook_input())
-            if not isinstance(payload, dict):
-                raise ValueError("the hook input must be a JSON object")
-            if "toolCall" not in payload:
-                # An event with no tool call (after a call, around a model call, at the
-                # end): nothing to decide. For a tool call this is no decision, a block.
-                stdout.write("{}\n")
-                return 0
-            event = gate_event(payload)
-            # The folder the session was started in binds it, as CLAUDE_PROJECT_DIR does
-            # under Claude Code: leaving that folder does not end the gating.
-            os.environ["CLAUDE_PROJECT_DIR"] = _folder(payload)
-            launched = _binding(payload)
-            if event["tool_name"] == payload["toolCall"]["name"]:
-                # Not read by this module: checked before the gate, so a refusal here never
-                # comes after connected mode has used an approval for the call.
-                refused = _record_reason(event)
-                if refused:
-                    return _say(stdout, "deny", refused)
-            out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                code = gate.evaluate(json.dumps(event))
-        except Exception as exc:
-            return _say(stdout, "deny", f"Torque gate: this call could not be read ({exc}); blocking to fail closed.")
-        if code != 0:
-            # The gate names Claude Code's tools when it suggests what to use instead.
-            reason = err.getvalue().strip().replace(hosts.CLAUDE.tool_hint, hosts.ANTIGRAVITY.tool_hint)
-            return _say(stdout, "deny", reason or "Torque gate: this call is blocked.")
-        explicit = _explicit(out.getvalue())
-        if explicit and explicit[0] == "ask":
-            # The hook input carries no permission mode, so a session run with
-            # --dangerously-skip-permissions would run the call the gate asked about, and it is not
-            # known that `agy -p` refuses one. The refusal is made here, for every session.
-            return _say(stdout, "deny", _asked_reason(explicit[1], event, launched == UNATTENDED))
-        if explicit:
-            return _say(stdout, *explicit)
-        return _say(stdout, _no_objection(payload))
+        answer = _answer()
     finally:
+        # A watchdog that has already fired is waited for: it denies the call and ends the process, so its answer
+        # is the only one on stdout.
         watchdog.cancel()
+        watchdog.join()
+    if answer is None:
+        stdout.write("{}\n")
+        return 0
+    return _say(stdout, *answer)
+
+
+def _answer() -> tuple[str, str] | None:
+    """The decision and its reason for the event on standard input; None for an event with no tool call."""
+    try:
+        # This hook states its host: a launch record written for another host does not bind here.
+        os.environ[hosts.HOOK_HOST_ENV] = hosts.ANTIGRAVITY.key
+        payload = json.loads(gate._hook_input())
+        if not isinstance(payload, dict):
+            raise ValueError("the hook input must be a JSON object")
+        if "toolCall" not in payload:
+            # An event with no tool call (after a call, around a model call, at the
+            # end): nothing to decide. For a tool call this is no decision, a block.
+            return None
+        event = gate_event(payload)
+        # The folder the session was started in binds it, as CLAUDE_PROJECT_DIR does
+        # under Claude Code: leaving that folder does not end the gating.
+        os.environ["CLAUDE_PROJECT_DIR"] = _folder(payload)
+        launched = _binding(payload)
+        if event["tool_name"] == payload["toolCall"]["name"]:
+            # Not read by this module: checked before the gate, so a refusal here never
+            # comes after connected mode has used an approval for the call.
+            refused = _record_reason(event)
+            if refused:
+                return "deny", refused
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = gate.evaluate(json.dumps(event))
+    except Exception as exc:
+        return "deny", f"Torque gate: this call could not be read ({exc}); blocking to fail closed."
+    if code != 0:
+        # The gate names Claude Code's tools when it suggests what to use instead.
+        reason = err.getvalue().strip().replace(hosts.CLAUDE.tool_hint, hosts.ANTIGRAVITY.tool_hint)
+        return "deny", reason or "Torque gate: this call is blocked."
+    explicit = _explicit(out.getvalue())
+    if explicit and explicit[0] == "ask":
+        # The hook input carries no permission mode, so a session run with
+        # --dangerously-skip-permissions would run the call the gate asked about, and it is not
+        # known that `agy -p` refuses one. The refusal is made here, for every session.
+        return "deny", _asked_reason(explicit[1], event, launched == UNATTENDED)
+    return explicit or (_no_objection(payload), "")
 
 
 if __name__ == "__main__":

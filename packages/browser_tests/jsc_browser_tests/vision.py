@@ -12,18 +12,18 @@ Architectural constraints (discovered the hard way during v7.15.0 design):
    Browser tester writes screenshots to `<selected-client>/state/qa-tests/`
    (operator-private, outside workspace) — those paths are unreachable to
    `gemini @file`. Vision staging copies the screenshot into
-   `packages/browser_tests/jsc_browser_tests/_vision_staging/` (workspace-
-   tracked, NOT gitignored), invokes gemini, then deletes the staged file.
+   `state/vision-staging/` in the selected workspace, invokes gemini,
+   then removes that extra copy. Keep this workspace private.
 
 2. **Gemini optional**: per model-orchestration.md `claude_only` env, the
    operator may not have `gemini` installed. dispatcher emits
    GEMINI_UNAVAILABLE with screenshot paths so operator can review manually.
 
-3. **Server-side capacity exhaustion**: `gemini-3-pro-preview` and
-   `gemini-2.5-pro` periodically return 500/MODEL_CAPACITY_EXHAUSTED from
-   Google's CodeAssist endpoint (NOT a per-user quota). Module walks a
-   fallback chain and emits MODELS_EXHAUSTED with the staged path retained
-   for retry if every model 500s.
+3. **Server-side capacity exhaustion**: a model can return
+   500/MODEL_CAPACITY_EXHAUSTED from Google's CodeAssist endpoint (NOT a
+   per-user quota). Module walks a fallback chain (jsc_common.models;
+   TORQUE_GEMINI_MODELS overrides it) and emits MODELS_EXHAUSTED if every
+   model fails. Retry from the source image. The extra staging copy is temporary.
 
 4. **Anti-hallucination**: prompt forbids speculation. Each finding MUST
    cite a coordinate region or visible text. Findings without evidence are
@@ -31,7 +31,8 @@ Architectural constraints (discovered the hard way during v7.15.0 design):
 """
 
 from __future__ import annotations
-from jsc_common.workspace import workspace_root, state_dir
+from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
+from jsc_common.models import DEFAULT_GEMINI_MODELS, after_others, gemini_models
 
 import hashlib
 import json
@@ -39,6 +40,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -50,11 +52,8 @@ except ImportError:
     run_tool = subprocess.run
 
 
-DEFAULT_MODEL_CHAIN = (
-    "gemini-3-pro-preview",
-    "gemini-3-flash-preview",
-    "gemini-2.5-pro",
-)
+# The models to try come from jsc_common.models (TORQUE_GEMINI_MODELS overrides the default).
+DEFAULT_MODEL_CHAIN = DEFAULT_GEMINI_MODELS
 DEFAULT_TIMEOUT_S = 90
 STAGING_TTL_S = 3600  # 1h — staging_gc() removes anything older
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]")
@@ -100,7 +99,7 @@ class VisionAnalysisResult:
 
 
 def gemini_available() -> bool:
-    return shutil.which("gemini") is not None
+    return not external_ai_disabled() and shutil.which("gemini") is not None
 
 
 def staging_gc() -> int:
@@ -109,7 +108,10 @@ def staging_gc() -> int:
         return 0
     now = time.time()
     removed = 0
+    # Every version's names: up to alpha 24 a copy was named after its flow, profile and step.
     for png in state_dir("vision-staging").glob("*.png"):
+        if png.is_symlink():
+            continue
         try:
             if now - png.stat().st_mtime > STAGING_TTL_S:
                 png.unlink()
@@ -177,15 +179,27 @@ def _stage_screenshot(src_abs: Path, *, flow_name: str, profile: str, step_name:
     # codex-R1-P2-04: magic-bytes check
     if not _is_real_png(resolved):
         return None
-    state_dir("vision-staging").mkdir(parents=True, exist_ok=True)
-    # codex-R1-P2-03: uuid suffix prevents same-second collisions
-    stem = _safe_stem(flow_name, profile, step_name, uuid.uuid4().hex[:12])
-    dst = state_dir("vision-staging") / f"{stem}.png"
+    state_dir("vision-staging").mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Never truncate the random suffix or put input labels in temporary filenames.
+    dst = state_dir("vision-staging") / f"frame-{uuid.uuid4().hex}.png"
     try:
-        shutil.copy2(resolved, dst)
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     except OSError:
         return None
+    try:
+        with os.fdopen(fd, "wb") as out, resolved.open("rb") as source:
+            shutil.copyfileobj(source, out)
+    except OSError:
+        _remove_staged(dst)
+        return None
     return dst
+
+
+def _remove_staged(staged: Path) -> None:
+    try:
+        staged.unlink(missing_ok=True)
+    except OSError:
+        print("Review the temporary copy in state/vision-staging. Cleanup failed.", file=sys.stderr)
 
 
 def _build_prompt(*, flow_name: str, profile: str, step_name: str, staged_rel: str) -> str:
@@ -247,6 +261,8 @@ def _invoke_gemini(
     Closes R1 codex-R1-P2-02: distinguish auth/capacity/timeout from each
     other instead of conflating all non-zero exits as MODELS_EXHAUSTED.
     """
+    if external_ai_disabled():
+        return 1, "", "", "DISABLED"
     cmd = ["gemini", "-m", model, "-p", prompt]
     try:
         p = run_tool(
@@ -338,7 +354,7 @@ def analyze_screenshot(
     flow_name: str = "unknown",
     profile: str = "admin",
     step_name: str = "unknown",
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> VisionAnalysisResult:
     """Stage a screenshot + invoke gemini vision + parse findings.
@@ -348,6 +364,9 @@ def analyze_screenshot(
     MODELS_EXHAUSTED. On JSON parse failure returns PARSE_FAIL with raw
     response retained in result.raw_response for operator inspection.
     """
+    if external_ai_disabled():
+        return VisionAnalysisResult(screenshot_path="", status="GEMINI_UNAVAILABLE",
+                                    detail="External analysis disabled. No screenshot staged.")
     src = Path(screenshot_path).resolve()
     started = time.monotonic()
 
@@ -365,6 +384,7 @@ def analyze_screenshot(
             ),
         )
 
+    models = models or gemini_models()
     staged = _stage_screenshot(src, flow_name=flow_name, profile=profile, step_name=step_name)
     if staged is None:
         return VisionAnalysisResult(
@@ -373,30 +393,30 @@ def analyze_screenshot(
             detail=f"could not stage screenshot from {src} (file missing or not readable)",
         )
 
+    try:
+        return _analyze_staged(src, staged, flow_name, profile, step_name, models, timeout_s, started)
+    finally:
+        _remove_staged(staged)
+
+
+def _analyze_staged(src, staged, flow_name, profile, step_name, models, timeout_s, started):
     # Path passed to gemini @file syntax must be relative to workspace cwd
     staged_rel = staged.relative_to(workspace_root()).as_posix()
     prompt = _build_prompt(
         flow_name=flow_name, profile=profile, step_name=step_name, staged_rel=staged_rel
     )
 
-    last_stderr = ""
     used_model = ""
     raw_stdout = ""
     last_err_class = ""
     for model in models:
-        rc, stdout, stderr, err_class = _invoke_gemini(prompt, model=model, timeout_s=timeout_s)
+        rc, stdout, _stderr, err_class = _invoke_gemini(prompt, model=model, timeout_s=timeout_s)
         used_model = model
         raw_stdout = stdout
-        last_stderr = stderr
         last_err_class = err_class
         if rc == 0 and stdout.strip():
             status, findings, parse_detail = _parse_response(stdout)
             duration = time.monotonic() - started
-            # Cleanup staged file on success
-            try:
-                staged.unlink()
-            except OSError:
-                pass
             return VisionAnalysisResult(
                 screenshot_path=str(src),
                 status=status,
@@ -404,14 +424,10 @@ def analyze_screenshot(
                 model=model,
                 duration_seconds=duration,
                 raw_response=stdout[:8192],
-                detail=parse_detail,
+                detail=" ".join(filter(None, (parse_detail, after_others(model, models)))),
             )
         if err_class == "NOT_FOUND":
             # gemini disappeared between availability check and invocation
-            try:
-                staged.unlink()
-            except OSError:
-                pass
             return VisionAnalysisResult(
                 screenshot_path=str(src),
                 status="GEMINI_UNAVAILABLE",
@@ -420,21 +436,17 @@ def analyze_screenshot(
         # R1 codex-R1-P2-02: deterministic non-capacity failures (e.g. auth)
         # should NOT be treated as exhaustion — fail fast on first model
         if err_class == "AUTH_FAILED":
-            try:
-                staged.unlink()
-            except OSError:
-                pass
             return VisionAnalysisResult(
                 screenshot_path=str(src),
                 status="AUTH_FAILED",
                 model=model,
                 duration_seconds=time.monotonic() - started,
                 raw_response=raw_stdout[:2048],
-                detail=f"AUTH_FAILED: {stderr[:512]}",
+                detail="AUTH_FAILED. Provider error text withheld.",
             )
         # CAPACITY / TIMEOUT / generic non-zero → walk fallback chain
 
-    # All models exhausted — preserve staged file for operator retry
+    # All models exhausted. Only the original is needed to retry.
     duration = time.monotonic() - started
     return VisionAnalysisResult(
         screenshot_path=str(src),
@@ -444,8 +456,7 @@ def analyze_screenshot(
         raw_response=raw_stdout[:2048],
         detail=(
             f"All gemini models exhausted ({', '.join(models)}). Last err_class="
-            f"{last_err_class or 'unknown'}; stderr: {last_stderr[:512]}. "
-            f"Staged file retained at {staged} for retry."
+            f"{last_err_class or 'unknown'}. Retry with the original screenshot."
         ),
     )
 
@@ -471,7 +482,7 @@ def analyze_run_screenshots(
     *,
     flow_name: str,
     profile: str = "admin",
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> list[VisionAnalysisResult]:
     """Walk a runner output dir; analyze every .png screenshot.

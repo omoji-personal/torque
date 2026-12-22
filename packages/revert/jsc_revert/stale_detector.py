@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import snapshot_pre
+from .update_fields import selected_before_values
 from .metadata_scope import (MetadataScopeError, selected_records, _file_index,
                              _component_paths, _logical_relative)
 
@@ -122,3 +123,27 @@ def summary(drift_list: list[ComponentDrift]) -> dict[str, int]:
     for drift in drift_list:
         out[drift.state.value] += 1
     return out
+
+
+def record_changes(manifest: dict, target_org: str) -> tuple[bool, str]:
+    """For the undo of a record update: (may --force go on, what is in the way; "" when nothing is).
+
+    The fields the undo writes are read again and compared with what the update left. Field names only: the values
+    can be a person's data."""
+    from .wrappers.data_update import _query_record
+    payload = manifest["payload"]
+    selected = selected_before_values(payload, manifest.get("wrapper_command")) or {}
+    fields = [field for field, value in selected.items() if value is not None]
+    after = payload.get("after_row")
+    if not isinstance(after, dict):
+        return True, ("the record was not read after the update, so a later edit cannot be told apart from it. "
+                      f"Compare {', '.join(fields)} in the org yourself")
+    now = _query_record(target_org, payload["object_api_name"], payload["record_id"])
+    if not isinstance(now, dict):
+        return False, "the record could not be read now, so a later edit cannot be ruled out"
+    left, current = ({str(k).lower(): v for k, v in row.items()} for row in (after, now))
+    # A field that holds its old value again (put back by hand, or by an undo whose answer was lost) is not in the way.
+    changed = [f for f in fields if current.get(f.lower()) not in (left.get(f.lower()), selected[f])]
+    if changed:
+        return True, f"changed since the update: {', '.join(changed)}. The undo would overwrite the newer value"
+    return True, ""

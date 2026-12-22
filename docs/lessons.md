@@ -298,7 +298,9 @@ firm lesson, and every promotion proposal, is read by a person before it is appl
   `--include-candidates` lists every matching candidate among the lessons instead.
 - Each lesson prints in three lines: id and WHEN, DO and WHY, then scope, evidence type,
   age and counters. Every print appends a `shown` event; when the session id is known, a
-  lesson counts once per session and surface. `shown` counts prints, not use or value.
+  lesson counts once per session and surface. `torque context`, which every session starts
+  with, counts a lesson once a day, so reading the context again changes no file. `shown`
+  counts prints, not use or value.
 
 `torque context` (and `--json`, key `lessons`) shows at most five active lessons (about
 fifteen lines, read at the start of every session): the selected client's or initiative's
@@ -346,6 +348,8 @@ file out of sight, and a person who wants it gone deletes the file.
 `torque lesson review` writes a report, also saved as
 `.torque/lessons/proposals/<date>.md`: candidates waiting, likely duplicates, lessons
 past their review date, shown five times with no helpful mark or not shown in 180 days,
+lessons shipped with Torque that are past their review date (a newer Torque may have
+checked them again; they are never changed in a workspace),
 stale marks, lessons worth promoting (helpful three times, or seen a second time) and
 client lessons that could serve every client. It changes nothing; each line names the
 command that acts on it. A lesson file may have been edited by hand, so the report prints
@@ -421,7 +425,8 @@ Platform lessons live in `lessons/*.md` in the Torque repository and are bundled
   one line each; the body holds the check.
 - Evidence stated honestly: `official-doc` with the URL only where a source says it;
   otherwise `{type: session, ref: "field-reported, one org"}` and a `review_by` about
-  three months out. Leave `last_verified` empty until someone re-tests it.
+  three months out, at most eight lessons on one day. Leave `last_verified` empty until
+  someone re-tests it.
 - Give `applies` by hand: tasks, types, command patterns, keywords and, where the lesson
   answers an error, error matchers.
 

@@ -132,16 +132,19 @@ def test_the_grant_touches_only_documented_paths(tmp_path, monkeypatch):
     inside = [(kind, os.path.relpath(os.path.realpath(path), root)) for kind, path in seen
               if under(os.path.realpath(path), str(root))]
     assert not [p for kind, p in inside if kind == "mkdir"]
-    stray = [p for _, p in inside if not any(fnmatch.fnmatch(p, pat) for pat in reads + writes) and p != "."]
+    stray = [p for kind, p in inside if not any(fnmatch.fnmatch(p, pat) for pat in reads + writes) and p != "."
+             and not (kind == "stat" and p in approval.LOOKED_UP_ABOVE)]
     assert stray == []
     # V2 I3: the filter above only looks inside the workspace. Everything else the
     # grant touched must be the interpreter's own files, or a stat of a folder above
-    # the workspace made while resolving its path; any other access outside the
+    # the workspace made while resolving its path, or of the two names looked up in
+    # each folder above the working folder; any other access outside the
     # workspace (a payload root that escaped, the account's home) is a failure.
     outside = [(kind, os.path.realpath(path)) for kind, path in seen if not under(os.path.realpath(path), str(root))]
     escaped = [(kind, path) for kind, path in outside
                if not any(under(path, r) for r in runtime)
-               and not (kind == "stat" and under(str(root), path))]
+               and not (kind == "stat" and (under(str(root), path) or (
+                   os.path.basename(path) in approval.LOOKED_UP_ABOVE and under(str(root), os.path.dirname(path)))))]
     assert escaped == []
 
 

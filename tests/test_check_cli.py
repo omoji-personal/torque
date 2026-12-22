@@ -2,6 +2,8 @@
 import contextlib
 import io
 import json
+import os
+import re
 from pathlib import Path
 import sys
 import types
@@ -69,10 +71,38 @@ def test_text_report_first_and_last_lines(tmp_path, no_analyzer):
     lines = out.strip().splitlines()
     assert code == 0 and lines[0].startswith("Scope: everything under")
     # no change scope: a field without a grant may not be new, so it is a warning, not an error (Gemini F-12)
-    assert lines[-1].startswith("Totals: 0 error(s)") and "Not checked:" in lines[-1]
+    assert lines[-2].startswith("Totals: 0 error(s)") and "Not checked:" in lines[-2]
+    assert re.fullmatch(r"Coverage: \d+ components in scope, all checked\.", lines[-1]), lines[-1]
     assert "Code Analyzer: not installed, so its rules did not run" in out
     assert "sf plugins install code-analyzer" in out
     assert out.index("access.field-without-grant") < out.index("flow.no-fault-path")   # most severe first
+
+
+def test_the_last_line_names_what_the_change_holds_and_the_check_did_not_look_at(tmp_path, no_analyzer):
+    t = e10_project(tmp_path)
+    extra = t.root / "force-app/main/default/reports/Sales"
+    extra.mkdir(parents=True)
+    (extra / "Monthly.report-meta.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Report xmlns="http://soap.sforce.com/2006/04/metadata">\n'
+        "    <name>Monthly</name>\n</Report>\n", encoding="utf-8")
+    last = lambda *options: run("check", "metadata", str(t.root), *options)[1].strip().splitlines()[-1]
+    # A folder: the file of a type without rules is named as it is written.
+    assert last().endswith("Not checked: Report:Sales/Monthly (no rules for this type)."), last()
+    # A deploy result: also what has no file here and what the deploy deleted.
+    result = t.root / "dry-run.json"
+    files = [("CustomField", "Shift__c.Hours__c", "Created"), ("Report", "Sales/Monthly", "Changed"),
+             ("CustomField", "Shift__c.Gone__c", "Created"), ("CustomField", "Shift__c.Old__c", "Deleted"),
+             ("CustomField", "Shift__c.Stage__c", "Unchanged")]
+    result.write_text(json.dumps({"status": 0, "result": {"checkOnly": True, "done": True, "status": "Succeeded",
+        "files": [{"type": kind, "fullName": name, "state": state} for kind, name, state in files]}}), encoding="utf-8")
+    assert last("--changed-from", str(result)) == (
+        "Coverage: 4 components in this change, 1 checked. Not checked: CustomField:Shift__c.Gone__c (no file under "
+        "the checked folder); Report:Sales/Monthly (no rules for this type); CustomField:Shift__c.Old__c (deleted).")
+    report = json.loads(run("check", "metadata", str(t.root), "--changed-from", str(result), "--json")[1])
+    validate(report, SCHEMA)
+    assert report["coverage"]["in_change"] == 4 and report["coverage"]["checked"] == 1
+    assert [item["name"] for item in report["coverage"]["not_checked"]] == [
+        "CustomField:Shift__c.Gone__c", "Report:Sales/Monthly", "CustomField:Shift__c.Old__c"]
 
 
 def test_exit_codes(tmp_path, no_analyzer):
@@ -154,3 +184,84 @@ def test_docs_name_every_rule():
     docs = (Path(__file__).resolve().parents[1] / "docs" / "checks.md").read_text(encoding="utf-8")
     missing = [rule for rule in rules.RULES if f"`{rule}`" not in docs]
     assert not missing
+
+
+def coverage(*args):
+    code, out, err = run("check", "metadata", *map(str, args), "--json")
+    assert code == 0, err
+    found = json.loads(out)
+    validate(found, SCHEMA)
+    return found["coverage"], found
+
+
+def metadata_file(path, kind, body="    <label>x</label>\n"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<{kind} xmlns="http://soap.sforce.com/2006/04/metadata">\n'
+                    f"{body}</{kind}>\n", encoding="utf-8")
+    return path
+
+
+def test_a_component_no_rule_looked_into_is_not_counted_as_checked(tmp_path, no_analyzer):
+    app = tmp_path / "force-app/main/default"
+    (tmp_path / "sfdx-project.json").write_text('{"packageDirectories": [{"path": "force-app"}]}', encoding="utf-8")
+    (app / "lwc/tile").mkdir(parents=True)
+    (app / "lwc/tile/tile.js").write_text("export default class {{ broken", encoding="utf-8")
+    metadata_file(app / "layouts/Shift__c-Shift Layout.layout-meta.xml", "Layout")
+    seen, _ = coverage(tmp_path)
+    assert (seen["in_change"], seen["checked"]) == (2, 0)
+    assert {item["name"]: item["why"] for item in seen["not_checked"]} == {
+        "LightningComponentBundle:tile": "only Code Analyzer reads this type, and it did not run",
+        "Layout:Shift__c-Shift Layout": "read only against a --baseline"}
+    before = tmp_path.parent / (tmp_path.name + "-before")
+    metadata_file(before / "layouts/Shift__c-Shift Layout.layout-meta.xml", "Layout", "    <label>y</label>\n")
+    seen, _ = coverage(tmp_path, "--baseline", before)
+    assert [item["name"] for item in seen["not_checked"]] == ["LightningComponentBundle:tile"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs file permissions")
+def test_an_unreadable_file_of_a_type_without_rules_is_named(tmp_path):
+    path = metadata_file(tmp_path / "reports/Sales/Monthly.report-meta.xml", "Report")
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):
+            pytest.skip("this user reads every file")
+        seen, _ = coverage(tmp_path, "--analyzer", "off")
+    finally:
+        path.chmod(0o600)
+    assert seen["not_checked"] == [{"name": "Monthly.report-meta.xml", "why": "the file could not be read"}]
+
+
+def test_what_only_the_baseline_has_is_mentioned_and_not_counted(tmp_path):
+    after, before = tmp_path / "after", tmp_path / "before"
+    for folder, names in ((after, ("Kept",)), (before, ("Kept", "Gone"))):
+        for name in names:
+            metadata_file(folder / f"customPermissions/{name}.customPermission-meta.xml", "CustomPermission",
+                          f"    <label>{folder.name}</label>\n")
+    seen, found = coverage(after, "--baseline", before, "--analyzer", "off")
+    assert seen["line"] == "Coverage: 1 component in this change, checked."
+    assert any("CustomPermission:Gone" in text and "deleted, or not part of the change" in text
+               for text in found["not_checked"]), found["not_checked"]
+
+
+def test_each_item_is_counted_once_under_its_full_name(tmp_path):
+    report = metadata_file(tmp_path / "reports/Sales/Monthly.report-meta.xml", "Report")
+    for name in ("Account", "Contact"):
+        metadata_file(tmp_path / f"objects/{name}/listViews/All.listView-meta.xml", "ListView")
+    names = lambda *args: [item["name"] for item in coverage(*args, "--analyzer", "off")[0]["not_checked"]]
+    assert sorted(names(tmp_path)) == ["ListView:Account.All", "ListView:Contact.All", "Report:Sales/Monthly"]
+    assert sorted(names(tmp_path, report.parent)) == sorted(names(tmp_path))                    # one path inside another
+    twice = coverage(tmp_path, "--only", "CustomField:A.B__c", "--only", "customfield:a.b__c", "--analyzer", "off")[0]
+    assert twice["in_change"] == 1
+    for asked in ("Report:Monthly", "Report:Sales/Monthly"):
+        assert coverage(tmp_path, "--only", asked, "--analyzer", "off")[0]["not_checked"] == [
+            {"name": "Report:Sales/Monthly", "why": "no rules for this type"}]
+
+
+def test_an_unchanged_component_without_a_file_is_not_part_of_the_change(tmp_path):
+    metadata_file(tmp_path / "customPermissions/Kept.customPermission-meta.xml", "CustomPermission")
+    result = tmp_path / "deploy.json"
+    result.write_text(json.dumps({"status": 0, "result": {"checkOnly": True, "done": True, "status": "Succeeded", "files": [
+        {"type": "CustomPermission", "fullName": "Kept", "state": "Changed"},
+        {"type": "CustomPermission", "fullName": "Elsewhere", "state": "Unchanged"}]}}), encoding="utf-8")
+    seen = coverage(tmp_path, "--changed-from", result, "--analyzer", "off")[0]
+    assert seen["line"] == "Coverage: 1 component in this change, checked."

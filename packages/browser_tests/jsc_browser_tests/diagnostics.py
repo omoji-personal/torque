@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -77,15 +78,27 @@ def exception_detail(exc: Exception) -> str:
     return redact(f"{type(exc).__name__}: {exc}")
 
 
-def artifact_component(value: str) -> str:
+# Leave room for a run directory, a manifest or a screenshot under Windows'
+# traditional path limit. A long parent can still require a shorter workspace.
+_PATH_BUDGET = 200 if os.name == "nt" else None
+
+
+def artifact_component(value: str, *, prefix_length: int = 64) -> str:
     """Encode a label as one stable, collision-resistant path component."""
-    label = re.sub(r"[^A-Za-z0-9_-]+", "-", value).strip("-")[:64] or "unnamed"
+    label = (re.sub(r"[^A-Za-z0-9_-]+", "-", value).strip("-") or "unnamed")[:prefix_length]
     return f"{label}-{hashlib.sha256(value.encode()).hexdigest()[:12]}"
 
 
 def artifact_child(root: Path, *labels: str) -> Path:
     base = root.resolve()
-    child = base.joinpath(*(artifact_component(label) for label in labels))
+    child = base
+    for label in labels:
+        length = 64
+        if _PATH_BUDGET is not None:
+            units = len(str(child).encode("utf-16-le", errors="surrogatepass")) // 2
+            # One separator, a dash and the complete 12-character hash.
+            length = max(1, min(length, _PATH_BUDGET - units - 14))
+        child = child / artifact_component(label, prefix_length=length)
     if not child.resolve().is_relative_to(base):
         raise ValueError("Browser artifact path escapes the selected workspace")
     return child

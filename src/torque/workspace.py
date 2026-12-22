@@ -14,7 +14,7 @@ import shlex
 import stat
 import shutil
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 PROFILES = ("generic", "solution-lead")
@@ -62,6 +62,18 @@ class BoundaryError(WorkspaceError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _record_time(after: str | None) -> datetime:
+    """Keep a dependent event after its predecessor even on the same clock tick."""
+    at = datetime.now(timezone.utc)
+    if after is None:
+        return at
+    try:
+        previous = datetime.strptime(after.split("-")[0], "%Y%m%dT%H%M%S%fZ").replace(tzinfo=timezone.utc)
+        return max(at, previous + timedelta(microseconds=1))
+    except (ValueError, OverflowError) as exc:
+        raise WorkspaceError(f"invalid predecessor time: {after}") from exc
 
 
 def slug_for(name: str) -> str:
@@ -1047,22 +1059,26 @@ def _connected_rule(root: Path, present: bool, *, delegated: bool = False) -> No
             claude_dir.chmod(0o755)
 
 
-@contextmanager
 def _client_creation_lock(root: Path):
     """Serialize complete client publication; an interrupted attempt holds no slug."""
     private = _inside(root, root / ".torque")
     private.mkdir(mode=0o700, exist_ok=True)
-    path = _inside(root, private / "client-creation.lock")
+    return _file_lock(_inside(root, private / "client-creation.lock"))
+
+
+@contextmanager
+def _file_lock(path: Path):
+    """Hold the same file across writers. Closing the descriptor releases it even on process exit."""
     if os.name == "nt":
         # Windows has neither O_NOFOLLOW/O_NONBLOCK nor fcntl; best-effort
         # symlink check plus msvcrt advisory locking replaces them.
         import msvcrt
         if path.is_symlink():
-            raise WorkspaceError("client creation lock must be a regular file")
+            raise WorkspaceError("lock must be a regular file")
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise WorkspaceError("client creation lock must be a regular file")
+                raise WorkspaceError("lock must be a regular file")
             msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
             yield
         finally:
@@ -1076,7 +1092,7 @@ def _client_creation_lock(root: Path):
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise WorkspaceError("client creation lock must be a regular file")
+            raise WorkspaceError("lock must be a regular file")
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
@@ -1231,7 +1247,7 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
                 kind: str = "client", learned=(), learned_scope: str = "client",
                 learned_from: str = "agent", check=None, as_user: str | None = None,
                 org: str | None = None, not_covered: str | None = None, accepted_by: str | None = None,
-                corrects: str | None = None, change: str | None = None) -> dict:
+                corrects: str | None = None, resolves: str | None = None, change: str | None = None) -> dict:
     """Append a session record. Each text in `learned` is also saved as a lesson linked
     to the record (scope: the engagement, or the firm). The record is written first and
     stands whatever happens to a lesson: the returned entry then names the lessons saved
@@ -1239,8 +1255,8 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
 
     What a check rested on is kept in `check` (kind, as_user, org, org_type when the
     workspace knows the org, not_covered), who accepted the work in `accepted_by`, and
-    the earlier record this one corrects in `corrects`; the earlier record is never
-    rewritten (its correction is derived when records are read)."""
+    earlier records in `corrects` (wrong at the time) and `resolves` (finished since).
+    Earlier files are never rewritten. Links back are derived on read."""
     client, _, config = load_engagement(workspace, client_name, kind)
     require_engagement_writable(client)
     if not summary.strip():
@@ -1263,7 +1279,7 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
     if "org" in basis:
         if any(c.isspace() for c in basis["org"]):
             raise WorkspaceError("--in-org takes one org alias, username or ID, without spaces")
-        org_type = known_org_type(client, kind, basis["org"])
+        org_type = None if basis["org"].lower() == "n/a" else known_org_type(client, kind, basis["org"])
         if org_type:
             basis["org_type"] = org_type
     accepted = _field_text(accepted_by, "--accepted-by") if accepted_by is not None else None
@@ -1271,7 +1287,13 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
         raise WorkspaceError("status accepted needs --accepted-by TEXT: who accepted the work (a lead, a tester, "
                              "the client, by role or name); an agent never accepts work alone")
     if corrects is not None:
-        _require_session(client, config, kind, corrects)
+        _require_session(client, config, kind, corrects, "--corrects")
+    if resolves is not None:
+        earlier = _require_session(client, config, kind, resolves, "--resolves")
+        if resolves == corrects:
+            raise WorkspaceError("use --corrects or --resolves for the same record, not both")
+        if earlier["status"] != "incomplete":
+            raise WorkspaceError("--resolves needs an earlier record marked incomplete")
     if change is not None:
         from .changes import load_change
         load_change(workspace, client_name, change, engagement_kind=kind)
@@ -1283,9 +1305,9 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
     # One file is stored as before, an object, so every version reads it; several are an
     # ordered list of the same objects (docs/engagement-records.md, "Session record").
     evidence_ref = None if not references else references[0] if len(references) == 1 else references
-    at = _now()
-    entry_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex[:12]
-    entry = {"schema": "torque.session/1", "id": entry_id, "created_at": at,
+    at = _record_time(max(filter(None, (corrects, resolves)), default=None))
+    entry_id = at.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex[:12]
+    entry = {"schema": "torque.session/1", "id": entry_id, "created_at": at.isoformat(timespec="microseconds"),
              kind: config["slug"], "summary": summary.strip(), "status": status,
              "status_basis": "user_reported", "independently_verified": False,
              "evidence": evidence_ref}
@@ -1295,6 +1317,8 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
         entry["accepted_by"] = accepted
     if corrects is not None:
         entry["corrects"] = corrects
+    if resolves is not None:
+        entry["resolves"] = resolves
     if change is not None:
         entry["change"] = change
     sessions = _inside(client, client / "sessions")
@@ -1337,13 +1361,13 @@ def known_org_type(engagement: Path, kind: str, alias: str) -> str | None:
     return None
 
 
-def _require_session(client: Path, config: dict, kind: str, identifier: object) -> None:
+def _require_session(client: Path, config: dict, kind: str, identifier: object, option: str) -> dict:
     """The session record `identifier` exists in this engagement and reads as valid.
     The refusal names no other record."""
     listing = command_text(["torque", "session", "list", "--workspace", str(client.parent.parent),
                             "--" + kind, config["slug"]])
     if not isinstance(identifier, str) or not _SESSION_ID.fullmatch(identifier):
-        raise WorkspaceError(f"--corrects takes a session ID as `torque session add` printed it; list this "
+        raise WorkspaceError(f"{option} takes a session ID as `torque session add` printed it; list this "
                              f"{kind}'s records with {listing}")
     path = _inside(client, client / "sessions" / f"{identifier}.json")
     try:
@@ -1353,8 +1377,9 @@ def _require_session(client: Path, config: dict, kind: str, identifier: object) 
     except WorkspaceError:
         value = None
     if value is None or foreign_owner(value, kind, config["slug"]) or _session_problem(path, value, kind, config["slug"]):
-        raise WorkspaceError(f"--corrects names no readable session record of this {kind}; list its records with "
+        raise WorkspaceError(f"{option} names no readable session record of this {kind}; list its records with "
                              f"{listing}")
+    return value
 
 
 def session_hints(entry: dict) -> list[str]:
@@ -1381,7 +1406,9 @@ def basis_text(entry: dict) -> str:
         parts.append("check " + " + ".join(check["kinds"]))
     if check.get("as_user"):
         parts.append(f"as {check['as_user']}")
-    if check.get("org"):
+    if check.get("org", "").lower() == "n/a":
+        parts.append("org not applicable")
+    elif check.get("org"):
         parts.append(f"in {check['org']}" + (f" ({check['org_type']})" if check.get("org_type") else ""))
     if check.get("not_covered"):
         parts.append(f"not covered: {check['not_covered']}")
@@ -1391,15 +1418,20 @@ def basis_text(entry: dict) -> str:
 
 
 def session_link_lines(entry: dict) -> list[str]:
-    """A record's basis and correction links, one line each, for context and handoff."""
+    """A record's basis, gaps and links, one line each, for context and handoff."""
     lines = []
     if basis_text(entry):
         lines.append("Basis: " + basis_text(entry))
+    lines.extend("Hint: " + hint for hint in entry.get("hints", []))
     if entry.get("corrects"):
         lines.append(f"Corrects: {entry['corrects']}")
     if entry.get("corrected_by"):
         lines.append("CORRECTED by " + ", ".join(entry["corrected_by"]) + ": what this record says no longer "
                      "holds as written; read the correction")
+    if entry.get("resolves"):
+        lines.append(f"Resolves: {entry['resolves']}")
+    if entry.get("resolved_by"):
+        lines.append("Resolved later by " + ", ".join(entry["resolved_by"]) + " (reported)")
     if entry.get("change"):
         lines.append(f"Change: {entry['change']}")
     return lines
@@ -1712,9 +1744,14 @@ def _session_problem(path: Path, value: dict, kind: str, slug: str) -> str:
         return "its accepted_by is not valid"
     if value["status"] == "accepted" and "accepted_by" not in value:
         return "it is accepted but names no one who accepted it"
-    if "corrects" in value and (not isinstance(value["corrects"], str) or not _SESSION_ID.fullmatch(value["corrects"])
-                                or value["corrects"] == value["id"]):
-        return "its corrects link is not a session ID"
+    for link in ("corrects", "resolves"):
+        if link in value:
+            if not isinstance(value[link], str) or not _SESSION_ID.fullmatch(value[link]):
+                return f"its {link} link is not a session ID"
+            if value[link] >= value["id"]:
+                return f"its {link} link names itself or a later record"
+    if "resolves" in value and value["resolves"] == value.get("corrects"):
+        return "it both corrects and resolves the same record"
     if "change" in value and (not isinstance(value["change"], str) or not _CHANGE_ID.fullmatch(value["change"])):
         return "its change link is not a change ID"
     return ""
@@ -1790,9 +1827,6 @@ def read_sessions(workspace: str | Path, client_name: str, *, kind: str = "clien
                     except WorkspaceError:
                         pass  # Malformed: named below, with the record.
             reason = _session_problem(path, value, kind, config["slug"])
-            if not reason and value.get("corrects") and value["corrects"] >= value["id"]:
-                # Only an earlier record can be corrected; this also rules out a cycle.
-                reason = "its corrects link names itself or a later record"
             if not reason:
                 try:
                     for reference in _evidence_items(value.get("evidence")):
@@ -1808,16 +1842,22 @@ def read_sessions(workspace: str | Path, client_name: str, *, kind: str = "clien
                 raise WorkspaceError(f"invalid session record: {path}")
             problems.append(record_problem(client, path, reason))
             continue
+        # Never trust derived fields left in a file copied from a rendered view.
+        for key in ("corrected_by", "resolved_by", "hints"):
+            value.pop(key, None)
+        if hints := session_hints(value):
+            value["hints"] = hints
         entries.append(value)
-    # A correction is a later record that names an earlier one; the earlier file is never
-    # rewritten, so its correction is derived here.
-    corrections: dict[str, list[str]] = {}
+    by_id = {value["id"]: value for value in entries}
     for value in reversed(entries):
-        if value.get("corrects"):
-            corrections.setdefault(value["corrects"], []).append(value["id"])
-    for value in entries:
-        if value["id"] in corrections:
-            value["corrected_by"] = corrections[value["id"]]
+        if earlier := by_id.get(value.get("corrects")):
+            earlier.setdefault("corrected_by", []).append(value["id"])
+    # A correction of a resolution reopens the original item unless a later
+    # record explicitly resolves it again.
+    for value in reversed(entries):
+        earlier = by_id.get(value.get("resolves"))
+        if earlier and earlier["status"] == "incomplete" and not value.get("corrected_by"):
+            earlier.setdefault("resolved_by", []).append(value["id"])
     return client, entries
 
 
@@ -1916,9 +1956,14 @@ def _context_notes(client: Path, budget: int | None = NOTES_BUDGET) -> tuple[dic
         _inside(owner, path)
         if not path.is_file():
             continue
-        with path.open(encoding="utf-8") as stream:
-            text = stream.read(NOTE_FILE_LIMIT + 1)
         location = path.relative_to(root).as_posix()
+        try:
+            with path.open(encoding="utf-8") as stream:
+                text = stream.read(NOTE_FILE_LIMIT + 1)
+        except UnicodeDecodeError:  # one file an older editor saved must not hide every other note
+            files.append({"title": title, "path": location, "bytes": path.stat().st_size,
+                          "shown_chars": 0, "state": "not readable"})
+            continue
         whole = text[:NOTE_FILE_LIMIT] + ("\n[truncated at 65,536 characters]" if len(text) > NOTE_FILE_LIMIT else "")
         state = "cut" if len(text) > NOTE_FILE_LIMIT else "full"
         if remaining is not None and len(whole) > remaining:
@@ -1945,7 +1990,8 @@ def note_file_lines(files: list[dict], budget: int | None) -> list[str]:
     shown = sum(item["shown_chars"] for item in files)
     head = (f"Notes files ({len(files)}; {shown:,} characters shown"
             + (f", budget {budget:,}; change it with --max-chars N" if budget is not None else "") + "):")
-    marks = {"full": "shown in full", "cut": "CUT", "not shown": "NOT SHOWN (over the budget)"}
+    marks = {"full": "shown in full", "cut": "CUT", "not shown": "NOT SHOWN (over the budget)",
+             "not readable": "NOT SHOWN (not UTF-8 text; open it and save it as UTF-8)"}
     # A file cut at its own size limit (65,536 characters) is marked by that notice in its text.
     return [head] + [f"- {item['path']}: {item['bytes']:,} bytes, {marks[item['state']]}"
                      + (f" at {item['shown_chars']:,} characters" if item["state"] == "cut" else "")
@@ -1957,7 +2003,7 @@ def _standing(records: list[dict], shown: list[dict], more: str) -> dict:
     corrected) shown and not shown, and the corrections among the records shown."""
     ids = {entry["id"] for entry in shown}
     def open_record(entry):
-        return entry["status"] == "incomplete" and not entry.get("corrected_by")
+        return entry["status"] == "incomplete" and not entry.get("corrected_by") and not entry.get("resolved_by")
     older = [entry for entry in records if entry["id"] not in ids and open_record(entry)]
     dates = {entry["id"]: entry["created_at"] for entry in records}
     hidden = [entry for entry in records if entry.get("corrects") and entry["id"] not in ids]
@@ -1991,7 +2037,7 @@ def standing_lines(context: dict) -> list[str]:
                      + ("..." if len(entry["summary"]) > 200 else ""))
     older = state["open_not_shown"]
     if older["count"]:
-        lines.append(f"- Open, not shown: {older['count']} older record(s) marked incomplete and not corrected "
+        lines.append(f"- Open, not shown: {older['count']} older record(s) marked incomplete and not corrected or resolved "
                      f"(oldest {older['oldest']}); read them with {older['command']}")
     for change in context.get("changes", []):
         pending = change["assessment"]["not_yet_reported_pass"]
@@ -2163,7 +2209,7 @@ def _session_view(entry: dict) -> dict:
     """A session record as a handoff carries it: no absolute path into the author's
     folders (evidence inside the workspace is named relative to it)."""
     view = {key: entry[key] for key in ("id", "created_at", "status", "summary")}
-    for key in ("check", "accepted_by", "corrects", "corrected_by", "change"):
+    for key in ("check", "accepted_by", "corrects", "corrected_by", "resolves", "resolved_by", "hints", "change"):
         if entry.get(key):
             view[key] = entry[key]
     view["evidence_integrity"] = entry.get("evidence_integrity", "not_supplied")

@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from . import manifest as mf, org_detect, revert_capabilities, stale_detector
-from .update_fields import selected_before_values
+from .update_fields import restore_assignments, selected_before_values
 from .metadata_scope import MetadataScopeError, recovery_files
 
 
@@ -76,8 +76,22 @@ def preview(snapshot_id: str, target_org: str) -> int:
         print(f"\n  No revert plan defined for operation_type {m['operation_type']}.")
         return 0
 
-    print(f"\n  Revert command would be:")
-    print(f"    {' '.join(revert_cmd)}")
+    print(f"\n  To undo: jsc revert exec {snapshot_id} --org {target_org}")
+    print(f"  It runs: {' '.join(revert_cmd)}")
+    if m["operation_type"] == "deploy_metadata":
+        print("  Do not run that second line yourself: only `revert exec` first looks for changes made since the deploy.")
+
+    from .revert_executor import NOTHING_TO_UNDO, still_filled
+    blank = still_filled(m)
+    if blank:
+        print(f"  Not undone: {', '.join(blank)}, blank before the change. Clear by hand in Salesforce.")
+    if m.get("snapshot_status") in NOTHING_TO_UNDO:
+        print(f"  This snapshot is marked {m['snapshot_status']}: `revert exec` will refuse without --force.")
+    if m["operation_type"] == "data_record_update":
+        may_force, problem = stale_detector.record_changes(m, target_org)
+        if problem:
+            print(f"  {problem[0].upper()}{problem[1:]}.")
+            print(f"  `revert exec` will refuse{' without --force' if may_force else ''}.")
 
     # Drift check for metadata operations
     if m["operation_type"] == "deploy_metadata":
@@ -128,6 +142,10 @@ def build_revert_command(manifest: dict, snap_dir: Path) -> list[str] | None:
             return None
         return [*_jsc_command(), "deploy", "-o", target_org,
                 *[arg for path in source_files for arg in ("--source-dir", str(path))],
+                # On an org that tracks source changes, the change being undone is itself a conflict for the new
+                # temporary project a restore runs from. The drift check has compared the org with the state right
+                # after that deploy, so a later change by someone else has already stopped the restore.
+                "--ignore-conflicts",
                 "--parent-snapshot-id", parent_snap_id,
                 "--operation-type", "revert",
                 "--invoking-intent", f"revert-of {parent_snap_id}"]
@@ -140,40 +158,16 @@ def build_revert_command(manifest: dict, snap_dir: Path) -> list[str] | None:
         selected = selected_before_values(payload, manifest.get("wrapper_command"))
         if selected is None:
             return None
-        kvs = []
-        for k, v in selected.items():
-            if v is None:
-                # SEC-9: a field the forward op changed null->value is left at
-                # its new value (NOT auto-restored to null). Emitting a blank
-                # token like '#N/A' to `sf data update record --values` is
-                # unsafe — the sf CLI would write the literal string and corrupt
-                # the field. revert_capabilities surfaces this gap as a
-                # side_effects_warning so the TRUE classification doesn't
-                # overpromise. To null such a field, restore it manually.
-                continue
-            # REVERT-VALUES-AMBIGUOUS (full-repo TAA 2026-05-31): the sf CLI
-            # `--values` parser splits pairs on spaces and each pair on the first
-            # `=`. A raw `f"{k}={v}"` with a value containing a space or `=` (e.g.
-            # 'Smith, John = lead', a multi-line note, an address) corrupts the
-            # parse and writes WRONG data on revert. Per Salesforce docs, wrap a
-            # value that has spaces/`=` in single quotes (Name='Acme Inc'). A value
-            # that itself contains a single quote is not safely representable in
-            # this flat format — rather than silently emit a corrupt token, bail to
-            # None so /revert falls back to documented manual recovery (same
-            # honesty discipline as the SEC-9 null case above).
-            sv = str(v)
-            if "'" in sv:
-                return None  # unquotable → manual recovery only
-            if sv == "" or any(c in sv for c in (" ", "\t", "\n", "=")):
-                kvs.append(f"{k}='{sv}'")
-            else:
-                kvs.append(f"{k}={sv}")
-        if not kvs:
+        # A field that was blank before (SEC-9) or whose old value has no safe spelling is not guessed at: a token
+        # like '#N/A' would be written as text. The executor names the blank ones after the undo; one that cannot be
+        # written makes the whole undo a manual one.
+        restore = restore_assignments(selected)
+        if restore.unwritable or not restore.assignments:
             return None
         return [*_jsc_command(), "data", "update", "-o", target_org,
                 "--sobject", payload["object_api_name"],
                 "--record-id", payload["record_id"],
-                "--values", " ".join(kvs)]
+                "--values", " ".join(restore.assignments)]
 
     if op == "data_record_create":
         if not payload.get("record_id"):

@@ -153,7 +153,7 @@ def test_value_options_are_the_ones_torques_own_parser_gives_one_value():
     ("torque logs analyze debug/*.log", ["local"]),
     ('torque logs analyze "$FILE"', ["local", "unverifiable"]),
     ('torque logs analyze --file "$FILE"', ["local"]),
-    ("torque browser multiprofile visit --target-org acme-prod -- --headed", ["browser_write"]),
+    ("torque browser multiprofile visit --target-org acme-prod -- --headed", ["admin"]),
     ("sf data query -q 'SELECT Id FROM Account' -o acme-prod $MORE", ["read", "unverifiable"]),
     # the words a brace expansion makes are on the line, so they are read too: a second org, refused
     ("sf data query -q 'SELECT Id FROM Account' -o acme-prod {-o,other}", ["read", "unverifiable", "no_org"]),

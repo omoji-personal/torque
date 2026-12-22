@@ -21,8 +21,9 @@ lesson memory, and documentation all remain available.
 
 Explain the distinction between preparing, executing, and verifying when it affects
 the task. Do not label browser QA read-only: a chosen user journey can write records.
-Do not describe local file generation as an org write. No Torque approval token is
-needed for ordinary Salesforce tools. Use the installed command help to inspect optional dependencies.
+Do not describe local file generation as an org write. In a build-only workspace the consultant runs the
+org commands; in a connected one each write needs their approval. Use the installed command help to
+inspect optional dependencies.
 
 **Conversation input:** $ARGUMENTS
 Use supplied context and existing authorization. Ask only for consequential missing information. Keep work and evidence in the selected private client workspace.

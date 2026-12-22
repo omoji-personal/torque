@@ -336,7 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="as whom it was checked: admin, a named persona, a guest, an integration user (a role "
                             "is enough; no personal data needed)")
     basis.add_argument("--in-org", metavar="ALIAS",
-                       help="the org it was checked in; Torque adds sandbox or production when the client's consent "
+                       help="the org it was checked in, or n/a for an offline check. Torque adds sandbox or production when the client's consent "
                             "record names the org (no org call)")
     basis.add_argument("--not-covered", metavar="TEXT", help="what the check did not cover")
     basis.add_argument("--accepted-by", metavar="TEXT",
@@ -345,6 +345,9 @@ def build_parser() -> argparse.ArgumentParser:
     basis.add_argument("--corrects", metavar="SESSION_ID",
                        help="an earlier record of this client or initiative that this one corrects; the earlier "
                             "file is not changed, and context and handoff show it as corrected")
+    basis.add_argument("--resolves", metavar="SESSION_ID",
+                       help="report finishing an earlier incomplete item in this client or initiative. "
+                            "Keeps the original record and takes it off the open list.")
     entry.add_argument("--change", metavar="ID",
                        help="link the record to a change record (torque change list); change handoff lists it")
     entry.add_argument("--json", action="store_true")
@@ -440,6 +443,9 @@ def build_parser() -> argparse.ArgumentParser:
     workflows.add_argument("name", nargs="?")
     workflows.add_argument("--json", action="store_true")
     workflows.add_argument("--workspace", help="prefer a selected workspace local recipe; otherwise show the packaged reference")
+    workflows.add_argument("--host", metavar="HOST",
+                           help="read the recipe for claude, codex or antigravity (agy). Overrides "
+                                "TORQUE_WORKFLOW_HOST and then the workspace default for this read only.")
     cli_approval.register(sub)
     from . import guarded
     guarded.register(sub)
@@ -631,7 +637,7 @@ def _data_text(relative: str) -> str | None:
     return candidate.read_text(encoding="utf-8") if candidate.is_file() else None
 
 
-def _workflow_text(workspace: Path | None, slug: str) -> str | None:
+def _workflow_text(workspace: Path | None, slug: str, layout: hosts.Host | None = None) -> str | None:
     """The recipe `slug` as the selected workspace's host runs it. Claude Code's copy is
     .claude/commands/NAME.md and Antigravity's .agents/skills/NAME/SKILL.md, each under
     the name that host gives it (torque-NAME for one named like its own commands), then
@@ -639,17 +645,18 @@ def _workflow_text(workspace: Path | None, slug: str) -> str | None:
     shown as it is, customizations included. Without one, the packaged recipe written
     for that host. Without a workspace, the packaged recipe with its catalogue names."""
     packaged = _data_text(f"{slug}.md")
-    if workspace is None:
+    if workspace is None and layout is None:
         return packaged
-    host = hosts.for_workspace(ws.load_workspace(workspace)[1])
-    for name in dict.fromkeys((hosts.recipe_name(host, slug), slug)):
-        relative = (f".agents/skills/{name}/SKILL.md" if host is hosts.ANTIGRAVITY
-                    else f".claude/commands/{name}.md")
-        local = ws._inside(workspace, workspace.joinpath(*relative.split("/")))
-        if local.exists():
-            if not local.is_file():
-                raise ws.WorkspaceError("selected local workflow must be a regular Markdown file")
-            return local.read_text(encoding="utf-8")
+    host = layout or hosts.for_workspace(ws.load_workspace(workspace)[1])
+    if workspace is not None:
+        for name in dict.fromkeys((hosts.recipe_name(host, slug), slug)):
+            relative = (f".agents/skills/{name}/SKILL.md" if host is hosts.ANTIGRAVITY
+                        else f".claude/commands/{name}.md")
+            local = ws._inside(workspace, workspace.joinpath(*relative.split("/")))
+            if local.exists():
+                if not local.is_file():
+                    raise ws.WorkspaceError("selected local workflow must be a regular Markdown file")
+                return local.read_text(encoding="utf-8")
     if packaged is None:
         return None
     if host is hosts.ANTIGRAVITY:
@@ -712,7 +719,18 @@ def _skill_text(workspace: Path | None, spec: str) -> tuple[str, str] | None:
     return None
 
 
+def _workflow_layout(args: argparse.Namespace):
+    """The host whose recipe copy to read: --host, then the environment (empty means unset), else None."""
+    requested = args.host if args.host is not None else (os.environ.get(hosts.WORKFLOW_HOST_ENV) or "").strip()
+    try:
+        return hosts.workflow_layout(requested) if requested else None
+    except hosts.UnknownHost as exc:
+        raise ws.WorkspaceError(str(exc)) from None
+
+
 def _workflows(args: argparse.Namespace) -> int:
+    if args.host is not None:
+        _workflow_layout(args)  # a mistyped --host is reported whatever the action
     raw = _data_text("catalogue.json")
     if raw is None:
         raise ws.WorkspaceError("workflow catalogue is not installed; reinstall the complete Torque package")
@@ -751,7 +769,7 @@ def _workflows(args: argparse.Namespace) -> int:
             # Catalogue JSON remains stable; workspace precedence selects text.
             _print_json(entry)
         else:
-            recipe = _workflow_text(workspace, ws.slug_for(args.name))
+            recipe = _workflow_text(workspace, ws.slug_for(args.name), _workflow_layout(args))
             print(recipe if recipe is not None else json.dumps(entry, indent=2), end="\n")
     elif args.json:
         _print_json(entries)
@@ -778,7 +796,7 @@ SESSION_FIELDS = {"summary": ("text", None), "status": ("text", "prepared"), "ev
                   "learned": ("list", []), "learned_scope": ("text", "client"), "learned_from": ("text", "agent"),
                   "check": ("list", None), "as_user": ("text", None), "in_org": ("text", None),
                   "not_covered": ("text", None), "accepted_by": ("text", None), "corrects": ("text", None),
-                  "change": ("text", None)}
+                  "resolves": ("text", None), "change": ("text", None)}
 INPUT_LIMIT = 1_000_000
 
 
@@ -899,7 +917,9 @@ def _change(args: argparse.Namespace) -> int:
     elif action in ("show", "handoff"):
         result = changes.get_change(*common, args.change_id, engagement_kind=kind, problems=problems)
         _, records = ws.read_sessions(*common, kind=kind, problems=problems)
-        linked = [{key: entry[key] for key in ("id", "created_at", "status", "summary")}
+        linked = [{key: entry[key] for key in ("id", "created_at", "status", "summary", "check", "accepted_by",
+                                               "corrects", "corrected_by", "resolves", "resolved_by", "hints")
+                   if key in entry}
                   | ({"basis": ws.basis_text(entry)} if ws.basis_text(entry) else {})
                   for entry in records if entry.get("change") == args.change_id]
         result["linked_sessions"] = linked
@@ -908,7 +928,7 @@ def _change(args: argparse.Namespace) -> int:
             text = changes.render_change(*common, args.change_id, engagement_kind=kind, problems=[])
             text += "\n## Linked session records\n\n" + ("\n".join(
                 f"- {item['created_at']} [{item['status']}, user-reported] {item['id']}: {item['summary']}"
-                + (f" ({item['basis']})" if item.get("basis") else "") for item in linked)
+                + "".join("\n  " + line for line in ws.session_link_lines(item)) for item in linked)
                 or f"None yet. Link one with torque session add ... --change {args.change_id}") + "\n"
             if problems:
                 text += "\n" + "\n".join(["## Records not shown", "", *ws.record_problem_lines(problems)]) + "\n"
@@ -1392,6 +1412,24 @@ def _synced_folder(path, environ=None) -> str | None:
     return None
 
 
+def _has_client_records(root: Path) -> bool:
+    """Whether a client of this workspace has a consent or approval record, which the hook keeps tools from
+    changing. A folder that cannot be read counts as having one: the advice then stays."""
+    try:
+        for entry in os.scandir(root / "clients"):
+            for name in ("consent.json", "consent-evidence", "approvals") if entry.is_dir() else ():
+                try:
+                    os.lstat(os.path.join(entry.path, name))    # os.path.lexists says no when it may not look
+                    return True
+                except FileNotFoundError:
+                    continue
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def _gate_hook_report(root: Path) -> dict:
     """Inspect the workspace's own Claude Code hook and, in full and build-only mode,
     run it on two synthetic calls: one it must block (a client-path Read in build-only
@@ -1675,7 +1713,8 @@ def _doctor(args: argparse.Namespace) -> int:
         report["workspace"] = {"path": str(root), "name": firm["name"], "profile": firm["profile"]}
         # The host workspace.json names is the one whose hook decides readiness.
         in_use = hosts.for_workspace(firm)
-        report["ai_access"] = {**_gate_hook_report(Path(root)), "host": in_use.key}
+        report["ai_access"] = {**_gate_hook_report(Path(root)), "host": in_use.key,
+                               "client_records": _has_client_records(Path(root))}
         if args.client:
             client, _, data = ws.load_client(root, args.client)
             # Reading the selected journal also checks its local format, without evaluating claims.
@@ -1867,23 +1906,24 @@ def _doctor(args: argparse.Namespace) -> int:
     if access and access["mode"] == "full":
         # In full mode the hook only keeps tools from changing a client's consent, approval
         # and control records; a missing one is advice, one that blocks every call is not.
+        # Without a record to protect, a missing hook is the owner's choice (--no-hook) and no next action.
         hook = access["hook"]
-        if not hook["configured"]:
+        if not hook["configured"] and access["client_records"]:
             report["next_actions"].append(
                 "Record protection: NOT IN FORCE. No torque.gate hook is wired in .claude/settings.json, so "
                 "nothing stops a Claude Code tool from changing a client's consent, approval or control "
                 "records. Wire it with " + wire + ".")
-        elif not hook["verified"]:
+        elif hook["configured"] and not hook["verified"]:
             claude_finding(_hook_problem(hook, "so record protection is not in force", "record")
                            + claude_entry, blocks=hook["blocks_every_call"])
-        elif not hook["fails_closed_on_start"]:
+        elif hook["configured"] and not hook["fails_closed_on_start"]:
             claude_finding(_ON_FAILURE_ADVICE, blocks=False)
         if hook["configured"] and hook["disabled_by"]:
             claude_finding("Claude Code will not run this workspace's hook: " + "; ".join(hook["disabled_by"])
                            + ", so record protection is not in force.", blocks=False)
         agy = access["antigravity_hook"]
         if not agy["configured"]:
-            if not claude_in_use:
+            if not claude_in_use and access["client_records"]:
                 report["next_actions"].append(
                     "Record protection under Antigravity: NOT IN FORCE. No torque.gate_antigravity hook is "
                     "registered in .agents/hooks.json. Wire it with " + wire + ".")
@@ -2051,8 +2091,11 @@ def _doctor(args: argparse.Namespace) -> int:
             else:
                 print("AI access: full (build-only mode off)")
                 h = access["hook"]
+                # NOT IN FORCE is for records that need the hook; without one, leaving it out is a choice.
+                off = lambda what: (f"NOT IN FORCE (no {what})" if access["client_records"] else
+                                    f"off (no {what}; no consent or approval record to protect)")
                 if not h["configured"]:
-                    print("Record protection: NOT IN FORCE (no torque.gate hook in .claude/settings.json)")
+                    print("Record protection: " + off("torque.gate hook in .claude/settings.json"))
                 elif h["verified"] and not h["disabled_by"]:
                     print("Record protection: hook command blocked a standalone record probe; host enforcement "
                           "not tested")
@@ -2067,8 +2110,8 @@ def _doctor(args: argparse.Namespace) -> int:
                     else:
                         print("Record protection (Antigravity): NOT IN FORCE (see the next actions)")
                 elif not claude_in_use:
-                    print("Record protection (Antigravity): NOT IN FORCE (no torque.gate_antigravity hook in "
-                          ".agents/hooks.json)")
+                    print("Record protection (Antigravity): "
+                          + off("torque.gate_antigravity hook in .agents/hooks.json"))
         if report.get("instructions"):
             floor = report["instructions"]
             state = {"present": f"version {floor['version']}" + ("" if floor["current"] else
@@ -2335,7 +2378,7 @@ def main(argv: list[str] | None = None) -> int:
                                        learned_scope=fields["learned_scope"], learned_from=fields["learned_from"],
                                        check=fields["check"], as_user=fields["as_user"], org=fields["in_org"],
                                        not_covered=fields["not_covered"], accepted_by=fields["accepted_by"],
-                                       corrects=fields["corrects"], change=fields["change"])
+                                       corrects=fields["corrects"], resolves=fields["resolves"], change=fields["change"])
                 hints = ws.session_hints(entry)
                 retry = None
                 if entry.get("lesson_problems"):
@@ -2355,6 +2398,8 @@ def main(argv: list[str] | None = None) -> int:
                         print("Basis: " + ws.basis_text(entry))
                     if entry.get("corrects"):
                         print(f"Corrects {entry['corrects']} (that record is kept as it is and shown as corrected)")
+                    if entry.get("resolves"):
+                        print(f"Resolves {entry['resolves']} (reported, original record kept)")
                     for hint in hints:
                         print("Hint: " + hint)
                     for line in ws.learned_lines(entry):

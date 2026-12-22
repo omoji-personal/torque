@@ -1,6 +1,6 @@
 """CLI entry point for meeting processor."""
 from __future__ import annotations
-from jsc_common.workspace import state_dir
+from jsc_common.workspace import external_ai_disabled, state_dir
 import argparse
 import json
 import shutil
@@ -51,6 +51,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="Analyze each frame via Gemini CLI for visual descriptions (requires gemini on PATH)")
 
     args = parser.parse_args(argv)
+    if args.analyze and external_ai_disabled():
+        print("External analysis is disabled. Omit --analyze for local extraction.", file=sys.stderr)
+        return 2
 
     # Apply sensitivity preset if provided (overrides diff_high and diff_low)
     if args.sensitivity:
@@ -117,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
 
     # ── Optional Gemini analysis ──
-    analyzed_with_gemini = False
+    analyzed_frames = 0
     frame_descriptions: dict[str, str] = {}  # frame_id → description
 
     if args.analyze:
@@ -128,7 +131,6 @@ def main(argv: list[str] | None = None) -> int:
         elif len(result.frames) == 0:
             print("  No frames to analyze.", file=sys.stderr)
         else:
-            analyzed_with_gemini = True
             total_frames = len(result.frames)
             for idx, f in enumerate(result.frames, 1):
                 frame_path = str(output_dir / f.path)
@@ -148,13 +150,15 @@ def main(argv: list[str] | None = None) -> int:
                     desc = gemini_result.stdout.strip() if gemini_result.returncode == 0 else "(analysis failed)"
                     if not desc:
                         desc = "(analysis failed)"
+                    if desc != "(analysis failed)":
+                        analyzed_frames += 1
                 except Exception:
                     desc = "(analysis failed)"
                 frame_descriptions[f.id] = desc
                 # Rate limiting: 2-second delay between calls to avoid free-tier limits
                 if idx < total_frames:
                     time.sleep(2)
-            print(f"  Analyzed {total_frames} frames via Gemini.", file=sys.stderr)
+            print(f"  Analyzed {analyzed_frames} of {total_frames} frames via Gemini.", file=sys.stderr)
 
     timeline = {
         "meeting": {
@@ -198,7 +202,10 @@ def main(argv: list[str] | None = None) -> int:
         "duration_seconds": result.duration_seconds,
         "processing_time_seconds": result.processing_time_seconds,
     }
-    if analyzed_with_gemini:
+    if args.analyze:
+        meta["analysis"] = {"requested": True, "completed": analyzed_frames,
+                            "missing": len(result.frames) - analyzed_frames}
+    if analyzed_frames:
         meta["analyzed_with"] = "gemini"
 
     timeline_path = output_dir / "timeline.json"

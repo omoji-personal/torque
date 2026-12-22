@@ -203,12 +203,15 @@ request's working folder, which is often outside the workspace.
 | `clients/{client}/approvals/denied` | read | Listed for an existing denial before a grant |
 | `clients/{client}/approvals/denied/*` | read, write | Delegated denials (`dny-*.json`, 0644) |
 | `{cwd_parent}` | read (stat) | Each folder on the way to `{cwd}` (for `clients/acme/cases/ax-01`: `clients/acme/cases` and the folders above it), checked without following links while links in `{cwd}` are resolved for the payload-root check below; never listed or opened |
+| `{cwd_parent}/sfdx-project.json` | read (stat) | Whether there is one, also in the folders above the workspace: the Salesforce CLI uses the nearest one, so a project above `{cwd}` refuses the request; never opened |
+| `{cwd_parent}/.forceignore` | read (stat) | The same, when the project has no `.forceignore` of its own |
 | `{cwd}` | read (stat) | The working folder must exist |
 | `{cwd}/**` | read | The project files, read to derive the payload digest again |
 
 The working folder is the only payload root. The view (`approval show --json`) and the
 delegated grant check every payload path first (named files and folders, a tree-import
-plan and the data files it names, and the package folders in `sfdx-project.json`), links
+plan or request file and the files it names, `sfdx-project.json`, the replacement files and
+the package folders it names), links
 resolved, and refuse a request with any of them outside `{cwd}` before reading one
 (`request-changed`). A payload file or folder that cannot be read refuses the same way; it
 is never hashed as a placeholder or left out of the file set.

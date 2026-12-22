@@ -88,9 +88,7 @@ def run(args: argparse.Namespace) -> int:
         # Codex-R1-P1-02: auto-enqueue if pending
         deploy_id = ctx.manifest["payload"].get("deploy_id")
         if snap_status == "pending_finalize_required" and deploy_id:
-            c.auto_enqueue_if_pending(ctx, snap_status, deploy_id,
-                ["sf", "project", "deploy", "report", "--target-org", args.target_org,
-                 "--job-id", deploy_id, "--json"])
+            c.auto_enqueue_if_pending(ctx, snap_status, deploy_id)
         ctx.update_phase("post_finalize", status="complete", duration_seconds=0.0)
         ctx.save()
         return wrapper_exit

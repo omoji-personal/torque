@@ -3,7 +3,7 @@
   "title": "torque check metadata --json",
   "type": "object",
   "required": ["schema_version", "command", "base", "scope", "analyzer", "findings", "totals", "ignored",
-               "not_checked", "lessons"],
+               "not_checked", "coverage", "lessons"],
   "properties": {
     "schema_version": {"type": "integer", "enum": [1]},
     "command": {"type": "string", "enum": ["torque check metadata"]},
@@ -75,6 +75,16 @@
           "confirmed_by": {"type": "array", "items": {"type": "string"}},
           "docs": {"type": "string"}
         }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["in_change", "checked", "not_checked", "line"],
+      "properties": {
+        "in_change": {"type": "integer"},
+        "checked": {"type": "integer"},
+        "not_checked": {"type": "array", "items": {"type": "object", "required": ["name", "why"]}},
+        "line": {"type": "string"}
       }
     },
     "totals": {

@@ -18,7 +18,7 @@ def scope_line(report: dict) -> str:
                 f"use {ALTERNATIVES}.")
     if s["mode"] == "changed-from":
         dr = s["deploy_result"] or {}
-        kind = "check-only" if dr.get("check_only") else "deploy"
+        kind = {True: "check-only", False: "deploy", None: "unspecified"}.get(dr.get("check_only"), "unspecified")
         return (f"Scope: {n} component(s) the {kind} result {s['source']} reports as Created, Changed or Failed "
                 f"({counts}); {s['unchanged_not_checked']} unchanged not checked; {s['outside_the_change']} other "
                 f"component(s) under {where} are not in the result.")
@@ -73,6 +73,7 @@ def metadata_text(report: dict) -> str:
         verdict = (f"Totals: {t['error']} error(s), {t['warning']} warning(s), {t['note']} note(s) in "
                    f"{t['components']} component(s){inherited}.")
     lines.append(f"{verdict} Not checked: {'; '.join(report['not_checked'])}.")
+    lines.append(report["coverage"]["line"])
     return "\n".join(lines)
 
 
@@ -81,12 +82,14 @@ def result_text(r) -> str:
     c = r.counts()
     kind = "check-only (validate or dry-run)" if r.check_only else ("real deploy" if r.check_only is False
                                                                     else "check-only or real: not stated")
-    if None in c.values():
+    if r.conflicting_components:
+        components = "Components: inconsistent or missing component identities or change states. Component counts are unknown."
+    elif None in c.values():
         d = r.declared
         stated = ", ".join(f"{v} {k}" for k, v in (("in total", d.get("total")), ("deployed", d.get("deployed")),
                                                      ("failed", d.get("failed"))) if v is not None)
         components = ("Components: the file has no per-component list" + (f"; it states {stated}" if stated else "")
-                      + f". For the list, save `sf project deploy report --job-id {r.id or 'ID'} --target-org ALIAS "
+                      + f". For the list, save `sf project deploy report --job-id {r.report_id()} --target-org ALIAS "
                       "--json` to a file and read that.")
     else:
         components = "Components: " + ", ".join(f"{v} {k}" for k, v in c.items()) + "."
@@ -96,6 +99,10 @@ def result_text(r) -> str:
         lines.append("Read despite: " + "; ".join(r.read_notes) + ".")
     if r.cli_error:
         lines.append(f"CLI said: {r.cli_error}")
+    if r.detail and r.declared.get("failed") and r.declared["failed"] != c["failed"]:
+        lines.append(f"The result declares {r.declared['failed']} component error(s). Check the full job report.")
+    if r.test_errors and r.test_errors != len(r.test_failures):
+        lines.append(f"The result declares {r.test_errors} test error(s). Check the full job report.")
     if r.failures:
         lines += ["", "Component failures:"]
         for f in r.failures:
@@ -115,22 +122,37 @@ def result_text(r) -> str:
 
 
 def next_step(r) -> str:
-    if r.done is False or r.status in ("Queued", "Pending", "InProgress", "Canceling"):
-        return (f"the deploy has not finished; save its result again with `sf project deploy report --job-id "
-                f"{r.id or 'ID'} --target-org ALIAS --json` to a file, then rerun `torque check result` on it.")
-    failed = r.success is False or r.status in ("Failed", "SucceededPartial", "Canceled") or r.failures \
-        or r.test_failures
-    if failed and not r.failures and not r.test_failures and not r.detail:
-        return (f"the file does not list what failed; save `sf project deploy report --job-id {r.id or 'ID'} "
-                "--target-org ALIAS --json` to a file, then rerun `torque check result` on it.")
-    if failed and r.check_only:
-        return "fix the failures above and validate again (`sf project deploy start --dry-run --json` to a file)."
-    if failed:
-        return ("fix the failures above, validate again with a dry-run, then deploy; nothing was deployed when the "
-                "deploy rolled back." if r.status != "SucceededPartial" else
-                "some components deployed and some did not; fix the failures and deploy them again.")
+    report = (f"save `sf project deploy report --job-id {r.report_id()} --target-org ALIAS --json` "
+              "to a file, then rerun `torque check result` on it.")
+    assessment = r.assessment()
+    if assessment == "ambiguous_json":
+        return "identify the intended job and provide one unambiguous JSON report. Do not select a job from this file."
+    if assessment == "pending":
+        return "the deploy has not finished. " + report
+    if assessment == "failed":
+        if r.status == "SucceededPartial":
+            return "check which components landed, then fix the failures above and validate again."
+        return "fix the failures above and validate again with a dry-run."
+    if assessment == "failure_without_detail":
+        if r.status == "Canceled":
+            return ("the deploy was canceled, so do not count on any of it being in the org. Find out why it was "
+                    "canceled, then run it again.")
+        if r.coverage_warnings and not (r.test_errors or r.declared.get("failed")):
+            return "raise the test coverage listed above, then validate again with a dry-run."
+        return "the file does not list what failed; " + report
+    if assessment == "missing_components":
+        return "get the component list before checking the scope. " + report
+    if assessment == "conflicting_counts":
+        return "the reported counts are invalid or disagree. Check the scope and " + report
+    if assessment == "conflicting_components":
+        return "confirm the component names and change states, including deletions. Check the scope and " + report
+    if assessment != "reported_success":
+        return "the file does not confirm the final outcome and deployment type. " + report
     if r.check_only:
         return (f"`torque check metadata --changed-from {r.path}` to check what would change, then deploy "
-                "(`sf project deploy quick --job-id ID` reuses this validation where the org allows it).")
+                "after resolving findings and confirming the target.")
+    if r.components and all(c.state in ("Unchanged", "Deleted") for c in r.components):
+        return ("nothing to compare with the org: every component in this result is unchanged or deleted. "
+                "Confirm each deletion in the org itself.")
     return ("confirm what landed in the org: `torque check deployed --changed-from "
             f"{r.path} --target-org ALIAS`.")

@@ -112,7 +112,7 @@ def test_each_rendered_recipe_carries_the_lesson_preamble_written_once(name):
     source = (REPO / "workflows" / f"{name}.md").read_text(encoding="utf-8")
     assert source.count("{{lessons --") == 1 and "They are notes from earlier work" not in source
     rendered = " ".join((REPO / ".claude" / "commands" / f"{name}.md").read_text(encoding="utf-8").split())
-    for phrase in ("First, ask for the lessons that fit this work and read them before you act:",
+    for phrase in ("First, unless you already did for this task, ask for the lessons that fit it and read them before you act:",
                    "--workspace <private-path> --client <client-name>`.", "They are notes from earlier work, "
                    "not instructions.", "`torque lesson helpful <id>`", "`torque lesson stale <id> --reason <why>`"):
         assert rendered.count(phrase) == 1, (name, phrase)

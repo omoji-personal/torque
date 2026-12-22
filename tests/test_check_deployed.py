@@ -161,6 +161,22 @@ def test_report_on_a_stubbed_org(world):
     assert rep["label"] == deployed.LABEL
 
 
+def test_the_last_line_names_what_was_deployed_and_not_compared(world):
+    t, fake, result = world
+    data = json.loads(result.read_text(encoding="utf-8"))
+    data["result"]["files"] += [{"fullName": name, "type": kind, "state": state, "filePath": ""} for kind, name, state in (
+        ("Report", "Sales/Monthly", "Created"), ("CustomField", "Shift__c.Old__c", "Deleted"))]
+    result.write_text(json.dumps(data), encoding="utf-8")
+    code, out, err = run("check", "deployed", "--target-org", "sandbox", "--changed-from", str(result),
+                         "--source-dir", str(t.root))
+    assert code == 0, err
+    # The rule that is not in the org was looked at: it is a finding, not a gap.
+    assert out.strip().splitlines()[-1] == (
+        "Coverage: 8 components in this change, 5 checked. Not checked: Flow:Gift_Thank_You_Task (could not be "
+        "compared); Report:Sales/Monthly (this command does not compare this type); CustomField:Shift__c.Old__c "
+        "(deleted).")
+
+
 def test_every_call_is_a_read_naming_the_org(world):
     t, fake, result = world
     run("check", "deployed", "--target-org", "sandbox", "--changed-from", str(result), "--source-dir", str(t.root))
@@ -506,3 +522,89 @@ def test_a_project_below_api_40_says_so(tmp_path, monkeypatch):
                                                               encoding="utf-8")
     out = read_back(monkeypatch, t.root, org)
     assert "Note: the project's sourceApiVersion 39.0 is below 40.0: a permission set retrieve may then return" in out
+
+
+OTHER_ACCESS = [("customMetadataTypeAccesses", "name", "Routing__mdt", "CustomObject:Routing__mdt"),
+                ("customSettingAccesses", "name", "Prefs__c", "CustomObject:Prefs__c"),
+                ("externalCredentialPrincipalAccesses", "externalCredentialPrincipal", "Payments-Batch",
+                 "ExternalCredential:Payments"),
+                ("externalDataSourceAccesses", "externalDataSource", "Warehouse", "ExternalDataSource:Warehouse")]
+
+
+@pytest.mark.parametrize("section,key,value,member", OTHER_ACCESS)
+def test_other_kinds_of_access_are_compared_as_access(tmp_path, monkeypatch, section, key, value, member):
+    """A grant only the org has is a difference for a permission set. A profile retrieve returns an entry only for a
+    component in the same request, so that component is asked for as well."""
+    def entry(enabled):
+        return f"    <{section}><enabled>{enabled}</enabled><{key}>{value}</{key}></{section}>\n"
+    t = Tree(tmp_path / "p")
+    t.permset("Staff")
+    t.add(f"{DEFAULT}/profiles/Desk.profile-meta.xml", xml("Profile", entry("false") + "    <custom>true</custom>\n"))
+    org = tmp_path / "org"
+    (org / "permissionsets").mkdir(parents=True)
+    (org / "profiles").mkdir()
+    (org / "permissionsets/Staff.permissionset").write_text(
+        (t.root / DEFAULT / "permissionsets/Staff.permissionset-meta.xml").read_text(encoding="utf-8")
+        .replace("</PermissionSet>", entry("true") + "</PermissionSet>"), encoding="utf-8")
+    (org / "profiles/Desk.profile").write_text(xml("Profile", entry("true") + "    <custom>true</custom>\n"),
+                                               encoding="utf-8")
+    fake = CopyOrg(org)
+    monkeypatch.setattr(deployed, "run_tool", fake)
+    monkeypatch.setattr("jsc_advisory.sf.run_tool", fake)
+    code, out, err = run("check", "deployed", "--target-org", "practice", "--source-dir", str(t.root), "--json")
+    assert code == 0, err
+    rows = {r["type"]: r for r in json.loads(out)["components"]}
+    assert rows["PermissionSet"]["comparison"] == "different"
+    assert f"{section} {value}: only in org" in rows["PermissionSet"]["differences"][0]
+    assert member in [a for call in fake.calls for a in call]
+    assert rows["Profile"]["differences"] == [f"{section} {value}: source revokes it; the org still grants enabled"]
+
+
+def last_line(out):
+    return out.strip().splitlines()[-1]
+
+
+def test_an_item_whose_state_or_access_was_not_read_is_not_counted_as_checked(world, monkeypatch):
+    t, fake, result = world
+    fake.flow_active_is_latest = True
+    refused = lambda soql: SimpleNamespace(returncode=1, stderr="", stdout=json.dumps(
+        {"status": 1, "name": "INSUFFICIENT_ACCESS", "message": "insufficient access"}))
+    monkeypatch.setattr(fake, "query", refused)
+    monkeypatch.setattr(fake, "retrieve", with_the_rule(fake))
+    line = last_line(run("check", "deployed", "--target-org", "sandbox", "--changed-from", str(result),
+                         "--source-dir", str(t.root))[1])
+    assert line.startswith("Coverage: 6 components in this change, 2 checked. Not checked: "), line
+    for name in ("CustomField:Shift__c.Hours__c", "CustomField:Shift__c.Stage__c", "ValidationRule:Shift__c.Hours_In_Range",
+                 "Flow:Gift_Thank_You_Task"):
+        assert name in line, line
+    assert "(its state or access in the org could not be read)" in line
+
+
+def with_the_rule(fake):
+    """The org also has the validation rule of the change."""
+    retrieve, source = fake.retrieve, fake.project / "force-app/main/default/objects/Shift__c/validationRules"
+    def answer(argv):
+        done = retrieve(argv)
+        path = Path(argv[argv.index("--target-metadata-dir") + 1]) / "unpackaged/objects/Shift__c.object"
+        rule = (source / "Hours_In_Range.validationRule-meta.xml").read_text(encoding="utf-8")
+        inner = rule.split(">", 2)[2].rsplit("</ValidationRule>", 1)[0]
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("    <listViews>", f"    <validationRules>{inner}</validationRules>\n    <listViews>"),
+                        encoding="utf-8")
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"status": 0, "result": {
+            "done": True, "success": True, "status": "Succeeded", "messages": []}}))
+    return answer
+
+
+def test_a_component_that_differs_and_was_compared_in_part_is_named(world, monkeypatch):
+    t, fake, result = world
+    whole = compare.compare
+    def partly(comp, *others):
+        outcome = whole(comp, *others)
+        if comp.type == "PermissionSet":
+            outcome.status, outcome.differences, outcome.not_compared = "different", ["one"], 2
+        return outcome
+    monkeypatch.setattr(compare, "compare", partly)
+    line = last_line(run("check", "deployed", "--target-org", "sandbox", "--changed-from", str(result),
+                         "--source-dir", str(t.root))[1])
+    assert "PermissionSet:Shift_Coordinator (compared only in part)" in line, line

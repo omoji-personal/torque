@@ -44,17 +44,19 @@ that login reaches, production included.
 
 ## The optional gate, and what it is not
 
-By default Torque blocks nothing. A workspace runs in `full` mode until its owner
-chooses otherwise. Two optional modes add a gate: a hook the assistant calls before
-each tool call ([AI access](docs/ai-access.md),
-[connected mode](docs/connected-approval.md), [hosts](docs/hosts.md)).
+A workspace runs in `full` mode until its owner chooses otherwise. In that mode Torque
+refuses one thing: a tool call that would change a client's consent, approval and control
+records. A hook that `torque workspace init` sets up checks for it (`--no-hook` leaves it
+out). It stops no Salesforce command. In two optional modes the same hook is a gate for
+every tool call ([AI access](docs/ai-access.md), [connected mode](docs/connected-approval.md), [hosts](docs/hosts.md)).
 
 - The gate reads the commands and tool calls it recognizes. It is not a sandbox and
   not an operating-system boundary. A program the assistant writes and runs under
   the same account, or a command form the gate does not recognize, is outside it.
   The known gaps are listed in the AI access page.
-- Under Claude Code a hook that cannot start, times out, or exits with a code other
-  than 2 does not block the call, and a session started outside the workspace
+- Claude Code 2.1.295 and later blocks the call when a hook cannot start, times out or
+  exits with an error, if the hook's entry says `"onFailure": "block"`, as the entries
+  Torque writes do. Without that line, or in an older version, the call runs. A session started outside the workspace
   folder loads no hook at all. `torque doctor` checks the hook command, its
   interpreter and its timeout. Under Antigravity a hook that crashed, timed out or
   printed no decision was observed to block the call; that is the host's behaviour

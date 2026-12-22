@@ -9,11 +9,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 import os
+import re
+from urllib.parse import unquote
 
 STATES = ("Created", "Changed", "Unchanged", "Deleted", "Failed")
 DEPLOY_KEYS = ("checkOnly", "numberComponentsTotal", "numberComponentsDeployed", "numberComponentErrors")
 DETAIL_KEYS = ("componentSuccesses", "componentFailures", "runTestResult")
+# Manifest files the server lists with an empty component type; none of them is a component.
+MANIFESTS = frozenset({"package.xml", "destructivechanges.xml", "destructivechangespre.xml",
+                       "destructivechangespost.xml"})
 
 
 class ResultError(ValueError):
@@ -47,15 +53,94 @@ class DeployResult:
     test_failures: list[dict] = field(default_factory=list)
     coverage_warnings: list[dict] = field(default_factory=list)
     tests_run: int | None = None
+    test_errors: int | None = None
     cli_error: str = ""        # the envelope's error name and message, when it carries one
     read_notes: list[str] = field(default_factory=list)
     declared: dict = field(default_factory=dict)   # total, deployed, failed as the result states them (None: not)
-    detail: bool = False       # the file has a per-component list (files or component details)
+    detail: bool = False       # at least one identifiable component, beyond the manifests
+    ambiguous_json: bool = False
+    conflicting_components: bool = False
+    server_count: int = 0      # distinct components in the server's own lists (componentSuccesses, componentFailures)
+
+    def report_id(self) -> str:
+        """Only use a job-shaped value in a suggested command."""
+        if self.ambiguous_json or not isinstance(self.raw.get("id"), str):
+            return "ID"
+        return self.id if re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", self.id) else "ID"
+
+    def explicit_empty(self) -> bool:
+        """An empty list alone says nothing about the size of a job."""
+        return (not self.components and self.declared.get("total") == 0
+                and not self.declared.get("deployed") and not self.declared.get("failed") and not self.failures)
+
+    def totals_disagree(self) -> bool:
+        """A result that claims success and whose totals do not fit its list, whatever else it leaves out (an id, the
+        deployment type). A failed or running job lists only part of its components, which is no contradiction."""
+        if (self.failures or self.done is False or not self.components
+                or not (self.success is True or self.status == "Succeeded")):
+            return False
+        # The declared totals are the server's count: compare them with the server's own list when it gives one.
+        # The local `files` list can name more (a parent object it did not deploy) or the same thing twice.
+        listed = self.server_count or len(self.components)
+        return any(self.declared.get(k) not in (None, listed) for k in ("total", "deployed"))
+
+    def assessment(self) -> str:
+        """What this file supports. No comparison to the intended org or manifest."""
+        if self.ambiguous_json:
+            return "ambiguous_json"
+        if self.conflicting_components:
+            return "conflicting_components"
+        if self.done is False or self.status in ("Queued", "Pending", "InProgress", "Canceling"):
+            return "pending"
+        if self.failures or self.test_failures:
+            return "failed"
+        if (self.success is False or self.status in ("Failed", "SucceededPartial", "Canceled")
+                or self.declared.get("failed") or self.test_errors):
+            return "failure_without_detail"
+        if (self.report_id() == "ID" or self.status != "Succeeded" or self.success is not True
+                or self.done is not True or self.cli_error or self.check_only is None):
+            return "incomplete"
+        if not self.detail or not self.components:
+            return "missing_components"
+        if self.totals_disagree():
+            return "conflicting_counts"
+        details = self.raw.get("details", {})
+        if not isinstance(details, dict):
+            return "incomplete"
+        tests = details.get("runTestResult", {})
+        if not isinstance(tests, dict):
+            return "incomplete"
+        for values, keys in (
+                (self.raw, ("numberComponentsTotal", "numberComponentsDeployed", "numberComponentErrors",
+                            "numberTestsCompleted", "numberTestErrors", "numberTestsTotal")),
+                (tests, ("numFailures", "numTestsRun"))):
+            if any(k in values and _count(values[k]) is None for k in keys):
+                return "conflicting_counts"
+        totals = (self.raw.get("numberTestsTotal"), self.raw.get("numberTestsCompleted"), tests.get("numTestsRun"))
+        if len({_count(n) for n in totals if n is not None}) > 1:
+            return "conflicting_counts"
+        if any(not isinstance(item, dict)
+               for values in (self.raw.get("files"), details.get("componentSuccesses"),
+                              details.get("componentFailures"), tests.get("failures"))
+               for item in _as_list(values)):
+            return "incomplete"
+        if any(item.get("state") not in STATES for item in _as_list(self.raw.get("files"))):
+            return "incomplete"
+        for items, type_key in ((self.raw.get("files"), "type"),
+                                (details.get("componentSuccesses"), "componentType")):
+            for item in _as_list(items):
+                if (("success" in item and _flag(item["success"]) is not True)
+                        or item.get("error") or item.get("problemType") == "Error"):
+                    return "incomplete"
+                if not _is_manifest(item, type_key) and any(
+                        not isinstance(item.get(k), str) or not item[k].strip() for k in (type_key, "fullName")):
+                    return "incomplete"
+        return "reported_success"
 
     def counts(self) -> dict:
         """Components by state. Without a per-component list the states are unknown (None), never zero; failed
         is then the count the result states, when it states one."""
-        if not self.detail and self.declared.get("total") != 0:
+        if self.conflicting_components or (not self.detail and not self.explicit_empty()):
             return {**{s.lower(): None for s in STATES}, "failed": self.declared.get("failed")}
         out = {s.lower(): 0 for s in STATES}
         for e in self.components:
@@ -69,15 +154,44 @@ def _as_list(value) -> list:
     return value if isinstance(value, list) else [value]
 
 
-def _flag(value) -> bool:
-    return value is True or (isinstance(value, str) and value.lower() == "true")
+def _is_manifest(item: dict, type_key: str) -> bool:
+    return not item.get(type_key) and str(item.get("fullName") or "").lower() in MANIFESTS
+
+
+def plain_name(name: str) -> str:
+    """The name to compare by. Salesforce writes some names escaped in one place and plain in another (a Layout with
+    a slash: A%2FB and A/B), so both spellings are one component."""
+    return unquote(name).lower()
+
+
+def _component_type(type_: str, name: str) -> str:
+    """One name for a settings component: the local file list says Settings, the server SecuritySettings."""
+    if type_ != "Settings" and type_.endswith("Settings") and type_[:-len("Settings")] == name:
+        return "Settings"
+    return type_
+
+
+def _flag(value) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    return None
 
 
 def _int(value) -> int | None:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _count(value) -> int | None:
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return _int(value)
+    return None
 
 
 def decode(data: bytes) -> tuple[str, list[str]]:
@@ -95,9 +209,22 @@ def decode(data: bytes) -> tuple[str, list[str]]:
     return data.decode("utf-8", errors="replace"), notes
 
 
-def _first_object(text: str) -> tuple[dict | None, bool]:
+def _first_object(text: str, *, issues: list[str] | None = None) -> tuple[dict | None, bool]:
     """The first JSON object in the text; True when non-JSON text came before it."""
-    decoder = json.JSONDecoder()
+    def unique(pairs):
+        data = dict(pairs)
+        if issues is not None and len(data) != len(pairs) and not issues:
+            issues.append("duplicate JSON keys")
+        return data
+
+    def number(token):
+        value = float(token)
+        if issues is not None and not math.isfinite(value) and not issues:
+            issues.append("non-finite JSON value")
+        return value
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique if issues is not None else None,
+                               parse_constant=number, parse_float=number)
     start = 0
     while True:
         i = text.find("{", start)
@@ -109,6 +236,8 @@ def _first_object(text: str) -> tuple[dict | None, bool]:
             start = i + 1
             continue
         if isinstance(value, dict):
+            if issues is not None and ("{" in text[:i] or "{" in text[_end:]):
+                issues.append("another or incomplete JSON object")
             return value, bool(text[:i].strip())
         start = i + 1
 
@@ -136,7 +265,11 @@ def read(path: str) -> DeployResult:
         raise ResultError(f"{path} is empty: the command may have failed before it wrote anything, or its "
                           "output went through a pipe. Run it again with --json and redirect it to the file.")
     text, notes = decode(data)
-    obj, leading = _first_object(text)
+    issues = []
+    try:
+        obj, leading = _first_object(text, issues=issues)
+    except RecursionError:
+        raise ResultError("the result contains too many nested objects") from None
     if obj is None:
         raise ResultError(f"{path} holds no JSON object: it looks like the CLI's human-readable output. Run the "
                           "command again with --json and write its output to the file.")
@@ -146,6 +279,8 @@ def read(path: str) -> DeployResult:
     cli_error = ""
     if isinstance(obj.get("result"), dict):
         result = obj["result"]
+        if isinstance(obj.get("data"), dict) and _is_deploy(obj["data"]):
+            issues.append("multiple deploy results")
     elif isinstance(obj.get("data"), dict) and _is_deploy(obj["data"]):
         result = obj["data"]
     if not _is_deploy(result):
@@ -155,38 +290,56 @@ def read(path: str) -> DeployResult:
         raise ResultError(f"{path} is JSON but not a deploy result (no deploy id, component details or "
                           "counts). It may be a retrieve or query result; give the file written by "
                           "`sf project deploy start|validate|report --json`.")
-    if obj is not result and obj.get("status") not in (0, None) and obj.get("message"):
-        cli_error = f"{obj.get('name', 'Error')}: {' '.join(str(obj['message']).split())[:240]}"
-    return _normalise(result, path, notes, cli_error)
+    if obj is not result and obj.get("status") not in (0, "0", None):
+        cli_error = (f"{obj.get('name', 'Error')}: {' '.join(str(obj['message']).split())[:240]}"
+                     if obj.get("message") else "The CLI reported a nonzero status.")
+    if obj is not result and isinstance(obj.get("status"), (bool, float)):
+        issues.append("invalid CLI status")
+    out = _normalise(result, path, notes + issues, cli_error)
+    out.ambiguous_json = bool(issues)
+    return out
 
 
 def _normalise(r: dict, path: str, notes: list[str], cli_error: str) -> DeployResult:
     out = DeployResult(raw=r, path=path, id=str(r.get("id") or ""), status=str(r.get("status") or ""),
-                       success=(_flag(r["success"]) if "success" in r else None),
-                       done=(_flag(r["done"]) if "done" in r else None),
-                       check_only=(_flag(r["checkOnly"]) if "checkOnly" in r else None),
+                       success=_flag(r.get("success")), done=_flag(r.get("done")),
+                       check_only=_flag(r.get("checkOnly")),
                        cli_error=cli_error, read_notes=notes)
     for key in ("targetOrg", "username", "targetUsername"):
         if isinstance(r.get(key), str) and r[key]:
             out.target_org = r[key]
             break
     details = r.get("details") if isinstance(r.get("details"), dict) else {}
-    out.declared = {"total": _int(r.get("numberComponentsTotal")), "deployed": _int(r.get("numberComponentsDeployed")),
-                    "failed": _int(r.get("numberComponentErrors"))}
-    out.detail = r.get("files") is not None or any(details.get(k) is not None
-                                                    for k in ("componentSuccesses", "componentFailures"))
+    out.declared = {"total": _count(r.get("numberComponentsTotal")), "deployed": _count(r.get("numberComponentsDeployed")),
+                    "failed": _count(r.get("numberComponentErrors"))}
     seen: dict[tuple[str, str], Entry] = {}
+    server: set[tuple[str, str]] = set()
+    local_changes: set[tuple[str, str]] = set()
+    unspecified: set[tuple[str, str]] = set()
 
-    def add(entry: Entry):
-        if not entry.type or not entry.name or entry.name == "package.xml":
+    def add(entry: Entry, from_server: bool = False, *, state_known: bool = True):
+        if not entry.type or not entry.name or entry.name.lower() in MANIFESTS:
             return
-        key = (entry.type, entry.name.lower())
+        entry.type = _component_type(entry.type, entry.name)
+        key = (entry.type, plain_name(entry.name))
+        if from_server:
+            server.add(key)
+        elif entry.state in ("Created", "Changed", "Deleted"):
+            local_changes.add(key)
         old = seen.get(key)
+        if state_known and key in unspecified:
+            old.state = entry.state
+            unspecified.remove(key)
+        elif old is None and not state_known:
+            unspecified.add(key)
         if old is None:
             seen[key] = entry
             out.components.append(entry)
         elif entry.state == "Failed" and old.state != "Failed":
             old.state = "Failed"
+        elif state_known and old.state != "Failed" and entry.state != old.state:
+            # Do not let list order decide whether an explicit change was made.
+            out.conflicting_components = True
 
     for f in _as_list(r.get("files")):
         if isinstance(f, dict) and f.get("state") in STATES:
@@ -194,13 +347,28 @@ def _normalise(r: dict, path: str, notes: list[str], cli_error: str) -> DeployRe
                       file_path=str(f.get("filePath") or ""), problem=str(f.get("error") or ""),
                       problem_type=str(f.get("problemType") or ""), line=_int(f.get("lineNumber")),
                       column=_int(f.get("columnNumber"))))
-    for s in _as_list(details.get("componentSuccesses")):
+    successes = _as_list(details.get("componentSuccesses"))
+    # The server can list one Flow once per version: an unchanged version beside the new one is not a contradiction.
+    # A deleted flow beside an unchanged one is.
+    flows = {plain_name(str(s.get("fullName") or "")) for s in successes if isinstance(s, dict)
+             and s.get("componentType") == "Flow" and not _flag(s.get("deleted"))
+             and (_flag(s.get("created")) or _flag(s.get("changed")))}
+    for s in successes:
         if not isinstance(s, dict):
             continue
+        if (s.get("componentType") == "Flow" and plain_name(str(s.get("fullName") or "")) in flows
+                and all(_flag(s.get(k)) is False for k in ("created", "changed", "deleted"))):
+            continue
+        if not _is_manifest(s, "componentType") and any(
+                k in s and _flag(s[k]) is None for k in ("created", "changed", "deleted")):
+            out.conflicting_components = True
+        if _flag(s.get("deleted")) and _flag(s.get("created")):
+            out.conflicting_components = True
         state = ("Deleted" if _flag(s.get("deleted")) else "Created" if _flag(s.get("created"))
                  else "Changed" if _flag(s.get("changed")) else "Unchanged")
         add(Entry(str(s.get("componentType") or ""), str(s.get("fullName") or ""), state,
-                  file_path=str(s.get("fileName") or "")))
+                  file_path=str(s.get("fileName") or "")), from_server=True,
+            state_known=state != "Unchanged" or _flag(s.get("changed")) is False)
     for s in _as_list(details.get("componentFailures")):
         if not isinstance(s, dict):
             continue
@@ -209,7 +377,7 @@ def _normalise(r: dict, path: str, notes: list[str], cli_error: str) -> DeployRe
                       problem_type=str(s.get("problemType") or ""), line=_int(s.get("lineNumber")),
                       column=_int(s.get("columnNumber")))
         out.failures.append(entry)
-        add(Entry(entry.type, entry.name, "Failed", file_path=entry.file_path))
+        add(Entry(entry.type, entry.name, "Failed", file_path=entry.file_path), from_server=True)
     if not out.failures:
         for e in _as_list(r.get("files")):
             if isinstance(e, dict) and e.get("state") == "Failed":
@@ -218,8 +386,18 @@ def _normalise(r: dict, path: str, notes: list[str], cli_error: str) -> DeployRe
                                           problem=" ".join(str(e.get("error") or "").split()),
                                           problem_type=str(e.get("problemType") or ""),
                                           line=_int(e.get("lineNumber")), column=_int(e.get("columnNumber"))))
+    out.detail = bool(out.components)
+    out.server_count = len(server)
+    # An unchanged parent can be extra. An unconfirmed local change cannot.
+    if unspecified or (server and out.success is True and not local_changes.issubset(server)):
+        out.conflicting_components = True
     tests = details.get("runTestResult") if isinstance(details.get("runTestResult"), dict) else {}
-    out.tests_run = _int(tests.get("numTestsRun")) if tests else _int(r.get("numberTestsCompleted"))
+    out.tests_run = _count(tests.get("numTestsRun"))
+    if out.tests_run is None:
+        out.tests_run = _count(r.get("numberTestsCompleted"))
+    # Some reports give totals without individual failures, or disagree during a partial save.
+    errors = (_count(r.get("numberTestErrors")), _count(tests.get("numFailures")))
+    out.test_errors = max((n for n in errors if n is not None), default=None)
     for t in _as_list(tests.get("failures")):
         if isinstance(t, dict):
             out.test_failures.append({

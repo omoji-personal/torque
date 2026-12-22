@@ -86,7 +86,7 @@ def test_polling_nonzero_structured_results_preserve_partial_status(tmp_path, mo
         return SimpleNamespace(returncode=1, stdout=json.dumps(data), stderr='retained diagnostic')
     monkeypatch.setattr('subprocess.run', run)
     entry = dict(org_id_short='synthetic', alias='synthetic', snapshot_id='synthetic', job_id=BULK,
-                 operation_type='data_bulk_update', sf_report_command=['sf', 'data', 'update', 'resume'],
+                 operation_type='data_bulk_update',
                  queue_entry_id='synthetic', retry_count=1)
     assert poll._poll_one(entry) == expected
     poll._update_snapshot_manifest(entry, expected)
@@ -99,7 +99,7 @@ def test_poll_partial_is_terminal_without_becoming_completed(tmp_path, monkeypat
     monkeypatch.setattr(poll, '_poll_one', lambda e: 'applied_partial')
     updates = []
     monkeypatch.setattr(poll, '_update_snapshot_manifest', lambda entry, status: updates.append(status))
-    poll.enqueue('snapshot', 'org', 'synthetic', 'data_bulk_update', BULK, ['sf'], queue_dir=tmp_path)
+    poll.enqueue('snapshot', 'org', 'synthetic', 'data_bulk_update', BULK, queue_dir=tmp_path)
     path = tmp_path/'queue.jsonl'
     entry = json.loads(path.read_text(encoding="utf-8"))
     entry['next_poll_at'] = '2000-01-01T00:00:00Z'
@@ -156,7 +156,7 @@ def test_exact_rest_failed_upload_has_zero_applied_rows():
 def test_missing_poll_snapshot_cannot_launch_or_tombstone(monkeypatch):
     monkeypatch.setattr(poll.mf,'load_by_id',lambda *a: (_ for _ in ()).throw(FileNotFoundError()))
     monkeypatch.setattr('subprocess.run',lambda *a,**k: pytest.fail('Missing capture launched a process'))
-    entry=dict(org_id_short='x',alias='x',snapshot_id='x',operation_type='data_bulk_update',job_id=BULK,sf_report_command=['sf'])
+    entry=dict(org_id_short='x',alias='x',snapshot_id='x',operation_type='data_bulk_update',job_id=BULK)
     assert poll._poll_one(entry)=='pending'
 
 
@@ -165,7 +165,7 @@ def test_poll_timeout_retains_both_streams_without_false_completion(tmp_path,mon
     monkeypatch.setattr(poll.mf,'load_by_id',lambda *a:(tmp_path,{}))
     error=subprocess.TimeoutExpired(['sf'],60,output=b'partial-output',stderr=b'original-error')
     monkeypatch.setattr(subprocess,'run',lambda *a,**k: (_ for _ in ()).throw(error))
-    entry=dict(org_id_short='x',alias='x',snapshot_id='x',operation_type='data_bulk_update',job_id=BULK,sf_report_command=['sf'])
+    entry=dict(org_id_short='x',alias='x',snapshot_id='x',operation_type='data_bulk_update',job_id=BULK)
     assert poll._poll_one(entry)=='pending'
     artifact=json.loads(next(tmp_path.glob('poll-*.json')).read_text(encoding="utf-8"))
     assert artifact['stdout']=='partial-output' and artifact['stderr']=='original-error'

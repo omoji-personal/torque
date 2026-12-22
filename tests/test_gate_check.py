@@ -18,6 +18,7 @@ PROJECT_ALLOWED = [
     "torque check metadata force-app --analyzer=off --changed-from=result.json",
     "torque check metadata force-app/main/default/flows/Gift_Entry.flow-meta.xml",
     "torque check result result.json --json",
+    "torque check result result.json --counts-only",
     "python -m torque check metadata force-app --analyzer off",
     "torque check --help",
     "torque check metadata --help",
@@ -27,6 +28,7 @@ PROJECT_ALLOWED = [
 ROOT_ALLOWED = [
     "torque check metadata project/force-app --changed-from project/result.json",
     "torque check result project/result.json",
+    "torque check result project/result.json --counts-only",
     "torque check metadata project/force-app project/baseline --analyzer off",
 ]
 PROJECT_BLOCKED = [

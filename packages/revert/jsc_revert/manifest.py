@@ -156,25 +156,33 @@ def load(snapshot_dir: Path) -> dict:
 
 
 def load_by_id(org_id_short: str, alias: str, snapshot_id: str) -> tuple[Path, dict]:
-    """Locate and load a snapshot by id. Returns (snapshot_dir, manifest)."""
-    org_d = bundle.org_dir(org_id_short, alias)
+    """Locate and load a snapshot by id, under any alias the org has had. Returns (snapshot_dir, manifest)."""
     short_hash = snapshot_id[:8]
-    candidates = sorted(org_d.glob(f"*-{short_hash}"))
+    candidates = sorted((d for org_d in bundle.org_dirs(org_id_short) for d in org_d.glob(f"*-{short_hash}")),
+                        key=lambda d: d.name, reverse=True)
     if not candidates:
-        raise FileNotFoundError(f"no snapshot found for id {snapshot_id} (short_hash={short_hash}) in {org_d}")
-    snap_dir = candidates[-1]  # most recent
-    manifest = load(snap_dir)
-    if manifest["snapshot_id"] != snapshot_id:
-        raise ValueError(f"snapshot_id mismatch: dir contains {manifest['snapshot_id']}, expected {snapshot_id}")
-    return snap_dir, manifest
+        raise FileNotFoundError(f"no snapshot found for id {snapshot_id} (short_hash={short_hash}) for org "
+                                f"{org_id_short} ({alias}) in {bundle.revert_dir()}")
+    found, damaged = [], None
+    for snap_dir in candidates:
+        try:
+            found.append((snap_dir, load(snap_dir)))
+        except (FileNotFoundError, ValueError, ManifestValidationError) as exc:
+            damaged = damaged or exc                # another folder can begin alike: it must not hide a good one
+    if not found:
+        raise damaged
+    match = next((pair for pair in found if pair[1]["snapshot_id"] == snapshot_id), None)
+    if match is None:
+        raise ValueError(f"snapshot_id mismatch: dir contains {found[0][1]['snapshot_id']}, expected {snapshot_id}")
+    return match
 
 
 def list_snapshots(org_id_short: str, alias: str, limit: int = 50) -> list[tuple[Path, dict]]:
-    """List recent snapshots for an org. Returns [(dir, manifest), ...] newest first."""
-    org_d = bundle.org_dir(org_id_short, alias)
+    """List recent snapshots for an org, under any alias it has had. Returns [(dir, manifest), ...] newest first."""
     out = []
     # Sort by directory name (which starts with iso-ts) reverse
-    for d in sorted(org_d.iterdir(), reverse=True):
+    for d in sorted((d for org_d in bundle.org_dirs(org_id_short) for d in org_d.iterdir()),
+                    key=lambda d: d.name, reverse=True):
         if not d.is_dir():
             continue
         if d.name.startswith("."):

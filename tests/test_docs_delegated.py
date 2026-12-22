@@ -45,7 +45,8 @@ def test_doc_shows_each_probe_answer_under_claude_p():
 
 def test_version_is_alpha16_or_later():
     import re
-    assert re.fullmatch(r"2\.0\.0a(\d+)", torque.__version__) and int(torque.__version__[6:]) >= 16
+    number = re.fullmatch(r"2\.0\.0a(\d+)(\.dev\d+)?", torque.__version__)
+    assert number and int(number.group(1)) >= 16
     assert f'version = "{torque.__version__}"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
 

@@ -1,14 +1,17 @@
 """The daily record commands: session add, context, handoff. All data is synthetic."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
 from pathlib import Path
 import sys
+from threading import Barrier
 
 import pytest
 
-from torque import cli, workspace as ws
+from torque import changes, cli, workspace as ws
 
 
 def invoke(*args, stdin=None):
@@ -210,6 +213,58 @@ def test_corrects_links_without_rewriting_and_an_unknown_id_names_nothing_privat
     assert f"CORRECTED by {fix['id']}" in invoke("handoff", "--workspace", firm, "--client", "alpha")[1]
 
 
+def test_unfinished_work_can_be_resolved_without_correcting_or_editing_it(firm):
+    scope = ["--workspace", firm, "--client", "alpha"]
+    cid = changes.create_change(firm, "alpha", "Draft", "Save it")["id"]
+    original = json.loads(add(firm, "--summary", "Await test", "--status", "incomplete",
+                              "--change", cid, "--json")[1])
+    before = sessions(firm)[0].read_bytes()
+    document = {"summary": "Ran tests", "resolves": original["id"], "status": "verified",
+                "check": ["scripted"], "change": cid}
+    code, output, err = invoke("session", "add", *scope, "--input", "-", "--json", stdin=json.dumps(document))
+    assert code == 0, err
+    closed = json.loads(output)
+    assert sessions(firm)[0].read_bytes() == before
+    for command in [("context",), ("handoff",), ("session", "list"), ("change", "handoff", cid)]:
+        text = invoke(*command, *scope)[1]
+        assert f"Resolves: {original['id']}" in text and f"Resolved later by {closed['id']}" in text
+        assert "Hint: verified" in text and "--as-user" in text and "CORRECTED" not in text
+        data = json.loads(invoke(*command, *scope, "--json")[1])
+        if "where_things_stand" in data:
+            assert data["where_things_stand"]["open"] == []
+        rows = data if isinstance(data, list) else data.get("linked_sessions", data.get("sessions"))
+        assert rows[0]["hints"] == closed["hints"] and rows[0]["resolves"] == original["id"]
+        assert rows[1]["resolved_by"] == [closed["id"]] and "corrected_by" not in rows[1]
+    assert add(firm, "--summary", "Wrong test", "--corrects", closed["id"])[0] == 0
+    assert ws.get_context(firm, "alpha")["where_things_stand"]["open"] == [original["id"]]
+
+
+def test_resolution_is_scoped_explicit_and_counts_before_windowing(firm):
+    ids = write_records(firm, 23, incomplete=(0, 1))
+    for bad in (["--resolves", ids[0], "--corrects", ids[0]], ["--resolves", ids[2]],
+                ["--resolves", "../beta"]):
+        assert add(firm, "--summary", "Done", *bad)[0] == 2
+    assert add(firm, "--summary", "Done", "--resolves", ids[0], client="beta")[0] == 2
+    assert not sessions(firm, "beta")
+    assert add(firm, "--summary", "Done", "--resolves", ids[0])[0] == 0
+    state = ws.handoff_data(firm, "alpha", limit=1)["where_things_stand"]
+    assert state["open_not_shown"]["count"] == 1
+    # Copies of displayed fields cannot close a record by themselves.
+    path = sessions(firm)[1]
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), "resolved_by": [ids[2]],
+                                "corrected_by": [ids[2]]}), encoding="utf-8")
+    assert ws.handoff_data(firm, "alpha", limit=1)["where_things_stand"] == state
+
+
+def test_offline_verification_can_explicitly_have_no_org(firm, monkeypatch):
+    monkeypatch.setattr(ws, "known_org_type", lambda *a: pytest.fail("Offline check looked up an org"))
+    entry = json.loads(add(firm, "--summary", "Read the guide", "--status", "verified",
+                           "--check", "reviewed", "--as-user", "reviewer", "--in-org", "n/a",
+                           "--not-covered", "runtime", "--json")[1])
+    assert entry["hints"] == [] and entry["check"]["org"] == "n/a"
+    assert "org not applicable" in invoke("handoff", "--workspace", firm, "--client", "alpha")[1]
+
+
 def test_a_record_with_a_damaged_basis_is_skipped_and_named(firm):
     entry = json.loads(add(firm, "--summary", "x", "--check", "scripted", "--json")[1])
     path = firm / "clients/alpha/sessions" / f"{entry['id']}.json"
@@ -278,6 +333,34 @@ def test_after_exit_4_the_documented_retry_does_not_record_the_session_twice(fir
 
 
 # ---- step 5: change records that can grow
+
+def test_simultaneous_criterion_writers_get_distinct_ids_even_on_one_clock_tick(firm, monkeypatch):
+    cid = changes.create_change(firm, "alpha", "Draft", "Staff can save it", ["Initial"])["id"]
+    fixed = datetime.now(timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(ws, "datetime", Clock)
+    ready = Barrier(2)
+
+    def append(text):
+        ready.wait(timeout=10)
+        return changes.add_criterion(firm, "alpha", cid, text)
+
+    with ThreadPoolExecutor(max_workers=2) as writers:
+        added = list(writers.map(append, ["Read", "Edit"]))
+    assert {e["criterion"] for e in added} == {"AC2", "AC3"}
+    changes.add_check(firm, "alpha", cid, "AC3", "pass", "Observed")
+    changes.retire_criterion(firm, "alpha", cid, "AC2", "Out of scope")
+    change = changes.get_change(firm, "alpha", cid)
+    assert [e["kind"] for e in change["events"]] == ["criterion_added", "criterion_added", "check",
+                                                       "criterion_retired"]
+    assert change["criteria"][1]["retired"] and change["criteria"][2]["reported_result"] == "pass"
+    assert not change.get("record_problems")
+
 
 def test_a_criterion_added_later_can_be_checked_and_a_retired_one_keeps_its_checks(firm):
     scope = ["--workspace", firm, "--client", "alpha"]
@@ -412,9 +495,9 @@ def test_doctor_host_checks_are_read_only_and_say_resolves_and_clean_json_as_two
     noisy = host_checks.report(fake('Warning: @salesforce/cli update available from 2.1 to 2.2.\n{"v": 1}'))
     assert (noisy["salesforce_cli"]["resolves"], noisy["salesforce_cli"]["json_clean"]) == (True, False)
     text = host_checks.lines(noisy)
-    assert "Salesforce CLI: resolves and answers --version" in text
+    assert "Salesforce CLI: resolves and answers" in text
     assert any(line.startswith("Salesforce CLI JSON output: NOT clean") for line in text)
-    assert all(argv == ["/stub/sf", "--version", "--json"] for argv in calls)   # version only: no org, no update
+    assert all(argv == ["/stub/sf", "version", "--json"] for argv in calls)   # version only: no org, no update
     monkeypatch.setattr(host_checks.shutil, "which", lambda name: None)
     assert host_checks.report(fake(""))["salesforce_cli"]["resolves"] is False
 

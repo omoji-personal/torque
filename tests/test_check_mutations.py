@@ -438,3 +438,45 @@ def test_a_task_or_event_field_entry_is_checked_against_the_activity_field(tmp_p
     a = component(tmp_path, "source", "PermissionSet", pset(fp("Task.Call__c", "true", "false")))
     b = component(tmp_path, "org", "PermissionSet", pset(fp("Task.Call__c", "true", "false")))
     assert compare.compare(a, b, {("CustomField", "activity.call__c")}).status == "same"
+
+
+# -- the settings file next to a class or trigger ------------------------------------------------------------------
+def code_pair(tmp_path, side, status="Active", version="62.0", typ="ApexTrigger", settings=True):
+    suffix = {"ApexTrigger": ("triggers", ".trigger"), "ApexClass": ("classes", ".cls")}[typ]
+    path = tmp_path / side / DEFAULT / suffix[0] / f"Greeting{suffix[1]}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("trigger Greeting on Account (before insert) {}\n", encoding="utf-8")
+    if settings:
+        path.with_name(path.name + "-meta.xml").write_text(
+            f'<?xml version="1.0"?>\n<{typ} {NS}>\n    <apiVersion>{version}</apiVersion>\n'
+            f"    <status>{status}</status>\n</{typ}>\n", encoding="utf-8")
+    [one] = components.read_tree([str(tmp_path / side)])
+    return one
+
+
+@pytest.mark.parametrize("typ", ["ApexTrigger", "ApexClass"])
+def test_code_that_is_switched_off_in_the_org_is_not_the_same(tmp_path, typ):
+    a, b = code_pair(tmp_path, "source", typ=typ), code_pair(tmp_path, "org", status="Inactive", typ=typ)
+    outcome = compare.compare(a, b, RETRIEVED)
+    assert outcome.status == "different"
+    assert outcome.differences == ["status: source 'Active', org 'Inactive'"]
+
+
+def test_another_api_version_is_a_difference_and_62_equals_62_0(tmp_path):
+    source = code_pair(tmp_path, "source", version="62.0")
+    assert compare.compare(source, code_pair(tmp_path, "org", version="58.0"), RETRIEVED).differences == [
+        "apiVersion: source '62.0', org '58.0'"]
+    assert compare.compare(source, code_pair(tmp_path, "org2", version="62"), RETRIEVED).status == "same"
+
+
+def test_a_settings_file_the_retrieve_did_not_return_is_said(tmp_path):
+    source, org = code_pair(tmp_path, "source"), code_pair(tmp_path, "org", settings=False)
+    outcome = compare.compare(source, org, RETRIEVED)
+    assert outcome.status == "could-not-compare"
+    assert "the code is as submitted" in outcome.differences[0] and "status" in outcome.differences[0]
+
+
+def test_a_trigger_switched_off_since_the_baseline_is_a_change(tmp_path):
+    code_pair(tmp_path, "before"), code_pair(tmp_path, "now", status="Inactive")
+    [c] = scope.with_baseline([str(tmp_path / "now")], str(tmp_path / "before")).everything
+    assert c.status == "changed"

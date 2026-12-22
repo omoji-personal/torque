@@ -30,6 +30,9 @@ Verify that a deployed or configured change is in the org as intended and works 
    - `could-not-compare` or `not-in-org`: no verdict. For a flow whose latest version is not active,
      activate it first, then run the check again.
 
+   Exit 2 with "No comparable components were selected" means nothing was read back: the result lists only
+   unchanged, deleted, failed or unsupported items. Confirm each deletion in the org itself.
+
    A grant row or a permission set entry is a grant, not a user's access. The report does not show
    assignment, what a user sees or whether the change does what was asked; the checks below and a
    test as the intended user do.

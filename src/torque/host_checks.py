@@ -37,13 +37,14 @@ def _powershell() -> str | None:
 
 def _sf(run=subprocess.run) -> dict:
     """Two facts about the Salesforce CLI: whether `sf` resolves and answers
-    `sf --version --json`, and whether that JSON output is clean (one JSON value, no
-    update warning or other text mixed in, which breaks every `--json` read)."""
+    `sf version --json`, and whether that JSON output is clean (one JSON value, no
+    update warning or other text mixed in, which breaks every `--json` read). The
+    command, not the flag: `sf --version` prints plain text whatever follows it."""
     path = shutil.which("sf")
     if not path:
         return {"resolves": False, "path": None, "json_clean": None, "detail": "sf is not on PATH"}
     try:
-        done = run([path, "--version", "--json"], capture_output=True, text=True, encoding="utf-8",
+        done = run([path, "version", "--json"], capture_output=True, text=True, encoding="utf-8",
                    errors="replace", timeout=SF_TIMEOUT, env={**os.environ, "SF_AUTOUPDATE_DISABLE": "true"})
     except (OSError, subprocess.SubprocessError) as exc:
         return {"resolves": False, "path": path, "json_clean": None,
@@ -70,7 +71,7 @@ def lines(host: dict) -> list[str]:
     """The host checks as doctor text, one fact per line (report only)."""
     sf = host["salesforce_cli"]
     out = [f"Python UTF-8 mode: {'on' if host['utf8_mode'] else 'off'} (output encoding {host['stdout_encoding']})"]
-    out.append("Salesforce CLI: " + ("resolves and answers --version" if sf["resolves"] else
+    out.append("Salesforce CLI: " + ("resolves and answers" if sf["resolves"] else
                                      f"does not resolve ({sf['detail']})"))
     if sf["json_clean"] is not None:
         out.append("Salesforce CLI JSON output: " + ("clean" if sf["json_clean"] else "NOT clean")

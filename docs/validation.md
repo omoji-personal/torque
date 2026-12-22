@@ -1,112 +1,54 @@
-# Validation through alpha 9 — September 22, 2026
+# What has been tested, and how
 
-Alpha 10 has its own record: [validation for alpha 10](validation-alpha10.md). It covers
-Windows CI, build-only mode and the Windows limits that remain. Alpha 11 hardens
-build-only mode: [validation for alpha 11](validation-alpha11.md). Alpha 12 closes the gaps a
-spot-check of alpha 11 found: [validation for alpha 12](validation-alpha12.md). Alpha 13 closes
-the routes a later review round found: [validation for alpha 13](validation-alpha13.md). Alpha 14
-blocks over-long commands before any pattern runs: [validation for alpha 14](validation-alpha14.md). Alpha 15
-adds opt-in connected mode with per-write approval: [validation for alpha 15](validation-alpha15.md).
-Alpha 16 adds the delegated approver: [validation for alpha 16](validation-alpha16.md).
-Alpha 17 adds nonprofit knowledge skills: [validation for alpha 17](validation-alpha17.md).
-Alpha 18 restores browser sessions after Logout As: [validation for alpha 18](validation-alpha18.md).
-Alpha 19 adds internal initiatives and the maintenance flag: [validation for alpha 19](validation-alpha19.md).
-Alpha 20 adds Windows support and Antigravity as a second host: [validation for alpha 20](validation-alpha20.md).
-Alpha 21 reads connected-mode commands as the shells run them and adds consent per org and guarded reads: [validation for alpha 21](validation-alpha21.md).
-Alpha 22 adds browser sign-in without a password, checks before and after a deploy, practice skills, a working lessons loop and an always-loaded block: [validation for alpha 22](validation-alpha22.md).
-Alpha 23 fixes how the gate reads an unknown variable in a path and records the first live Antigravity 1.5.9 hook call: [validation for alpha 23](validation-alpha23.md).
-Alpha 24 renders every recipe copy from one source with one drift check, moves the command reference into each command's help and shortens the recipe list: [validation for alpha 24](validation-alpha24.md).
+This page sums up the release records. Each row links to the record that holds the details, the counts and the
+limits. "Ran in a real org" means a Salesforce Developer Edition org with made-up data; no sandbox, production org
+or client data was used. A result holds for the version it ran on, so check it again before you rely on it.
 
-Alpha 9 is a development build with no package-index release. It improves session continuity,
-local diagnostics, source/private separation and the offline verification runner.
-The [alpha 8 record](validation-alpha8.md) retains prior live and remote CI evidence;
-those results do not qualify alpha 9's changed bytes.
+## Ran in a real org
 
-## Reproduced problems and repairs
+| What | Result | Record |
+| --- | --- | --- |
+| A flow that keeps one follow-up task per urgent request | Right through creation, repeated edits, leaving and re-entering the status, a refused value and a failure that rolled back | [Alpha 5](validation-alpha5.md) |
+| Check-only and real deploys, read by their exact job ID | A failed validation created nothing; a deploy of 16 components was checked one by one | [Alpha 5](validation-alpha5.md) |
+| Taking back a field value and a metadata change | Only the chosen field came back; later edits beside it stayed | [Alpha 5](validation-alpha5.md) |
+| Bulk import and delete of 201 records, and a bulk update that failed in part | Every ID reconciled; the partial result was reported as partial | [Alpha 5](validation-alpha5.md) |
+| Generated Apex tests | Compiled and deployed; the 11 drafts failed until reviewed, then passed | [Alpha 8](validation-alpha8.md) |
+| Record changes and their recovery on Windows | Special characters arrived unchanged; the earlier value came back | [Alpha 20](validation-alpha20.md) |
+| Connected mode with guarded reads in Claude Code | Three rounds; in the last one every guarded read ran, and a plain record query, a record create and turning guarded reads off were refused | [Alpha 21](validation-alpha21.md) |
+| Checks before and after a deploy | A field without access was reported before the deploy; four planted differences were each found after it | [Alpha 22](validation-alpha22.md) |
+| Browser sign-in without a password | One run: the tab reached the org. The pages after it were not tested, because that user's password had expired | [Alpha 22](validation-alpha22.md) |
 
-| Problem reproduced against alpha 8 | Alpha 9 behavior |
-| --- | --- |
-| Session evidence changed after recording without appearing stale in resumed context | Session reads rehash the original file and expose matching, changed, missing or unavailable evidence; recorded history remains intact |
-| Malformed session evidence crashed a handoff with `KeyError`; malformed nested metadata could also crash rendering | Validate local records before rendering, identify the affected record and preserve it for repair |
-| Doctor inspected only recent sessions and omitted change records | Check all selected-client sessions and changes; report evidence problems and identify the loaded package/interpreter |
-| A CLI installed elsewhere allowed private initialization inside a Torque source tree | Inspect destination ancestors for Torque's source identity, including Git worktrees and extracted source distributions |
-| The offline runner could test a stale installed core package | Set the checkout's package roots for pytest and child processes; a fresh-process regression supplies a deliberately stale import path |
-| `--maxfail 1` silently omitted all executable fixture suites | Run those suites unless explicitly opting into `--pytest-only` or inspecting collection/help |
+## Ran with a real assistant, without an org
 
-Session references still point to their original files; change checks capture a
-private copy. Hashes establish byte consistency, not the truth of a supplied
-claim. Missing/unavailable evidence leaves resumption usable. Malformed records
-and cross-client references identify a local error without rewriting history.
-Captured evidence checks both length and hash. Large files are hashed in chunks.
+| What | Result | Record |
+| --- | --- | --- |
+| Codex and Antigravity given the same made-up tickets, with a stand-in for the Salesforce CLI | A new field shipped with its access in 11 of 11 runs, and in 0 of 5 with the release before | [Alpha 22](validation-alpha22.md) |
+| The gate called by a live Antigravity session on Windows | It refused a client file, a write into a client folder, an org query and a change to a consent record | [Alpha 23](validation-alpha23.md) |
 
-Human-readable reports display “not run”; JSON retains `not_run`. The version
-increment and additive diagnostic fields do not migrate private records or change
-org authorization. Updated session recipes can be adopted through the existing
-workspace updater, which preserves customized files.
+## Runs on every change
 
-## Source verification
+More than 10,000 offline tests run on Linux, macOS and Windows with Python 3.10, 3.12 and 3.14. A stand-in takes
+the place of the Salesforce CLI. The installed package is tested too, and the [getting started guide](getting-started.md)
+is walked step by step. An offline test shows what Torque does with an answer, not what an org would answer.
 
-| Local runtime | Pytest tests | Subtests | Completed standalone suites |
-| --- | ---: | ---: | ---: |
-| macOS, Python 3.10.21 | 895 | 154 | 12 |
-| macOS, Python 3.12.14 | 895 | 154 | 12 |
-| macOS, Python 3.14.3 | 895 | 154 | 12 |
+## Not tested yet
 
-All three runs passed. These are the same tests exercised on three runtimes,
-including 37 added regression cases. The Python 3.10/3.12 runs used fresh
-virtual environments with no installed Torque package; the runner imported the
-current checkout. Salesforce/provider executables were replaced by unavailable
-stubs. The runs handled 16, 16 and 17 stubbed Salesforce failure paths respectively.
-Five inherited optional source-mirror checks inside the QA executable harness
-remain skipped; the suite's measured fixtures completed. No live org/provider
-operation was made by these checks.
+- A sandbox or a production org.
+- The repairs of undo, approvals and the checks after a deploy in [alpha 25](validation-alpha25.md): they ran
+  offline, against a stand-in for the Salesforce CLI.
+- A page opened as another user (Login As), and what that user can see and edit. The attempts in
+  [alpha 5](validation-alpha5.md) were blocked by the org's settings.
+- Connected mode under Antigravity, and the separate approver account, in a live session.
+- Very large data loads, managed packages of other vendors, and accessibility.
+- A firm other than the author's, and a comparison with other products.
 
-The 49 adapters, 64 bundled resources and 180 inherited provenance entries match.
-Python 3.10 syntax and Git whitespace checks pass. Changed product code is in the
-Torque layer; inherited runtime package bytes remain unchanged.
+The [live acceptance plan](live-acceptance.md) says what comes next.
 
-## Package verification
+## All records
 
-A clean wheel installation must be tested separately from source. The installed
-smoke script runs from a temporary directory with `PYTHONPATH` removed and verifies:
-
-- Nine delegate routes, six public routes, all 49 recipes and the offline demo.
-- Private initialization, two-client/four-change continuation across fresh processes,
-  reported failures, scoped context/handoff and preserved workflow customizations.
-- Session evidence drift, complete selected-client diagnostics and the destination
-  source/private boundary with an externally installed CLI.
-
-Wheel/sdist surface checks reject private/generated content and require packaged
-workflows. The local qualification report retains exact artifact hashes and logs;
-these identify the checked build rather than an arbitrary later rebuild.
-
-## Remaining evidence
-
-The local qualification above included no new live Salesforce or browser execution,
-remote CI run or publication. Later commit/push and remote CI results are separate
-evidence tied to the exact published commit. Earlier live non-admin browser
-cases remain unqualified for this build. Windows (offline, demo and gate paths
-CI-tested from alpha 10; live Salesforce routes unqualified), outside-user onboarding,
-multiple assistant hosts, existing delivery-stack integration and comparative
-benchmarks also remain separate acceptance work. The local fixes do not establish
-production readiness or a universal recovery capability.
-
-## Reproduce
-
-Install development dependencies into an isolated environment, then run:
-
-```sh
-python scripts/sync-workflows.py --check
-python scripts/check-provenance.py
-python scripts/test-offline.py -q
-python -m build --outdir work/release-dist
-python scripts/check-distribution.py work/release-dist/*.whl --sdist work/release-dist/*.tar.gz
-python -m venv work/wheel-venv
-work/wheel-venv/bin/python -m pip install work/release-dist/*.whl
-work/wheel-venv/bin/python -m pip check
-work/wheel-venv/bin/python scripts/smoke-installed.py --require-wheel
-```
-
-Use a fresh output directory to avoid selecting old artifacts. For focused
-iteration, `python scripts/test-offline.py --pytest-only tests/test_record_resilience.py -q`
-explicitly skips the executable suites. It is not a full qualification run.
+Alpha [2](validation-alpha2.md), [4](validation-alpha4.md), [5](validation-alpha5.md), [6](validation-alpha6.md),
+[7](validation-alpha7.md), [8](validation-alpha8.md), [9](validation-alpha9.md), [10](validation-alpha10.md),
+[11](validation-alpha11.md), [12](validation-alpha12.md), [13](validation-alpha13.md), [14](validation-alpha14.md),
+[15](validation-alpha15.md), [16](validation-alpha16.md), [17](validation-alpha17.md), [18](validation-alpha18.md),
+[19](validation-alpha19.md), [20](validation-alpha20.md), [21](validation-alpha21.md), [22](validation-alpha22.md),
+[23](validation-alpha23.md), [24](validation-alpha24.md), [25](validation-alpha25.md).
