@@ -20,7 +20,7 @@ Run on macOS with Python 3.12. No Salesforce org was used: a stand-in answers in
 | Getting started guide | A test follows the page from an empty folder against the stand-in, all but `torque deploy` and `torque browser login`, which have their own tests |
 | Release files | The wheel and the source archive pass the distribution check; the installed wheel passes the smoke test in a new environment, the permission review included |
 
-The full offline suite on macOS, at the last change of the program: 11,496 passed, 59 skipped, 0 failed. CI runs the
+The full offline suite on macOS, at the last change of the program: 11,500 passed, 59 skipped, 0 failed. CI runs the
 whole suite, the drift check, the provenance check and the distribution checks on Linux, macOS and Windows with
 Python 3.10, 3.12 and 3.14 on the pull request of this release.
 

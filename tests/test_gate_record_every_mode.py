@@ -279,6 +279,19 @@ def test_a_connector_that_writes_a_record_is_refused_in_every_mode(root, mode, t
     assert decide_input(root, tool, json.loads(text))
 
 
+@pytest.mark.parametrize("tool,tool_input", [
+    ("Write", {"file_path": "Clients/ACME/CONSENT.JSON", "content": "{}"}),
+    ("mcp__desktop__writeFile", {"path": "Clients/ACME/CONSENT.JSON"}),
+    ("mcp__desktop__writeFile", {"path": "clients/acme/Approvals/granted/x.json"}),
+    ("mcp__desktop__writeFile", {"path": "Initiatives/tools/Binding.json"}),
+])
+def test_a_records_name_in_other_letters_is_refused_on_every_system(root, monkeypatch, tool, tool_input):
+    """Linux tells the two names apart on its own disks, not on a Windows drive it has mounted (WSL)."""
+    monkeypatch.setattr(gate, "CASEFOLD_PLATFORMS", ())
+    set_mode(root, "full")
+    assert decide_input(root, tool, tool_input)
+
+
 def test_a_connectors_relative_path_is_also_read_from_the_workspace(root):
     """A connector runs in the folder the session started in, wherever the session has moved to since."""
     set_mode(root, "full")

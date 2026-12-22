@@ -57,7 +57,8 @@
 - Fix, connected launch: changing the computer's time zone no longer ends a running session's tie to its
   client. A session started before this version has to be launched again after the upgrade.
 - Security fix, gate: the protection of a client's consent, approval and control records in `full` mode now also
-  covers file-writing connectors (MCP servers). Reads and ordinary files stay open.
+  covers file-writing connectors (MCP servers), and on Linux too it matches names in any letter case. Reads and
+  ordinary files stay open.
 - Fix: `torque check deployed` compares the status and API version in the settings file next to an Apex class
   or trigger. A trigger that is Inactive in the org was reported as "same".
 - Fix: `torque check metadata` on a folder, on files or with `--baseline` names the component types it has no

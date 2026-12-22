@@ -4415,13 +4415,13 @@ def _is_workspace_root(folder: Path) -> bool:
 def _protected_record(path: Path) -> bool:
     """path is an engagement's binding, or a client's consent, consent evidence,
     approval, control, request or claim record (or inside one), in a Torque
-    workspace. Folder and record names are matched case-insensitively (as _cf
-    matches everywhere else), since a case variant reaches the same file or
-    folder as the canonical name on a case-insensitive filesystem."""
+    workspace. Folder and record names are matched case-insensitively on every
+    system, since a case variant reaches the same file or folder as the canonical
+    name on a case-insensitive filesystem, which Linux can have mounted too."""
     parts = path.parts
     for index in range(len(parts) - 3, -1, -1):
-        names = _ENGAGEMENT_RECORDS.get(_cf(parts[index]))
-        if names and any(_cf(parts[index + 2]) == _cf(name) for name in names):
+        names = _ENGAGEMENT_RECORDS.get(parts[index].casefold())
+        if names and parts[index + 2].casefold() in names:
             return _is_workspace_root(Path(*parts[:index]))
     return False
 
@@ -4434,11 +4434,11 @@ def _holds_records(path: Path) -> bool:
     try:
         if not os.path.isdir(path):
             return False
-        names = _ENGAGEMENT_RECORDS.get(_cf(path.parent.name))
+        names = _ENGAGEMENT_RECORDS.get(path.parent.name.casefold())
         if names and _is_workspace_root(path.parent.parent):
             return any(os.path.exists(path / name) for name in names)
         for folder, names in _ENGAGEMENT_RECORDS.items():
-            base = path if _cf(path.name) == _cf(folder) else path / folder
+            base = path if path.name.casefold() == folder else path / folder
             if os.path.isdir(base) and _is_workspace_root(base.parent) and any(
                     os.path.exists(child / name) for child in base.iterdir() if os.path.isdir(child) for name in names):
                 return True
