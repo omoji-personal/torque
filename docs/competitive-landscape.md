@@ -2,7 +2,44 @@
 
 Checked **2026-09-07** against current official documentation and project-owned repositories, plus the Torque 2.0 alpha 2 audit baseline. This is a capability and positioning review, not a hands-on benchmark of competing products. Recommendations and numerical targets below are proposed criteria, not measured results. The market research involved no competitor account access or hands-on product trials.
 
+Read again on **2026-12-23**: Salesforce's skills and plugin, and its new rule for AI agents (both below). For the
+other tools only the linked pages were opened again; what they say was not compared with the text here.
+
 Torque can pursue an excellent public product by making the daily Salesforce consulting engagement unusually easy to continue, verify, and hand over. Its broad foundation in the earlier toolkit is valuable implementation experience. It does not establish superiority over the tools below. The strongest next investment is a polished, reproducible client-task journey that works with established execution tools and measurably reduces repeated investigation and handoff effort.
+
+## What Torque adds to Salesforce's free skills
+
+Start with Salesforce's own [skills and plugin](https://github.com/forcedotcom/sf-skills) for building. They are free
+and updated almost every week. The plugin (2.11.0) installs in Claude Code and, in beta, in Codex. In both it brings
+hooks: a safety stop before a production deploy, a check of Apex before a deploy, and a stop for raw data writes until
+the matching skill has run. Torque's own gate runs in Claude Code and Antigravity, not in Codex.
+
+One example shows the difference. The [permission set skill](https://github.com/forcedotcom/sf-skills/blob/main/skills/platform-permission-set-generate/SKILL.md)
+now tells the assistant to read the current definition first, because a save replaces all of it. That is advice, and
+it depends on the assistant following it. `torque check metadata` compares the two files and names the access that
+would be lost, whoever or whatever wrote them.
+
+| You need | Use |
+| --- | --- |
+| Current platform knowledge, code and metadata generation, a guided build | Salesforce's skills and plugin |
+| A named list of the access, fields or settings a proposed file would drop, before the deploy | Torque |
+| A comparison of what a deploy left in the org with the files you sent | Torque |
+| Decisions, open tests and a handoff per client that the next person or another assistant can pick up | Torque |
+
+Both can be installed side by side. That was not tested with plugin 2.11.0.
+
+## Salesforce asks AI agents to register
+
+Since 8 December 2026 software that acts as an agent in Salesforce has to register and identify itself, whichever way
+it connects. [Salesforce's announcement of 2 December](https://www.salesforce.com/news/stories/agents-pricing-packaging-update/)
+gives customers until 8 March 2027 to register the personal agents they already use. Personal agents are included with
+the seats. Building and testing in sandboxes, scratch orgs and Developer Edition orgs stays free.
+
+The announcement names Claude, Microsoft Copilot and ChatGPT as examples. It does not say whether a coding assistant
+that runs the Salesforce CLI under your own login counts as one. Torque does not register anything and does not present
+itself to Salesforce as an agent. Salesforce also writes that its terms do not allow an agent to be presented as an
+ordinary integration to avoid registering. Ask your Salesforce contact before you use an assistant in a client's production
+org, and keep the answer with the client's record.
 
 ## Current competitive capability matrix
 
@@ -11,7 +48,7 @@ Torque can pursue an excellent public product by making the daily Salesforce con
 | Tool / official source | Documented capabilities relevant to Torque | Overlap and implication for Torque |
 |---|---|---|
 | [Salesforce CLI](https://developer.salesforce.com/docs/platform/salesforce-cli-reference/guide/cli_reference.html) | Official executable interface and command reference for Salesforce operations. Its ecosystem supplies org, metadata, data, testing, packaging, and agent commands. | Keep it as an execution foundation. Another spelling of retrieve/deploy/test adds little value. Torque should preserve native diagnostics and exact job identities while relating them to the client task. |
-| [Salesforce Skills Library](https://github.com/forcedotcom/sf-skills) and [official Salesforce development plugin](https://github.com/forcedotcom/sf-skills/tree/main/plugins/builder/salesforce-development) | Portable skills cover Flow, Apex, SOQL, objects, permissions, LWC, and Agentforce. The Claude plugin auto-detects DX context, provides architecture review, metadata/API guidance and language-server tools. It already tracks Connect → Project → Build → Test → Deploy → Observe using successful actions. | Natural language, skills, org context, review agents, and action-based progress are existing capabilities. Compose with official platform expertise; concentrate Torque's own work on engagement context, decisions, intended-user acceptance and transferable handoff. |
+| [Salesforce Skills Library](https://github.com/forcedotcom/sf-skills) and [official Salesforce development plugin](https://github.com/forcedotcom/sf-skills/tree/main/plugins/builder/salesforce-development) | Portable skills cover Flow, Apex, SOQL, objects, permissions, LWC, and Agentforce. The Claude plugin auto-detects DX context, provides architecture review, metadata/API guidance and language-server tools. It already tracks Connect → Project → Build → Test → Deploy → Observe using successful actions. Version 2.11.0 (December 2026) also has a Codex edition in beta and safety stops before a deploy. | Natural language, skills, org context, review agents, and action-based progress are existing capabilities. Compose with official platform expertise; concentrate Torque's own work on engagement context, decisions, intended-user acceptance and transferable handoff. |
 | [Salesforce DX MCP](https://github.com/salesforcecli/mcp) (retired) | Reached end of life on November 2, 2026; its tooling now ships as Salesforce's agent skills. Do not set it up for new work. | A Torque MCP server would be an interface choice, not a differentiator. Use the Salesforce CLI and the official skills. Expose Torque's own context and work records only if host integration proves useful. |
 | [Agentforce DX](https://developer.salesforce.com/docs/ai/agentforce/guide/agent-dx.html) | Author, validate, preview, publish, retrieve and test Salesforce agents across CLI, VS Code and Salesforce UIs; supports simulated and live preview and source-controlled metadata. | Torque's optional prompt regression harness is not an equivalent Agentforce development or evaluation platform. Retain its narrower output-contract role; use official agent tools for genuine Agentforce work. |
 | [CumulusCI concepts](https://cumulusci.readthedocs.io/en/latest/concepts.html), [data automation](https://cumulusci.readthedocs.io/en/latest/data.html), [Robot acceptance testing](https://cumulusci.readthedocs.io/en/latest/robot.html), [GitHub Actions](https://cumulusci.readthedocs.io/en/latest/github-actions.html) | Reusable tasks and ordered flows for org builds, dependency installation, metadata, datasets and tests; Salesforce browser acceptance tests and CI integration. | Deterministic multi-step Salesforce automation, reproducible QA orgs, data fixtures and browser testing are established territory. Use or interoperate with CumulusCI for repeatable demo setup and existing client projects instead of rebuilding a general flow runner. |

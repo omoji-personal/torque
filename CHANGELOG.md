@@ -9,6 +9,8 @@
   deploy checks: how many items there were, how many were looked at, and the names of the rest with the reason.
   `logs` names each log it could not fetch or judge (with `--json` under `coverage`). `probes` names test classes,
   classes in subfolders and public methods that got no draft; the last two were left out without a word.
+- The [comparison page](docs/competitive-landscape.md) says what Torque adds to Salesforce's own free skills and
+  plugin, and names Salesforce's rule that AI agents register (customers have until 8 March 2027).
 - More tests for what could have broken unnoticed: owner-only rights on new client and initiative folders,
   wrong values in an initiative's records, what a check names as outside its scope, and the folder and
   messages of Salesforce Code Analyzer.
