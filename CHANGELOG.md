@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The first ten minutes, walked by someone who knew nothing: the [first-run guide](docs/first-run.md) now starts with uv,
+  which brings its own Python, and shows one box at a time with what you should see. `torque demo` prints the next
+  two lines to type, and its `START-HERE.md` uses the command that started it, `torque` or `python -m torque`.
 - The optional screenshot check and prompt replay now try `gemini-4-hydrogen` then `gemini-4-neon` and explain how to trust the folder if Gemini refuses it.
 - New and optional: `torque mask copy` writes a copy of a text with names, numbers and other personal details
   replaced, on your own computer, and `torque mask restore` puts them back into an answer. Two free language

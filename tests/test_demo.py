@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import socket
 import subprocess
@@ -164,13 +165,13 @@ def test_first_run_review_and_handoff_as_written(tmp_path, monkeypatch, offline,
     instructions = (Path(__file__).resolve().parents[1] / "docs/first-run.md").read_text(encoding="utf-8")
     monkeypatch.chdir(root)
     tutorial = guide.split("## 3.")[0]
-    commands = [line for line in tutorial.splitlines() if line.startswith("python -m torque ")]
+    commands = [line for line in tutorial.splitlines() if line.startswith("torque ") and "--version" not in line]
     assert len(commands) == 5
     outputs = []
     for command in commands:
         assert command in instructions
         words = shlex.split(command)
-        assert cli.main(words[3:]) == 0
+        assert cli.main(words[1:]) == 0
         outputs.append(capsys.readouterr().out)
     assert "access.permission-set-removes-grants" in outputs[0]
     assert "Preferred_Contact_Method__c" in outputs[0]
@@ -182,6 +183,47 @@ def test_first_run_review_and_handoff_as_written(tmp_path, monkeypatch, offline,
     assert change["assessment"]["not_yet_reported_pass"] == ["AC1", "AC2", "AC3"]
     assert all("Callback_Window__c" not in p.read_text(encoding="utf-8")
                for p in Path(result["project"]).rglob("*.xml"))
+
+
+@pytest.mark.parametrize(("started_as", "command"), [
+    ("/somewhere/bin/torque", "torque"),
+    ("/somewhere/site-packages/torque/__main__.py", "python -m torque"),
+])
+def test_the_start_page_and_the_next_steps_use_the_command_that_started_the_demo(
+        tmp_path, monkeypatch, offline, capsys, started_as, command):
+    # Installed with uv or pipx there is no `python -m torque`; on Windows it can be the only one that starts.
+    from torque import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", [started_as, "demo", "my demo"])
+    assert cli.main(["demo", "my demo"]) == 0
+    steps = capsys.readouterr().out.split("Next, in this window:\n")[1].splitlines()
+    assert [line.strip() for line in steps[:2]] == [
+        ws.command_text(["cd", "my demo"]),
+        f"{command} check metadata training/proposed --baseline training/before --analyzer off"]
+    page = (tmp_path / "my demo" / "START-HERE.md").read_text(encoding="utf-8")
+    boxes = [line for box in page.split("```sh\n")[1:] for line in box.split("```")[0].splitlines()]
+    assert len(boxes) == 11 and all(line.startswith(f"{command} ") for line in boxes)
+    assert ("python -m torque" in page) == (command == "python -m torque")
+
+
+def test_every_command_on_the_start_page_can_be_pasted_as_it_is(tmp_path, monkeypatch, offline, capsys):
+    from torque import cli
+
+    result = demo.create_demo(tmp_path / "practice")
+    page = Path(result["start_here"]).read_text(encoding="utf-8")
+    monkeypatch.chdir(result["workspace"])
+    # In a box or inside a sentence: `torque handoff` alone stopped with a missing --workspace.
+    commands = re.findall(r"^torque .+$|`(torque [^`]+)`", page, re.M)
+    commands = [line for line in page.splitlines() if line.startswith("torque ")] + [c for c in commands if c]
+    assert len(commands) >= 11
+    for command in commands:
+        try:
+            code = cli.main(shlex.split(command)[1:])
+        except SystemExit as stop:  # --version and a wrong call both leave this way
+            code = stop.code
+        assert code == 0, command
+        capsys.readouterr()
 
 
 def test_training_material_is_available_for_each_assistant(tmp_path, offline):

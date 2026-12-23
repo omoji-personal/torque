@@ -9,7 +9,9 @@ Salesforce workflows to follow, checks the proposed files for common mistakes
 and keeps a local record of decisions and tests. You can close the chat and
 pick up the work tomorrow, even with a different assistant.
 
-[Start on Mac or Windows](docs/first-run.md) · [Try the offline demo](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
+**New here?** [Start here, step by step](docs/first-run.md): no Salesforce login, no AI account, only made-up files.
+
+[Install and demo in short](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
 **Status** · 2.0.0a26.dev0, development alpha; the last release is 2.0.0a25. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
 
@@ -123,22 +125,28 @@ names or error text, use `torque check result RESULT.json --counts-only`.
 
 ## Install and try the offline demo
 
-**One line, with [pipx](https://pipx.pypa.io/stable/installation/)** (Mac, Windows or Linux, Python 3.10 or
-newer). It installs the last release into a folder of its own and puts the `torque` command on your PATH:
-
-```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
-torque demo torque-demo
-```
-
-With [uv](https://docs.astral.sh/uv/getting-started/installation/), the first line is:
+**New to this?** The [step-by-step guide](docs/first-run.md) explains every line and what you should see.
+In short, with [uv](https://docs.astral.sh/uv/getting-started/installation/) (Mac, Windows or Linux; it brings the
+Python it needs):
 
 ```sh
 uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
 ```
 
-The second line makes the folder `torque-demo` with fictional files. Open its `START-HERE.md`. If the
-terminal does not find `torque`, run `pipx ensurepath` or `uv tool update-shell` and open a new terminal.
+Or with [pipx](https://pipx.pypa.io/stable/installation/) and Python 3.10 or newer:
+
+```sh
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+```
+
+Both install the last release into a folder of its own. If the terminal does not find `torque` afterwards, run
+`uv tool update-shell` or `pipx ensurepath` and open a new one. Then make a practice folder with fictional files
+and go into it:
+
+```sh
+torque demo torque-demo
+cd torque-demo
+```
 
 **Neither pipx nor uv?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
 extract it and follow the [Mac](docs/first-run.md#mac) or
@@ -147,12 +155,12 @@ need internet access for installation. The local exercise needs no Salesforce
 login, AI subscription or Git setup.
 
 The [first review](docs/first-run.md#review-the-change) gives you three files.
-Try the two checks below from the demo folder after setup. They work in both
-Terminal and PowerShell.
+Try the two checks below from the demo folder. They work in both Terminal and
+PowerShell. (Installed from the ZIP on Windows? Type `python -m torque` instead of `torque`.)
 
 ```sh
-python -m torque check metadata training/proposed --baseline training/before --analyzer off
-python -m torque check metadata training/revised --baseline training/before --analyzer off
+torque check metadata training/proposed --baseline training/before --analyzer off
+torque check metadata training/revised --baseline training/before --analyzer off
 ```
 
 The first report names the lost grant. The second keeps both field grants and

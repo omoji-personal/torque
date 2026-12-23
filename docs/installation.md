@@ -1,6 +1,6 @@
 # Installation and first use
 
-**Starting from a ZIP?** Follow the [Mac and Windows walkthrough](first-run.md).
+**New here?** Follow the [Mac and Windows walkthrough](first-run.md) and skip this page.
 It covers the first local check, the expected warning and a handoff to Codex,
 Claude Code or Antigravity. It needs no Salesforce credentials.
 
@@ -16,8 +16,11 @@ checksums when the release publishes them ([verify a release wheel](#verify-a-re
 GitHub release into an environment of its own and put `torque` on your PATH. Use one of them:
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
 uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+```
+
+```sh
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
 ```
 
 To try the demo without installing anything, start it from the same address:

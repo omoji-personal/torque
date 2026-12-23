@@ -78,9 +78,34 @@ def test_the_one_line_install_names_the_last_release_everywhere():
     assert readme.index(f"pipx install {wheel}") < readme.index("Download the current ZIP")
 
 
+def test_a_newcomer_can_follow_one_page_and_paste_one_box_at_a_time():
+    # Walked on 23 December 2026 from an empty folder on a Mac without pipx and with its own old Python.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    guide = (ROOT / "docs/first-run.md").read_text(encoding="utf-8")
+    assert "**New here?** [Start here" in readme.split("\n## ", 1)[0]
+    steps = guide[guide.index("## Get Torque"):guide.index("## Review the change")]
+    # An installer that brings its own Python comes first; the ZIP with Python and pip is the second way.
+    order = ["astral.sh/uv/install.sh", "uv tool install https://", "torque demo torque-demo\ncd torque-demo\n",
+             "## From the ZIP, without uv", "python3 --version", "python3 -m venv .venv"]
+    assert [steps.index(text) for text in order] == sorted(steps.index(text) for text in order)
+    for name, text in (("README.md", readme), ("docs/first-run.md", guide), ("docs/installation.md",
+                       (ROOT / "docs/installation.md").read_text(encoding="utf-8"))):
+        boxes = [box.split("```")[0] for box in re.split(r"```(?:sh|powershell)\n", text)[1:]]
+        for box in boxes:
+            # Two installers in one box get pasted together; a version check needs a stop behind it.
+            assert not ("pipx install http" in box and "uv tool install" in box), name
+            if name != "docs/installation.md":
+                assert not (re.search(r"^(python3|py -3) --version\n.", box, re.M)), box
+            # A demo without the step into its folder leaves the next command without its files.
+            if "torque demo torque-demo" in box and "uvx" not in box:
+                assert "cd torque-demo\n" in box, name
+            # uv and pipx give a `torque` command, no `python -m torque`.
+            assert name != "README.md" or "python -m torque" not in box
+
+
 def test_ci_installs_the_wheel_the_way_the_front_page_says():
     steps = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
-    assert "-m pipx install" in steps and "torque demo" in steps
+    assert "-m pipx install" in steps and "-m uv tool install" in steps and steps.count("/torque demo ") == 2
 
 
 def test_validation_measured_results_precede_review_process():

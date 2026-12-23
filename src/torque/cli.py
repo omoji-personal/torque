@@ -2337,13 +2337,18 @@ def main(argv: list[str] | None = None) -> int:
                 return _upgrade(parsed)
         elif parsed.command == "demo":
             from .demo import create_demo
-            result = create_demo(Path(parsed.path))
+            # Installed with uv or pipx there is no `python -m torque`; from a ZIP on Windows it can be the only one.
+            command = "python -m torque" if Path(sys.argv[0]).name == "__main__.py" else "torque"
+            result = create_demo(Path(parsed.path), command=command)
             if parsed.json:
                 _print_json(result)
             else:
                 print(f"Synthetic demo ready: {result['workspace']}")
                 print(f"Start here: {result['start_here']}")
                 print("No Salesforce org, browser, model or paid account was used.")
+                print("Next, in this window:\n"
+                      f"  {ws.command_text(['cd', parsed.path])}\n"
+                      f"  {command} check metadata training/proposed --baseline training/before --analyzer off")
         elif parsed.command in ("approval", "launch"):
             return cli_approval.run(parsed, tail)
         elif parsed.command == "guarded":
