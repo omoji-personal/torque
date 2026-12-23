@@ -1,4 +1,4 @@
-"""The overlay upgrade (pilot): shipped files are build output, local edits live in overlay/ and stay in force at
+"""The overlay upgrade: shipped files are build output, local edits live in overlay/ and stay in force at
 their host paths, and a rollback puts the tree back byte for byte. Synthetic package and workspace; no processes,
 no network."""
 import hashlib

@@ -201,10 +201,10 @@ file Torque never recorded, and a folder (`--accept .agents`) to keep every diff
 managed file in it, for example copies a local script generates. The two skill copies are
 tracked independently, so changing one does not change the other.
 
-## Overlay upgrade (pilot)
+## Upgrade without a merge (optional)
 
-An opt-in path beside the merge above, for a workspace with many local edits. It asks for no merge and switches no
-local file off:
+A second way beside the merge above, for a workspace with many local edits. The usual upgrade stays as it is and
+still works after this one. This one asks for no merge and switches no local file off:
 
 ```sh
 torque workspace upgrade /path/to/private-workspace --overlay --dry-run

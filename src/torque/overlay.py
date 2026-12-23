@@ -1,6 +1,6 @@
 """Upgrade a workspace without the per-file merge: shipped files are build output, local edits live in an overlay.
 
-An opt-in path beside `template_updates` (pilot; docs/workspace-upgrades.md, "Overlay upgrade"):
+An opt-in path beside `template_updates` (optional; docs/workspace-upgrades.md, "Upgrade without a merge"):
 
   torque workspace upgrade W --overlay [--dry-run]   classify, then write (or only print the plan)
   torque workspace upgrade W --overlay-rollback      put back everything the last overlay run wrote

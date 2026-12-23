@@ -207,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     upgrade.add_argument("--no-hook", action="store_true",
                          help="in a build-only workspace, do not add a missing gate hook")
     upgrade.add_argument("--overlay", action="store_true",
-                         help="pilot: no per-file merge; shipped files are replaced, a local edit is copied to "
+                         help="optional: no per-file merge; shipped files are replaced, a local edit is copied to "
                               "overlay/ and stays in force at its path (docs/workspace-upgrades.md)")
     upgrade.add_argument("--dry-run", action="store_true", help="with --overlay: show the plan without writing")
     upgrade.add_argument("--overlay-rollback", action="store_true",
