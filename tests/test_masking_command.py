@@ -234,7 +234,32 @@ def test_a_download_with_other_content_is_thrown_away(shelf, capsys):
 def test_missing_packages_are_named_before_anything_is_loaded(shelf, capsys, monkeypatch):
     monkeypatch.setattr(models, "missing_packages", lambda: ["gliner", "torch"])
     code, _, err = run(capsys, "setup", "--yes")
-    assert code == 2 and "gliner, torch" in err and shelf[1] == []
+    assert code == 2 and "gliner; torch" in err and shelf[1] == []
+
+
+def test_a_package_of_another_version_counts_as_missing(monkeypatch):
+    have = {"gliner": "0.2.30", "gliner2": "2.2.2", "onnxruntime": "1.32.0", "torch": "2.16.0", "transformers": "5.22.2"}
+    monkeypatch.setattr(models, "_version", have.get)
+    assert models.missing_packages() == ["torch 2.16.0, needs >=2.6,<2.16"]
+    have["torch"] = "2.15.0+cpu"
+    assert models.missing_packages() == []
+    del have["gliner"]
+    assert models.missing_packages() == ["gliner"]
+
+
+def test_the_package_ranges_are_the_ones_the_extra_installs():
+    text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    extra = json.loads(re.search(r"^mask = (\[.*\])$", text, re.M).group(1))
+    assert extra == [name + needs for name, needs in models.PACKAGES.items()]
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "masking.md").read_text(encoding="utf-8")
+    assert all(f'"{item}"' in guide for item in extra)
+
+
+def test_setup_ends_with_a_real_trial(shelf, capsys, monkeypatch):
+    broken = models.Model(**{**vars(models.MODELS[0]), "load": lambda folder: 1 / 0})
+    monkeypatch.setattr(models, "MODELS", (broken,))
+    code, out, err = run(capsys, "setup", "--yes")
+    assert code == 2 and "tiny could not be loaded (ZeroDivisionError)" in err and "Ready" not in out
 
 
 def test_the_two_real_models_are_fixed_by_version_and_content():

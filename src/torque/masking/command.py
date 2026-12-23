@@ -181,7 +181,7 @@ def _status(args) -> int:
     else:
         print("Ready." if ready else "Not ready.")
         if absent:
-            print(f"Missing packages: {', '.join(absent)} (see docs/masking.md)")
+            print(f"Missing packages: {'; '.join(absent)} (see docs/masking.md)")
         for name, missing in files.items():
             print(f"{name}: {'here' if not missing else f'not here; load it with {SETUP}'}")
         print(MEASURED)
@@ -190,9 +190,9 @@ def _status(args) -> int:
 
 def _setup(args) -> int:
     from . import models
-    from .finder import FinderProblem
+    from .finder import FinderProblem, find
     if absent := models.missing_packages():
-        raise _problem(f"install the masking part first (missing: {', '.join(absent)}); docs/masking.md says how")
+        raise _problem(f"install the masking part first (missing: {'; '.join(absent)}); docs/masking.md says how")
     if not args.yes:
         for model in models.MODELS:
             print(f"{model.name}: {model.size / 1e9:.1f} GB from {models.SITE}/{model.repo}, licence {model.licence}")
@@ -201,6 +201,8 @@ def _setup(args) -> int:
         return 2
     try:
         models.download(print)
+        print("Trying both models on a made-up line.")
+        find("Ari Sample called.", models.detectors())
     except FinderProblem as exc:
         raise _problem(str(exc)) from None
     print("Ready.")

@@ -31,7 +31,8 @@ Linux. An Intel Mac is not supported by current versions of `torch`.
 
 ```sh
 # Torque installed with pipx: add the packages to the same place
-pipx inject torque-salesforce "gliner>=0.2.30,<0.3" "gliner2>=2.2,<2.3" onnxruntime torch "transformers>=5.0,<5.23"
+pipx inject torque-salesforce "gliner>=0.2.30,<0.2.31" "gliner2>=2.2,<2.3" "onnxruntime>=1.20,<2" \
+  "torch>=2.6,<2.16" "transformers>=5.0,<5.23"
 # Torque from a source folder
 python -m pip install '.[mask]'
 

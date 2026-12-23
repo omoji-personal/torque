@@ -8,11 +8,12 @@ from collections.abc import Callable, Iterator
 import contextlib
 from dataclasses import dataclass
 import hashlib
-from importlib import metadata, util
+from importlib import metadata
 import io
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 from urllib.request import urlopen
 import warnings
@@ -21,7 +22,9 @@ from .finder import Detector, FinderProblem
 from .spans import Span, merge_spans
 
 SITE = "https://huggingface.co"
-PACKAGES = ("gliner", "gliner2", "onnxruntime", "torch", "transformers")
+# The versions that work together; the extra "mask" in pyproject.toml installs the same.
+PACKAGES = {"gliner": ">=0.2.30,<0.2.31", "gliner2": ">=2.2,<2.3", "onnxruntime": ">=1.20,<2",
+            "torch": ">=2.6,<2.16", "transformers": ">=5.0,<5.23"}
 # The models read about 1,000 characters at a time. The overlap keeps a value whole that
 # would otherwise be cut at the edge of a window.
 WINDOW, OVERLAP = 720, 144
@@ -147,12 +150,32 @@ def _place(model: Model) -> Path:
     return folder() / model.repo.split("/")[1]
 
 
+def _version(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.match(r"\d+(?:\.\d+)*", version)[0].split("."))
+
+
 def missing_packages() -> list[str]:
-    return [name for name in PACKAGES if util.find_spec(name) is None]
+    """Packages that are absent, or here in a version that does not fit."""
+    absent = []
+    for name, needs in PACKAGES.items():
+        least, below = (_numbers(limit.lstrip("<>=")) for limit in needs.split(","))
+        version = _version(name)
+        if version is None:
+            absent.append(name)
+        elif not least <= _numbers(version) < below:
+            absent.append(f"{name} {version}, needs {needs}")
+    return absent
 
 
 def installed_packages() -> dict[str, str]:
-    return {name: metadata.version(name) for name in PACKAGES if util.find_spec(name)}
+    return {name: version for name in PACKAGES if (version := _version(name))}
 
 
 def missing_files(model: Model) -> list[str]:
@@ -196,7 +219,7 @@ def _quiet() -> Iterator[None]:
 def detectors() -> list[Detector]:
     """Both models, loaded and ready, or a FinderProblem that names what is missing."""
     if absent := missing_packages():
-        raise FinderProblem(f"the masking part is not installed (missing: {', '.join(absent)})")
+        raise FinderProblem(f"the masking part is not installed (missing: {'; '.join(absent)})")
     if any(missing_files(model) for model in MODELS):
         raise FinderProblem("the language models are not on this computer")
     # No connection from here on, and no usage reports.
