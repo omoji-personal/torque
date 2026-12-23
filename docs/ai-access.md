@@ -468,8 +468,8 @@ policy, which outranks those files. The legacy `C:\ProgramData\ClaudeCode\manage
 is reported as not read. Server-managed settings and macOS configuration profiles are not
 visible to doctor. A hook without `"onFailure": "block"` gets advice. In full mode doctor
 reports `Record protection:` with the same probes, a write to a consent record standing for
-the client-path Read; a missing hook there is advice, and one that blocks every call makes
-doctor exit 3. The probe runs the hook command directly; it shows the command blocks,
+the client-path Read; a missing hook there is advice once a client has a consent or approval
+record to protect, and one that blocks every call makes doctor exit 3. The probe runs the hook command directly; it shows the command blocks,
 not that the running host calls it. Confirm that once in a real session. Run it after setup, after every Torque or Python update, and
 before each monthly review.
 

@@ -8,7 +8,7 @@ import sys
 import time
 
 from . import _common as c
-from ..update_fields import parse_update_fields
+from ..update_fields import parse_update_fields, read_as_sf
 
 
 def run(args: argparse.Namespace) -> int:
@@ -88,15 +88,50 @@ def run(args: argparse.Namespace) -> int:
         t0 = time.monotonic()
         after_row = _query_record(args.target_org, args.sobject, args.record_id)
         ctx.manifest["payload"]["after_row"] = after_row
+        if snapshot_status == "failed" and before_row is not None and _may_be_written(
+                ctx.manifest["payload"]["fields_updated"], before_row, after_row):
+            snapshot_status = "partial"     # the CLI can end with an error after Salesforce wrote the record
         ctx.update_phase("post_finalize",
             status="complete" if after_row is not None else "failed",
             duration_seconds=round(time.monotonic() - t0, 2),
         )
-        return c.finish_record_capture(ctx, snapshot_status, before_ok=before_row is not None,
+        code = c.finish_record_capture(ctx, snapshot_status, before_ok=before_row is not None,
                                        after_ok=after_row is not None)
+        if code == c.EXIT_SUCCESS and op == "revert":
+            # The CLI's success says the write was accepted, not that the record kept it.
+            lost = _not_kept(read_as_sf(args.values) or {}, after_row)
+            if lost:
+                print(f"Undo written, but the record does not hold the old value of {', '.join(lost)}. Something in "
+                      "the org (a flow, a trigger) may have changed it again; check the record before you go on.",
+                      file=sys.stderr)
+                return c.EXIT_SUCCEEDED_PARTIAL
+        return code
 
     finally:
         ctx.release_lock()
+
+
+def _may_be_written(fields: list[str] | None, before: dict, after: dict | None) -> bool:
+    """After an error: the record cannot be read, or one of the fields to write holds another value than before."""
+    if after is None:
+        return True
+    old, new = ({str(key).lower(): value for key, value in row.items()} for row in (before, after))
+    return any(old.get(field.lower()) != new.get(field.lower()) for field in fields or old)
+
+
+def _not_kept(written: dict, row: dict) -> list[str]:
+    """The fields whose value in the re-read record is not the one written, by name only."""
+    now = {key.lower(): value for key, value in row.items() if isinstance(key, str)}
+
+    def same(sent, got) -> bool:
+        if isinstance(got, (int, float)) and not isinstance(got, bool) and isinstance(sent, str):
+            try:
+                return float(sent) == float(got)
+            except ValueError:
+                return False
+        return sent == got or (sent == "" and got is None)
+    return sorted(field for field, sent in written.items()
+                  if field.lower() not in now or not same(sent, now[field.lower()]))
 
 
 def _query_record(target_org: str, sobject: str, record_id: str) -> dict | None:

@@ -273,3 +273,19 @@ def test_failed_component_scope_is_explicit(monkeypatch):
     assert result.metadata["expected_components"] == ["Flow:Expected"]
     assert result.metadata["missing_components"] == ["Flow:Expected"]
     assert result.metadata["reported_components"] == ["Flow:Unrelated"]
+
+
+def test_screenshots_are_found_when_a_long_workspace_path_shortened_the_target_folder(tmp_path, monkeypatch):
+    """Windows' path limit makes the writer cut the folder label; the reader must look for the same name."""
+    from jsc_browser_tests import diagnostics
+    base = Path(os.environ["TORQUE_WORKSPACE"]) / "state" / "qa-tests"
+    base.mkdir(parents=True)
+    units = len(str(base.resolve()).encode("utf-16-le")) // 2
+    monkeypatch.setattr(diagnostics, "_PATH_BUDGET", units + 18)
+    folder = artifact_child(base, TARGET)
+    assert folder.name != diagnostics.artifact_component(TARGET)
+    folder.mkdir()
+    manifest = folder / "manifest.json"
+    manifest.write_text(json.dumps({"target_org": TARGET, "runid": "r", "cells": []}), encoding="utf-8")
+    found, payload, _ = dispatcher._vision_manifest_inventory(TARGET)
+    assert found == manifest.resolve() and payload["target_org"] == TARGET

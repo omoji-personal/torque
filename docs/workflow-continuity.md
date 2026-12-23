@@ -25,7 +25,8 @@ The catalogue distinguishes:
   or document tools. `/audit-org` does not imply a native `torque audit-org` exists.
 - **native:** a recipe with a real executable runtime or package delegate. The
   assistant still chooses correct inputs and interprets the actual result.
-- **compatibility:** a retained name whose historical behavior has changed.
+- **compatibility:** a retained name whose historical behavior has changed. It opens when you type it;
+  Claude Code does not list it to the model at the start (`disable-model-invocation`).
   `update-jsc` leads to Torque update guidance; `qa-token-*` manages explicitly
   requested legacy skip records and is never needed for ordinary work.
 

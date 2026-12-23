@@ -24,7 +24,11 @@ rules, the Salesforce build practice and which skill or command to use when
 block. `client add` records the alias only; it does not log in.
 
 Open `../torque-private` in your agent and give it the ticket. Everything below is what the
-block tells the agent to do; you can run each command yourself as well.
+block tells the agent to do; you can run each command yourself as well, from that folder:
+
+```sh
+cd ../torque-private
+```
 
 ## 2. Resume and look for earlier lessons
 
@@ -49,7 +53,78 @@ exists, add the entry to the full file retrieved from the org (or make a new per
 any entry the file leaves out is removed.
 It retrieves the current metadata first and keeps that copy as the baseline.
 
+The files need a Salesforce project. Make one in the client's folder and go into it (an older
+Salesforce CLI calls the command `sf project generate`):
+
+```sh
+cd clients/sample
+sf template generate project --name tier
+cd tier
+```
+
+The field goes in `force-app/main/default/objects/Account/fields/Tier__c.field-meta.xml`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Tier__c</fullName>
+    <description>Membership tier. Membership staff set it when a member joins or renews.</description>
+    <inlineHelpText>Choose the tier the member signed up for.</inlineHelpText>
+    <label>Tier</label>
+    <required>false</required>
+    <type>Picklist</type>
+    <valueSet>
+        <restricted>true</restricted>
+        <valueSetDefinition>
+            <sorted>false</sorted>
+            <value>
+                <fullName>Gold</fullName>
+                <default>false</default>
+                <label>Gold</label>
+            </value>
+            <value>
+                <fullName>Silver</fullName>
+                <default>false</default>
+                <label>Silver</label>
+            </value>
+            <value>
+                <fullName>Bronze</fullName>
+                <default>false</default>
+                <label>Bronze</label>
+            </value>
+        </valueSetDefinition>
+    </valueSet>
+</CustomField>
+```
+
+Its access goes in `force-app/main/default/permissionsets/Membership_Staff.permissionset-meta.xml`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Membership staff: see and edit the membership tier on accounts.</description>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>Account.Tier__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <hasActivationRequired>false</hasActivationRequired>
+    <label>Membership Staff</label>
+    <objectPermissions>
+        <allowCreate>false</allowCreate>
+        <allowDelete>false</allowDelete>
+        <allowEdit>true</allowEdit>
+        <allowRead>true</allowRead>
+        <modifyAllRecords>false</modifyAllRecords>
+        <object>Account</object>
+        <viewAllRecords>false</viewAllRecords>
+    </objectPermissions>
+</PermissionSet>
+```
+
 ## 4. Validate, then check
+
+From the project folder:
 
 ```sh
 sf project deploy start --source-dir force-app --target-org sample-sandbox --dry-run --json > dry-run.json
@@ -59,9 +134,9 @@ torque check metadata force-app --changed-from dry-run.json
 
 The check-only deploy goes to a file, never through a pipe, which would hide its exit code.
 `check result` puts the validation on one screen. `check metadata` checks only what the
-validation reports as created or changed: here it would report a field without a grant, a
-missing description or help text, and a profile in the change. Fix each error and warning,
-or record why one does not apply, then validate again ([checks](checks.md)).
+validation reports as created or changed. The two files above pass; it would report a field
+without a grant, a missing description or help text, and a profile in the change. Fix each
+error and warning, or record why one does not apply, then validate again ([checks](checks.md)).
 
 ## 5. Deploy, then check what landed
 
@@ -78,12 +153,15 @@ permission sets grant the new field. It does not show what a user sees. For a de
 keeps a recovery snapshot, deploy through Torque instead, one component per `--metadata`:
 
 ```sh
-torque deploy --workspace . --client sample --target-org sample-sandbox --metadata CustomField:Account.Tier__c
+torque deploy --workspace ../../.. --client sample --target-org sample-sandbox --metadata CustomField:Account.Tier__c
 ```
 
 ## 6. Test as the membership user
 
+Go back to the workspace folder:
+
 ```sh
+cd ../../..
 torque browser login --target-org sample-sandbox --workspace . --client sample
 ```
 
@@ -103,7 +181,7 @@ Look at the page as that user, on a record someone else owns.
 ## 7. Record the work and what it taught
 
 ```sh
-torque session add --workspace . --client sample --summary "Tier picklist and Membership_Staff deployed to sample-sandbox" --status verified --check rendered --check read-back --as-user "membership staff user" --in-org sample-sandbox --not-covered "mobile layout" --evidence deploy.json --learned "When: a new field on Account. Do: ship the permission set in the same deploy. Because: the field is invisible without it."
+torque session add --workspace . --client sample --summary "Tier picklist and Membership_Staff deployed to sample-sandbox" --status verified --check rendered --check read-back --as-user "membership staff user" --in-org sample-sandbox --not-covered "mobile layout" --evidence clients/sample/tier/deploy.json --learned "When: a new field on Account. Do: ship the permission set in the same deploy. Because: the field is invisible without it."
 ```
 
 `--check`, `--as-user`, `--in-org` and `--not-covered` say what "verified" rests on; without them

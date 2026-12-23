@@ -173,7 +173,6 @@ def main() -> int:
             alias="sf-test",
             operation_type="deploy_metadata",
             job_id="0Af000000000001AAA",
-            sf_report_command=["echo", "{}"],
             queue_dir=qd,
         )
         check("F-PDP-2 enqueue returns queue_entry_id (16 hex)",
@@ -192,7 +191,6 @@ def main() -> int:
             alias="sf-test",
             operation_type="deploy_metadata",
             job_id="0Af000000000002AAA",
-            sf_report_command=["echo", "{}"],
             queue_dir=qd,
         )
         stats = pdp.poll_once(qd)
@@ -317,9 +315,7 @@ def main() -> int:
                   "0HU000000000001AAA" if op_type.startswith("package") else "0Af000000000001AAA")
         return {
             "operation_type": op_type,
-            # printf is POSIX only; this stands in for the real sf CLI, so any
-            # portable command that writes json_payload to stdout will do.
-            "sf_report_command": [sys.executable, "-c", "import sys; sys.stdout.write(sys.argv[1])", json_payload],
+            "answer": json_payload,
             "queue_entry_id": "test", "snapshot_id": "test",
             "org_id_short": "00D000000000001", "alias": "sf-test", "job_id": job_id,
         }
@@ -327,10 +323,10 @@ def main() -> int:
     def _poll_fixture(entry):
         with tempfile.TemporaryDirectory() as tmp:
             snap_dir = Path(tmp).resolve()
-            payload = entry["sf_report_command"][-1]
+            payload = entry["answer"]
             def report(command, **kwargs):
                 assert Path(kwargs["cwd"]) == snap_dir
-                if command == entry["sf_report_command"]:
+                if command == pdp.report_command(entry):
                     return subprocess.CompletedProcess(command, 0, payload, "")
                 # InProgress can ask for counts. Never submit another job.
                 assert ((command[:4] == ["sf", "data", "bulk", "results"] and
@@ -426,8 +422,6 @@ def main() -> int:
             alias="sf-uninstall-test",
             operation_type="package_uninstall",
             job_id="0HU000000000001AAA",
-            sf_report_command=[sys.executable, "-c", "import sys; sys.stdout.write(sys.argv[1])",
-                               '{"result":{"id":"0HU000000000001AAA","Status":"Success"}}'],
             queue_dir=queue_dir,
         )
         # Backdate next_poll_at so poll_once actually polls (not defers).
@@ -448,8 +442,11 @@ def main() -> int:
             manifest_state["m"] = dict(m)
             (snap_dir / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
         mf.save = fake_save
+        succeeded = '{"result":{"id":"0HU000000000001AAA","Status":"Success"}}'
         try:
-            stats = pdp.poll_once(queue_dir)
+            with patch.object(subprocess, "run", side_effect=lambda command, **kwargs:
+                              subprocess.CompletedProcess(command, 0, succeeded, "")):
+                stats = pdp.poll_once(queue_dir)
             check("F-PDP-FULL-1 poll_once completed=1 for package_uninstall Success",
                   stats.get("completed") == 1)
             # Check the queue entry is tombstoned complete

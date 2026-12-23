@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0a25 - undo that checks itself, access checks that miss less, shorter instructions, a first review to try, 2026-12-22 (not published to a package index)
 
 - The [first-run guide](docs/first-run.md) covers Mac and Windows setup from
   a source ZIP and a practice handoff with Codex, Claude Code or Antigravity.
@@ -8,6 +8,131 @@
   Check a proposal and a revision against the same baseline. The new files
   stay outside the sample project and leave all live acceptance tests open.
   The installed-wheel smoke test exercises both comparisons and the handoff.
+- Fix: `/prep-changeset` said that an entry left out of a permission set file keeps its access. It is removed.
+  To remove one grant, set its flags to false in the full retrieved file.
+- Fix: `torque check metadata` and `torque check deployed` did not see four kinds of access: custom metadata
+  types, custom settings, external credential principals and external data sources. A permission set deploy
+  that removed one passed without a word. They are now compared like field and object access. For a kind of
+  access Salesforce adds later, `check metadata` reports the loss and `check deployed` shows it as an
+  unexplained addition.
+- Fix: undoing a record update could write wrong values and report success. A value with a double quote (`6"
+  pipe`) lost it or swallowed the next field, a no-break space split the value, and the text `true` or JSON
+  text changed type. Such values are now quoted, checked against how the Salesforce CLI reads them, and left
+  for a manual restore when it cannot take them; the preview and the refusal name those fields. After the undo
+  the record is read again: if a field does not hold its old value, or was blank before and still holds the new
+  one, the command says which one and ends with exit 21.
+- Fix: a metadata undo stopped with a source conflict on every org that tracks source changes (most sandboxes
+  and scratch orgs), because the change being undone counts as the conflict. The undo now passes
+  `--ignore-conflicts`; its own check for later changes by someone else still runs first and still stops it.
+  `revert preview` now shows the `revert exec` command, which runs that check, before the line it starts.
+- Fix: browser tests as another user failed on orgs with "Force relogin after Login-As-User", where Logout As
+  ends the admin session too. Torque now signs its own browser in once more, only after a completed Logout
+  As and only for the same org, and still has to see the original user. An attached browser is never signed
+  in again.
+- Security fix: `torque revert post-deploy poll` now builds its status command itself, from the job ID and the org.
+  In connected mode it names its org with the new `--target-org`, needs the consent for record data, and touches
+  only that org's jobs; `daemon` is for the consultant.
+- Security fix: an approval in connected mode now covers every file an approved write sends, also those that
+  `sfdx-project.json` names; a change to one of them after the review needs a new approval. What a request
+  covers and what it refuses is in [connected mode](docs/connected-approval.md). `--files a.json,b.json` can now
+  be approved, and a list with spaces, a type in lower case (`-m customlabel:Name`) and a `.forceignore` above
+  the project are read as the Salesforce CLI reads them.
+- Fix, gate: build-only and connected mode no longer refuse everyday commands because of one word in them, such as
+  `git commit -m patch`, `npm install tar`, `mkdir project/tree` or `gh api -X PATCH`, and an approved
+  `sf api request rest --method PATCH` can run. The rules for such programs apply where the word is the program
+  that runs. A program found at run time, such as `$(which sf) org display`, is now refused in build-only mode.
+- Fix, gate: connected mode refuses a delegated command with a `--` before its words (`torque revert -- ...`).
+- Undoing a record update now reads the record first. If a field it would write back was changed after the
+  update, the undo stops (exit 50) and names the field; `--force` overwrites the newer value. An undo of a
+  snapshot marked failed or abandoned is refused unless forced. The preview shows both, and names a field that
+  was blank before and stays filled. An update whose answer was lost is no longer marked failed when the record
+  shows it may have been written.
+- Fix, undo: a snapshot is found by its org, also after the org's alias was changed; `revert show`, `preview`
+  and `exec` said there was none.
+- Fix, logs: a file without debug-log events, and an org log without any, gets no score and exit 2 instead of
+  100/100. A log Salesforce cut at its size limit is named as cut off (QA then asks for a manual check
+  instead of a pass), the query row and DML row limits count, and a log saved by Windows PowerShell is read.
+- Fix, context and handoff: a notes file that is not UTF-8 is named and skipped. One such file stopped both
+  commands for every client.
+- Fix, connected launch: changing the computer's time zone no longer ends a running session's tie to its
+  client. A session started before this version has to be launched again after the upgrade.
+- Security fix, gate: the protection of a client's consent, approval and control records in `full` mode now also
+  covers file-writing connectors (MCP servers), and on Linux too it matches names in any letter case. Reads and
+  ordinary files stay open.
+- Fix: `torque check deployed` compares the status and API version in the settings file next to an Apex class
+  or trigger. A trigger that is Inactive in the org was reported as "same".
+- Fix: `torque check metadata` on a folder, on files or with `--baseline` names the component types it has no
+  rules for, as it already did for a deploy result; a `torque qa` run names the optional checks it did not
+  run, after its verdict.
+- Fix: `torque lesson review` lists the lessons shipped with Torque that are past their review date. All 50
+  fell due on 14 February 2027 and no command said so; their dates are now spread over seven weeks, by
+  subject.
+- Fix, gate: a check that runs out of time always ends in a block.
+- `torque check result` reads more results correctly and says more precisely what to do next. It asks for the full job report when a result is missing, contradictory or gives failure counts without details. A failure whose only stated reason is test coverage says to raise the coverage, and a canceled job says to find out why and run it again. A successful deploy with a deletion manifest (`destructiveChanges.xml`, or its Pre and Post forms) counts as successful. The declared totals are compared with the server's own component list.
+- `torque check result --counts-only` prints a JSON assessment and counts without IDs, paths, names or error text. It also runs in build-only mode.
+- `torque check metadata` and `check deployed` with `--changed-from` refuse a result file that holds more than one job, disagrees about a deletion, or has an empty component list without a consistent zero total.
+- `torque workflows show --host claude|codex|agy` prints a recipe for that assistant's workspace layout. `TORQUE_WORKFLOW_HOST` sets the choice for a session; empty means not set, and an unknown value stops only `workflows show`. Connected launch and hook identity are unchanged.
+- `torque session add --resolves ID` records that an incomplete item was finished later, separately from a correction. Handoffs flag missing verification details. Offline checks can use `--in-org n/a`.
+- Two sessions that add criteria to the same change at the same moment no longer get the same number.
+- `TORQUE_EXTERNAL_AI=off` turns off the optional Gemini calls for replay, browser vision and meeting analysis. QA then asks for a manual review before it looks for screenshots or prompts. `ai-regression check-output SPEC RESPONSE` checks a saved JSON response from any model locally. Meeting metadata reports how many frames the model actually analyzed.
+- Browser vision removes its temporary copy of a screenshot after every run, also when the model call fails, and copies left by earlier versions expire after an hour. The model provider's own error text is no longer shown.
+- Windows: browser QA shortens long artifact folder names, keeps their hashes and finds its own evidence in them. The offline test runner uses the Git for Windows shell that preserves its isolated tool path.
+- Commands with many path words spend less time on repeated filesystem lookups in the gate. Each word still gets a fresh check.
+- Fix: `torque check deployed` reads each batch of 100 components into its own folder and compares an access
+  entry only with components of the same request. Before, a profile with more than 100 items in the change
+  could read "same" although the org still granted access the change removes, and fields of one object could
+  go missing between batches.
+- `torque check deployed` lists what it could not check (not found in the source, deleted, unsupported,
+  unchanged) and exits 2 when nothing could be compared, for example after a misspelled `--only` name, which
+  used to print zeros and exit 0. A retrieve that did not finish or succeed no longer counts as a read (exit 3).
+- Fix: `torque check result` and `--changed-from` treat the escaped and the plain spelling of a name (`A%2FB`,
+  `A/B`) as one component, so the order of two rows cannot hide a failed layout. A flow listed as deleted
+  and as unchanged is a contradiction, and totals that disagree stop the scope even without a job ID.
+- Fix: only regular files are opened for an approval, and a file over the size limit is not read first.
+
+- An assistant starts with less to read. The five standing rule files repeated most of the Torque block in
+  `AGENTS.md`; they now hold what it does not say (5,200 characters, from 10,800), so Claude Code and Antigravity
+  start with about a sixth less Torque text. The few lines that protect credentials and orgs stand in both, for a
+  workspace whose own `CLAUDE.md` does not load `AGENTS.md`. Every text gives the same check before a production deploy
+  (`sf project deploy validate`, then `deploy quick --job-id` after the owner's go), no recipe says any more that there is no approval
+  step, and a recipe asks for lessons only when the task has none yet.
+- The block (version 2) names the six main recipes with their use, for assistants that show only a skill's name, and
+  says to search inside the client's folder: from the top of a workspace, whose `.gitignore` holds `*`, a search can
+  find nothing without saying so. `torque workspace upgrade` brings both into an existing workspace; a rule file you
+  edited is kept and reported.
+
+- `torque doctor` no longer warns about two things that need nothing. It asks the Salesforce CLI with
+  `sf version --json`: `sf --version` prints plain text whatever follows it, so the JSON output was called "NOT
+  clean" on every machine. And in full mode it asks for the record protection hook only when a client has a consent
+  or approval record to protect.
+- `torque context` counts a lesson as shown once a day. Before, every call added up to five lines to the lessons'
+  log, so reading the context changed files.
+
+- `torque check metadata`, `torque check deployed` and `torque qa run` end with one line that says how many items the
+  change holds, how many were checked and the names of the rest, each with the reason: `Coverage: 4 components in
+  this change, 3 checked. Not checked: Report:Sales/Monthly (no rules for this type).` A Lightning component while
+  Code Analyzer did not run, a page or layout without `--baseline`, and a deployed item whose activation or access
+  could not be read are named there too. With `--json` the two checks carry the same under `coverage`.
+- The Gemini models that the screenshot check and the prompt replay ask come from one place,
+  `jsc_common/models.py`, and `TORQUE_GEMINI_MODELS` (names with commas) replaces them for a run: Google retired some
+  of the default names in 2026. A result from a later model in the list says which ones gave no answer. The default
+  list itself is unchanged.
+- The Torque block's org check also asks for the organization type, which tells a Developer Edition org from
+  production; it looks for the mode rule in `.agents/rules/` too and names one more NPSP namespace. `/small-change`
+  says how to deploy in connected mode, and four old command names have shorter texts.
+- Four old command names (`/qa-token-grant`, `/qa-token-show`, `/qa-token-revoke`, `/update-jsc`) still open when
+  typed, but Claude Code no longer reads their descriptions at the start of every session.
+- The [getting started guide](docs/getting-started.md) can be followed from an empty folder: it now makes the
+  Salesforce project and shows the field and the permission set it deploys. Before, step 4 deployed a folder that no
+  step had created. A test walks the page against a stand-in Salesforce CLI, all but two commands that have their
+  own tests (`torque deploy` and `torque browser login`).
+- The README says in its first lines what Torque is and for whom, and its proof link opens
+  [one current page](docs/validation.md): what ran in a real org, what ran with a real assistant and what is not
+  tested yet. The September record that stood there is now `docs/validation-alpha9.md`.
+- `SECURITY.md` and the README no longer say that a new workspace blocks nothing: it refuses an assistant's change
+  to a client's consent, approval and control records.
+- After this release the source on `main` has its own version number (such as 2.0.0a26.dev0), so `torque --version`
+  tells it from the release.
 
 ## 2.0.0a24 - recipes from one source, command reference in --help, a shorter recipe list, 2026-11-16 (not published to a package index)
 

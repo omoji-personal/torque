@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from jsc_loganalyzer.parsers import run_all_parsers
+from jsc_loganalyzer.parsers import coverage, run_all_parsers
 from jsc_loganalyzer.score import Result, score_findings
 
 try:  # the shared launcher finds sf where Windows installs it as a batch file
@@ -46,6 +46,15 @@ NO_LOGS_NEXT_STEP = ("Set a debug-log trace flag for the user who runs the chang
                      "then rerun with --since set to a time just before the reproduction.")
 
 
+NO_EVENTS_SCOPE = "no_log_events"
+
+
+def _read(path: str) -> str:
+    """A log file's text. Windows PowerShell's `>` saves UTF-16."""
+    data = Path(path).read_bytes()
+    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+
+
 class LogFetchError(RuntimeError):
     """The ApexLog query or the log bodies could not be read. An org with no logs is not this."""
 
@@ -65,7 +74,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                "--target-org fetches and analyzes a bounded recent set (--since, --limit), not the log of an exact "
                "job or user; --since-deploy is a recent-time approximation. Exit 0 with logs_analyzed: 0 when no log "
                "exists in the window: nothing was checked. Exit 2 when a query or retrieval failed: the logs that "
-               "were read are still analyzed, and logs_unread counts the rest. The score summarizes the analyzer's "
+               "were read are still analyzed, and logs_unread counts the rest. Exit 2 without a score when the file or "
+               "the logs hold no debug-log events. logs_cut_off counts logs Salesforce cut at its size limit. The score summarizes the analyzer's "
                "heuristics, not org health.",
     )
     parser.add_argument("--log-file", help="Local path to a debug log to analyze")
@@ -187,7 +197,11 @@ def main(argv: list[str] | None = None) -> int:
 
     unread, problem = 0, ""
     if args.log_file:
-        log_texts = [Path(args.log_file).read_text(errors="replace", encoding="utf-8")]
+        try:
+            log_texts = [_read(args.log_file)]
+        except OSError as exc:
+            print(f"ERROR: cannot read {args.log_file}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
     elif args.target_org:
         try:
             if since_iso is not None:
@@ -218,6 +232,20 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: provide either --log-file or --target-org", file=sys.stderr)
         return 2
 
+    # A text without log events is no evidence: it gets no score.
+    covered = [(text, cut) for text, (judged, cut) in ((text, coverage(text)) for text in log_texts) if judged]
+    without_events, cut_off = len(log_texts) - len(covered), sum(cut for _, cut in covered)
+    if log_texts and not covered:
+        source = args.log_file or f"{len(log_texts)} log(s) from {args.target_org}"
+        why = f"no debug-log events in {source}, so nothing was analyzed" + (f"; {problem}" if unread else "")
+        if args.json:
+            print(json.dumps({**Result(score=0).to_dict(), "score": None, "logs_analyzed": 0,
+                              "analysis_scope": NO_EVENTS_SCOPE, "error": why}, indent=2))
+        else:
+            print(f"ERROR: {why}", file=sys.stderr)
+        return 2
+    log_texts = [text for text, _ in covered]
+
     # Aggregate findings across every analyzed log.
     findings = []
     for log_text in log_texts:
@@ -227,6 +255,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         payload = {**result.to_dict(), "logs_analyzed": len(log_texts), "analysis_scope": "provided_file" if args.log_file else ("recent_available_logs" if since_iso else "latest_available_log")}
+        if without_events:
+            payload["logs_without_events"] = without_events
+        if cut_off:
+            payload["logs_cut_off"] = cut_off
         if unread:
             payload.update(logs_unread=unread, error=f"could not fetch log: {problem}")
             if not log_texts:
@@ -238,6 +270,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  P0: {sum(1 for f in findings if f.severity == 1)}")
             print(f"  P1: {sum(1 for f in findings if f.severity == 2)}")
             print(f"  P2: {sum(1 for f in findings if f.severity == 3)}")
+            if cut_off:
+                print(f"  {cut_off} of {len(log_texts)} log(s) cut off: the missing part is not in the score. Lower "
+                      "the log levels and reproduce it for a whole log.")
+            if without_events:
+                print(f"  {without_events} more log(s) had no events and were not analyzed.")
             print()
         if findings and not args.quiet:
             for f in findings[:20]:

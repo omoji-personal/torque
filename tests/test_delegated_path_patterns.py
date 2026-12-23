@@ -4,6 +4,8 @@ skips inside an AI session; this one does not, so the expansion itself (and in
 particular that `{cwd_parent}` names only the folders on the way to the working
 folder, never a sibling or anything below another folder) is proven everywhere."""
 import fnmatch
+import os
+from pathlib import Path
 
 from torque import approval
 
@@ -28,6 +30,29 @@ def test_cwd_parent_names_no_sibling_and_nothing_inside_a_parent():
     assert not matches("clients/acme/cases/notes.txt", reads)
     assert not matches("clients/acme/cases/ax-01-other", reads)
     assert matches("clients/acme/cases/ax-01/force-app/main/default/flows/x.flow-meta.xml", reads)
+
+
+def test_above_the_working_folder_two_names_are_looked_up_and_nothing_is_opened(tmp_path, monkeypatch):
+    """The nearest sfdx-project.json and .forceignore at or above the working folder decide what the CLI sends."""
+    cwd = tmp_path / "clients/acme/cases/ax-01"
+    cwd.mkdir(parents=True)
+    (cwd / "flow.xml").write_text("x", encoding="utf-8")
+    looked, opened = set(), set()
+    # On Windows os.path.lexists asks the system itself, not through os.lstat.
+    for module, name in ((os, "lstat"), (os.path, "lexists")):
+        monkeypatch.setattr(module, name, lambda path, *a, f=getattr(module, name), **k: (looked.add(str(path)),
+                                                                                         f(path, *a, **k))[1])
+    for name in ("listdir", "scandir"):
+        monkeypatch.setattr(os, name, lambda path=".", f=getattr(os, name): (opened.add(str(path)), f(path))[1])
+    argv = ["sf", "project", "deploy", "start", "-d", "flow.xml", "--target-org", "acme-dev"]
+    assert approval.payload_root_problems(argv, cwd) == [] and approval.payload_digest(argv, cwd)[1] == 1
+    reads, _ = approval.delegated_path_patterns("acme", "clients/acme/cases/ax-01")
+    inside = {Path(p).relative_to(tmp_path).as_posix() for p in looked if p.startswith(str(tmp_path) + os.sep)}
+    assert "clients/acme/cases/sfdx-project.json" in inside and "clients/acme/cases/.forceignore" in inside
+    assert [p for p in inside if not matches(p, reads) and p not in approval.LOOKED_UP_ABOVE] == []
+    above = {p for p in looked if not p.startswith(str(tmp_path))}
+    assert {os.path.basename(p) for p in above if not str(tmp_path).startswith(p)} <= set(approval.LOOKED_UP_ABOVE)
+    assert [p for p in opened if not p.startswith(str(cwd))] == []
 
 
 def test_a_working_folder_at_the_workspace_root_has_no_parents():

@@ -14,7 +14,7 @@ Save what this session did, what each check rested on and what it taught, so the
    true.
 3. Say what each check rested on. With `--status verified`, give how it was checked (`--check`,
    repeatable: `read-back`, `scripted`, `rendered`, `live`, `reviewed`), as whom (`--as-user`: a
-   role, never a person's data), in which org (`--in-org`) and what it did not cover
+   role, never a person's data), in which org (`--in-org`, or `--in-org n/a` for an offline check) and what it did not cover
    (`--not-covered`); Torque prints a hint naming the parts left unstated. A read-back of what you
    wrote is not a check of behaviour: record it as `--check read-back`. Acceptance is the other
    person's word, not yours: use `--status accepted` only when someone else said yes, with
@@ -32,7 +32,8 @@ Save what this session did, what each check rested on and what it taught, so the
    ```
 
    Never invent an evidence path, and leave each evidence file where it is. When an earlier record
-   was wrong, add a new one with `--corrects <its id>`; never edit the old file. For a long summary,
+   was wrong, add a new one with `--corrects <its id>`. When you finished an earlier incomplete
+   item, use `--resolves <its id>` on the new record. Keep the old file intact. For a long summary,
    pass the fields in a file with `--input <file>`. Read what the command prints before you run it
    again: `torque session add --help` says what each exit code means (exit 4: the record is saved
    and only a lesson was refused; save that lesson with the line it printed).

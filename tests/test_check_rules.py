@@ -1,6 +1,8 @@
 """`torque check metadata` rules: each fires on a made-up positive case and stays quiet on a similar negative."""
 import json
 
+import pytest
+
 from check_fixtures import Tree, create_task, element, start, USER_ID, USER_ID_15, DEFAULT, xml, tag
 from torque.checks import metadata
 
@@ -517,6 +519,28 @@ def test_a_screen_component_that_names_the_action_runs_it(tmp_path):
     t.flow("Nothing", element("screens", "S", action), process="Flow")
     r = t.check()
     assert [f["component"]["name"] for f in hits(r, "flow.screen-action-without-trigger")] == ["Nothing"]
+
+
+OTHER_ACCESS = {
+    "customMetadataTypeAccesses": ("name", "Routing__mdt"), "customSettingAccesses": ("name", "Prefs__c"),
+    "externalCredentialPrincipalAccesses": ("externalCredentialPrincipal", "Payments-Batch"),
+    "externalDataSourceAccesses": ("externalDataSource", "Warehouse"),
+    "somethingNewAccesses": ("newThing", "Later")}         # a section Salesforce may add after this release
+
+
+def access_entry(section, enabled="true"):
+    key, value = OTHER_ACCESS[section]
+    return f"    <{section}>\n        <enabled>{enabled}</enabled>\n        <{key}>{value}</{key}>\n    </{section}>\n"
+
+
+@pytest.mark.parametrize("section", OTHER_ACCESS)
+@pytest.mark.parametrize("left", ["", "false"])
+def test_every_kind_of_access_a_permission_set_can_lose_is_reported(tmp_path, section, left):
+    before, now = Tree(tmp_path / "before"), Tree(tmp_path / "now")
+    before.permset("Integration", fields=["Shift__c.A__c"], extra=access_entry(section))
+    now.permset("Integration", fields=["Shift__c.A__c"], extra=left and access_entry(section, left))
+    [finding] = hits(now.check(baseline=str(before.root)), "access.permission-set-removes-grants")
+    assert f"{section} {OTHER_ACCESS[section][1]}" in finding["message"]
 
 
 def test_a_permission_set_deploy_that_removes_grants(tmp_path):

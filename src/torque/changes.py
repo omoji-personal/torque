@@ -7,7 +7,7 @@ their exact job and limited technical scope.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -177,12 +177,12 @@ def _workspace_of(root: Path) -> Path:
     return root.parent.parent.parent.parent
 
 
-def _append(root: Path, record: dict, event: dict) -> dict:
+def _append(root: Path, record: dict, event: dict, *, after: str | None = None) -> dict:
     ws.require_engagement_writable(root.parent.parent)
     directory = ws._inside(root, root / "events")
     existed = directory.exists()
     directory.mkdir(mode=0o700, exist_ok=True)
-    at = datetime.now(timezone.utc)
+    at = ws._record_time(after)
     identifier = at.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex[:12]
     value = {"schema": "torque.change-event/1", "id": identifier,
              "change": record["id"], _owner_key(record): record[_owner_key(record)],
@@ -259,14 +259,22 @@ def criteria_of(record: dict, events: list[dict]) -> list[dict]:
     return criteria
 
 
+def _criterion_lock(root: Path):
+    """Serialize criterion allocation, retirement and checks within one change."""
+    ws.require_engagement_writable(root.parent.parent)
+    return ws._file_lock(ws._inside(root, root / ".criteria.lock"))
+
+
 def add_criterion(workspace: str | Path, client: str, identifier: str, text: str, *,
                   engagement_kind: str = "client") -> dict:
     """Add an acceptance criterion to an existing change; it gets the next AC number."""
     text = _text(text, "acceptance criterion")
     root, record = load_change(workspace, client, identifier, engagement_kind=engagement_kind)
-    known = criteria_of(record, _events(root, record))
-    return _append(root, record, {"kind": "criterion_added", "criterion": f"AC{len(known) + 1}", "summary": text,
-                                  "basis": "operator_reported"})
+    with _criterion_lock(root):
+        events = _events(root, record)
+        known = criteria_of(record, events)
+        return _append(root, record, {"kind": "criterion_added", "criterion": f"AC{len(known) + 1}", "summary": text,
+                                      "basis": "operator_reported"}, after=events[-1]["id"] if events else None)
 
 
 def retire_criterion(workspace: str | Path, client: str, identifier: str, criterion: str, reason: str, *,
@@ -274,14 +282,16 @@ def retire_criterion(workspace: str | Path, client: str, identifier: str, criter
     """Retire a criterion; its ID and its earlier checks stay in the history."""
     reason = _text(reason, "reason")
     root, record = load_change(workspace, client, identifier, engagement_kind=engagement_kind)
-    known = {c["id"]: c for c in criteria_of(record, _events(root, record))}
-    if criterion not in known:
-        raise ws.WorkspaceError(f"no criterion {criterion} in this change; its criteria: "
-                                + (", ".join(known) or "none yet"))
-    if known[criterion]["retired"]:
-        raise ws.WorkspaceError(f"{criterion} is already retired")
-    return _append(root, record, {"kind": "criterion_retired", "criterion": criterion, "summary": reason,
-                                  "basis": "operator_reported"})
+    with _criterion_lock(root):
+        events = _events(root, record)
+        known = {c["id"]: c for c in criteria_of(record, events)}
+        if criterion not in known:
+            raise ws.WorkspaceError(f"no criterion {criterion} in this change; its criteria: "
+                                    + (", ".join(known) or "none yet"))
+        if known[criterion]["retired"]:
+            raise ws.WorkspaceError(f"{criterion} is already retired")
+        return _append(root, record, {"kind": "criterion_retired", "criterion": criterion, "summary": reason,
+                                      "basis": "operator_reported"}, after=events[-1]["id"] if events else None)
 
 
 def add_check(workspace: str | Path, client: str, identifier: str, criterion: str,
@@ -291,15 +301,17 @@ def add_check(workspace: str | Path, client: str, identifier: str, criterion: st
         raise ws.WorkspaceError(f"check result must be one of {', '.join(_RESULTS)}")
     summary = _text(summary, "check summary")
     root, record = load_change(workspace, client, identifier, engagement_kind=engagement_kind)
-    known = {c["id"]: c for c in criteria_of(record, _events(root, record))}
-    if criterion not in known or known[criterion]["retired"]:
-        active = [c for c, item in known.items() if not item["retired"]]
-        raise ws.WorkspaceError(f"criterion must identify an acceptance criterion in this change that is not "
-                                f"retired; its active criteria: {', '.join(active) or 'none yet'} (add one with "
-                                f"torque change criterion add {identifier} --text TEXT)")
-    captured = _capture_file(root, evidence) if evidence is not None else None
-    return _append(root, record, {"kind": "check", "criterion": criterion, "result": result,
-                                 "summary": summary, "basis": "operator_reported", "evidence": captured})
+    with _criterion_lock(root):
+        events = _events(root, record)
+        active = [c["id"] for c in criteria_of(record, events) if not c["retired"]]
+        if criterion not in active:
+            raise ws.WorkspaceError(f"criterion must identify an acceptance criterion in this change that is not "
+                                    f"retired; its active criteria: {', '.join(active) or 'none yet'} (add one with "
+                                    f"torque change criterion add {identifier} --text TEXT)")
+        captured = _capture_file(root, evidence) if evidence is not None else None
+        return _append(root, record, {"kind": "check", "criterion": criterion, "result": result,
+                                     "summary": summary, "basis": "operator_reported", "evidence": captured},
+                       after=events[-1]["id"] if events else None)
 
 
 def verify_deploy(workspace: str | Path, client: str, identifier: str, org: str,

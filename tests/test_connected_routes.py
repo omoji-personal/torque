@@ -50,6 +50,27 @@ B = lambda cmd: K("Bash", {"command": cmd})
     ("torque recover exec snap-1 --org acme-prod --workspace . --client acme", [("org_write", "acme-prod")]),
     ("torque recover --workspace . --client acme exec snap-1 --org acme-prod", [("org_write", "acme-prod")]),
     ("jsc deploy -o acme-prod -m Flow:X", [("org_write", "acme-prod")]),
+    # The poller asks an org about its jobs: a read of the one org it names. The endless form is the consultant's.
+    ("torque revert post-deploy poll --workspace . --client acme", [("no_org", None)]),
+    ("torque revert post-deploy poll --target-org acme-prod --workspace . --client acme", [("read", "acme-prod")]),
+    ("torque revert --workspace . --client acme post-deploy poll", [("no_org", None)]),
+    ("torque revert revert post-deploy poll", [("no_org", None)]),
+    ("torque recover post-deploy poll", [("no_org", None)]),
+    ("jsc post-deploy poll -o acme-prod", [("read", "acme-prod")]),
+    ("python -m jsc_revert.cli post-deploy poll", [("no_org", None)]),
+    ("jsc post-deploy daemon", [("admin", None)]),
+    ("torque revert post-deploy daemon --target-org acme-prod", [("admin", None)]),
+    ("torque revert post-deploy later", [("admin", None)]),
+    ("torque revert post-deploy show --workspace . --client acme", [("local", None)]),
+    # Python's argument parser skips a leading `--`, so the words after it are still the command.
+    ("torque revert --workspace . --client acme -- post-deploy poll", [("admin", None)]),
+    ("torque revert -- post-deploy daemon", [("admin", None)]),
+    ("jsc -- post-deploy poll", [("admin", None)]),
+    ("jsc -- deploy -o beta-prod -m Flow:X", [("admin", None)]),
+    ("python -m jsc_revert.cli -- post-deploy poll", [("admin", None)]),
+    ("torque advisory --workspace . --client acme -- impact --target-org beta-prod --sobject Contact", [("admin", None)]),
+    ("jsc-advisory -- impact --target-org beta-prod --sobject Contact", [("admin", None)]),
+    ("torque data -- delete -o beta-prod --sobject Contact --record-id 003", [("admin", None)]),
     ("jsc revert-token grant --reason x", [("admin", None)]),
     ("python3 -m torque data update -o acme-prod", [("org_write", "acme-prod")]),
     ("python -m jsc_revert.cli deploy -o acme-prod", [("org_write", "acme-prod")]),
@@ -259,3 +280,9 @@ def test_connected_check_deployed_without_records_consent_is_refused(tmp_path, m
     root = _connected(tmp_path, monkeypatch, ["metadata"])
     assert _decide(root, CHECK_DEPLOYED_CALLS[3]) == "deny"
     assert _decide(root, "torque check deployed --target-org acme-sbx --changed-from r.json") == "deny"
+
+
+def test_polling_a_job_needs_consent_to_read_records():
+    """A bulk job's results name the records it changed."""
+    [route] = classify("Bash", {"command": "jsc post-deploy poll -o acme-prod"})
+    assert route.data == "records"

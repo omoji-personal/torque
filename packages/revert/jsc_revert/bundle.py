@@ -42,6 +42,13 @@ def org_dir(org_id_short: str, org_alias: str) -> Path:
     return d
 
 
+def org_dirs(org_id_short: str) -> list[Path]:
+    """Every folder of this org that exists: the alias in the name is the one the org had when the snapshot was
+    taken, and an org can be renamed."""
+    safe_short = "".join(c if c.isalnum() else "_" for c in org_id_short)
+    return sorted(d for d in revert_dir().iterdir() if d.name.startswith(f"{safe_short}-") and d.is_dir())
+
+
 def new_snapshot_dir(org_id_short: str, org_alias: str, snapshot_id: str | None = None) -> tuple[Path, str]:
     """Create a fresh snapshot bundle dir. Returns (path, snapshot_id)."""
     if snapshot_id is None:

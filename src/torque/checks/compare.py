@@ -28,7 +28,8 @@ Rules:
    returns only entries about components in the same request, so a profile entry about another component is
    counted as not compared.
 4. Code: exact after `code_text` (line endings, whitespace at the end of lines and of the file), the same
-   function the baseline fingerprint uses.
+   function the baseline fingerprint uses. The status and API version in the settings file (-meta.xml) next to
+   a class or trigger are compared too: a trigger that is Inactive in the org does not run.
 5. Order: the Metadata API writes top-level elements in its own order, so that order is not compared; below the
    top level the order of same-tag siblings (picklist values, decision outcomes) is.
 
@@ -61,11 +62,15 @@ ACCESS_SECTIONS = {"fieldPermissions": ("field", "CustomField"), "objectPermissi
                    "tabVisibilities": ("tab", "CustomTab"),
                    "applicationVisibilities": ("application", "CustomApplication"),
                    "pageAccesses": ("apexPage", "ApexPage"), "flowAccesses": ("flow", "Flow"),
-                   "layoutAssignments": ("layout", "Layout"), "userPermissions": ("name", None)}
+                   "layoutAssignments": ("layout", "Layout"), "userPermissions": ("name", None),
+                   "customMetadataTypeAccesses": ("name", "CustomObject"),
+                   "customSettingAccesses": ("name", "CustomObject"),
+                   "externalCredentialPrincipalAccesses": ("externalCredentialPrincipal", "ExternalCredential"),
+                   "externalDataSourceAccesses": ("externalDataSource", "ExternalDataSource")}
 ACCESS_TYPES = {"PermissionSet", "Profile"}     # files made of access entries
 MERGE_TYPES = {"Profile"}                       # a deploy changes only the entries the file names
 KEYS = ("fullName", "name", "field", "object", "apexClass", "recordType", "tab", "application", "apexPage", "flow",
-        "layout", "picklist")
+        "layout", "picklist", "externalCredentialPrincipal", "externalDataSource")
 NUMBER = re.compile(r"-?\d+(\.\d+)?")
 # Same-tag siblings at the top level whose order is what a user sees (rule 5 keeps order below the top level).
 ORDERED_TOP = {"Layout": {"layoutSections", "relatedLists"}}
@@ -136,6 +141,22 @@ def _key(node) -> str:
     return ""
 
 
+def component_name(typ: str, key: str) -> str:
+    """The component an access entry's key names. A principal is written Credential-Principal."""
+    return key.partition("-")[0].strip() if typ == "ExternalCredential" else key
+
+
+def granted_entry(node) -> str:
+    """What a granting access entry is about (a field, a class, a principal), or "" when it grants nothing. A section
+    this file does not list (a kind of access Salesforce added later) is read by its one element that is no flag."""
+    if not _grants(node):
+        return ""
+    if node.tag in ACCESS_SECTIONS:
+        return node.value(ACCESS_SECTIONS[node.tag][0])
+    named = [c for c in node.children if c.tag not in FLAG_TAGS and c.tag != "visibility"]
+    return named[0].text.strip() if len(named) == 1 and not named[0].children else ""
+
+
 def _nk(node) -> str:
     """The key for matching: API names are not case-sensitive, and record type picklist values are URL-encoded."""
     return unquote(_key(node)).lower()
@@ -170,7 +191,7 @@ def _fp(node) -> tuple:
 def retrieved_key(typ: str, key: str) -> list[tuple[str, str]]:
     """The (type, name) a retrieve must have held for an access entry to be in the org's copy. A Task or Event field
     is defined on Activity."""
-    key = key.lower()
+    key = component_name(typ, key).lower()
     out = [(typ, key)]
     if typ == "CustomField" and key.split(".", 1)[0] in ("task", "event"):
         out.append((typ, "activity." + key.split(".", 1)[1]))
@@ -327,6 +348,18 @@ class _Run:
             self.diff(f"{label}: {sum(left.values()) - missing} more in the org than in source")
 
 
+def _compare_settings(source: dict | None, org: dict | None) -> Outcome:
+    """The status and API version of a class or trigger whose code is as submitted."""
+    if source is None:
+        return Outcome("same")       # the submitted folder holds the code alone
+    if org is None:
+        return Outcome("could-not-compare", ["the code is as submitted, but the retrieve returned no settings file, "
+                                             "so its status (Active or Inactive) and API version are not known"])
+    wrong = [f"{name}: source {source[name]!r}, org {org.get(name)!r}" for name in ("status", "apiVersion")
+             if source[name] and source[name] != org.get(name)]
+    return Outcome("different", wrong) if wrong else Outcome("same")
+
+
 def compare(source: Component, org: Component, retrieved: set[tuple[str, str]]) -> Outcome:
     if source.error or org.error:
         return Outcome("could-not-compare", [f"unreadable: {source.error or org.error}"])
@@ -335,7 +368,7 @@ def compare(source: Component, org: Component, retrieved: set[tuple[str, str]]) 
             return Outcome("could-not-compare", ["one side is code, the other is not"])
         a, b = code_text(source.source).split("\n"), code_text(org.source).split("\n")
         if a == b:
-            return Outcome("same")
+            return _compare_settings(source.settings, org.settings)
         line = next((i for i, (p, q) in enumerate(zip(a, b), 1) if p != q), min(len(a), len(b)) + 1)
         return Outcome("different", [f"code differs from line {line} (source {len(a)} lines, org {len(b)})"])
     if source.node is None or org.node is None:

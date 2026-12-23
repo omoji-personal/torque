@@ -15,7 +15,8 @@ torque recover run <snapshot-id> --org <org-alias> --workspace <private-path> --
 A refusal (`torque recover run --help` says when it refuses) is a real capability limit,
 not an invitation to invent a restore. Diagnose it and use a scoped manual inverse where
 actually possible. Never append `--force` automatically: read what it proceeds past and the
-concrete consequences before considering it within the user's scope. No Torque approval/allowlist/token step is added.
+concrete consequences before considering it within the user's scope.
+In a connected workspace the restore needs the consultant's approval like any other write.
 
 Track the restoration's own job/results and any parent snapshot chain. Verify exact
 metadata/record readback and the user's intended outcome. Restore-related metadata

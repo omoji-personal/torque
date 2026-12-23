@@ -28,8 +28,8 @@ Never print access tokens, frontdoor URLs or keys: not with `sf org display` (ol
 CLIs print the token), `sf org open --url-only` or `sf org auth show-*`. To open the org in a
 browser tab, use `torque browser login` (see `/qa-browser`). A test user's alias is authorized by
 the consultant, once, by hand.
-An authenticated org can be used for work already authorized by the user; Torque adds
-no production read-only toggle or separate sandbox permission grant.
+An authenticated org can be used for work the user already authorized. In a connected workspace
+it also needs the client's recorded consent, and each write an approval.
 
 MCP is optional. Inspect the actual host/tool schemas before configuring an integration;
 do not invent tools named after a client or rewrite the user's global host config.

@@ -109,6 +109,26 @@ def test_an_id_resolves_exactly_or_by_a_unique_start(scopes):
         storage.resolve(lessons, "L-20991231-ffff")
 
 
+def test_reading_the_context_again_the_same_day_leaves_the_log_alone(scopes, monkeypatch):
+    # `torque context` prints the same five lessons at every start: reading it must not change a file each time.
+    alpha = scopes("alpha")
+    row = {"event": "shown", "id": "L-20261114-c0de1234", "via": "context"}
+    monkeypatch.setattr(storage, "now", lambda: "2026-11-14T09:00:00-05:00")
+    assert storage.log(alpha.engagement, [row]) is True
+    first = storage.events_path(alpha.engagement).stat()
+    for _ in range(3):
+        assert storage.log(alpha.engagement, [row]) is True
+    again = storage.events_path(alpha.engagement).stat()
+    assert (again.st_size, again.st_mtime_ns) == (first.st_size, first.st_mtime_ns)
+    # Another lesson, another surface and another day still count.
+    storage.log(alpha.engagement, [row, {**row, "id": "L-20261114-c0de5678"}, {**row, "via": "for"}])
+    monkeypatch.setattr(storage, "now", lambda: "2026-11-15T09:00:00-05:00")
+    storage.log(alpha.engagement, [row])
+    assert [(item["at"][:10], item["id"][-4:], item["via"]) for item in storage.read_events(alpha.engagement)] == [
+        ("2026-11-14", "1234", "context"), ("2026-11-14", "5678", "context"), ("2026-11-14", "1234", "for"),
+        ("2026-11-15", "1234", "context")]
+
+
 def test_a_lesson_shown_again_in_one_session_on_one_surface_counts_once(scopes):
     from jsc_memory import review
     alpha = scopes("alpha")

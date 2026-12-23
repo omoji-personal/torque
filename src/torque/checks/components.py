@@ -6,11 +6,13 @@ A file that cannot be parsed becomes one component with `error` set; it never st
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
 import re
+import stat
 from urllib.parse import unquote
 
 from .xmlread import Node, XmlError, parse
@@ -53,6 +55,7 @@ class Component:
     state: str = ""                 # the state a deploy result gave, as written there
     baseline: "Component | None" = None
     extra: dict = field(default_factory=dict)
+    settings: "dict | None" = None  # Apex: its -meta.xml file's status and apiVersion (None: no readable file)
 
     @property
     def ref(self) -> str:
@@ -71,7 +74,7 @@ class Component:
         if self.node is not None:
             return ("xml", self.node.fingerprint())
         if self.source is not None:
-            return ("text", code_text(self.source))
+            return ("text", code_text(self.source), tuple(sorted((self.settings or {}).items())))
         if self.type in BUNDLE_TYPES.values() and os.path.isdir(self.path):
             return ("bundle", bundle_files(self.path))
         return ("none", self.error or "")
@@ -134,6 +137,81 @@ def _read_bytes(path: str) -> bytes:
         return fh.read()
 
 
+def _code_settings(path: str) -> dict | None:
+    """The status (Active when not given) and API version in the settings file next to a class or trigger."""
+    try:
+        node = parse(_read_bytes(path + "-meta.xml"))
+    except (OSError, XmlError):
+        return None
+    version = node.value("apiVersion").strip()
+    return {"status": node.value("status").strip() or "Active",
+            "apiVersion": version + ".0" if version.isdigit() else version}
+
+
+_ROOT_TAG = re.compile(rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>)?\s*<([A-Za-z]\w*)\b[^>]*?\bxmlns\s*=\s*[\"']"
+                       rb"http://soap\.sforce\.com/2006/04/metadata[\"']")
+_COMMENT = re.compile(rb"<!--.*?-->", re.DOTALL)
+# Files that are no metadata, whatever they quote; reading each would slow the check on a folder with a website in it.
+_OTHER_FILES = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".json", ".map", ".css", ".scss", ".less", ".html", ".htm",
+                ".txt", ".csv", ".yaml", ".yml", ".toml", ".sh", ".ps1", ".py", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+                ".ico", ".webp", ".woff", ".woff2", ".ttf", ".pdf", ".zip", ".gz", ".log", ".lock"}
+
+
+# The folder that holds the folders of these types; their full name starts with it, as in a deploy result.
+_FOLDERED = {"Report": "reports", "Dashboard": "dashboards", "Document": "documents", "EmailTemplate": "email"}
+
+
+def _full_name(kind: str, path: str) -> str:
+    """The name a deploy result gives the component of a file: `Account.All` for a list view, `Sales/Monthly` for a
+    report, else the file's own name."""
+    parts = Path(path).parts
+    stem = unquote(parts[-1].removesuffix("-meta.xml").rsplit(".", 1)[0])
+    if len(parts) > 3 and parts[-4].lower() == "objects":
+        return f"{parts[-3]}.{stem}"
+    above = [part.lower() for part in parts[:-1]]
+    if _FOLDERED.get(kind) in above:
+        start = len(above) - above[::-1].index(_FOLDERED[kind])
+        return "/".join([*parts[start:-1], stem])
+    return stem
+
+
+def without_rules(paths: list[str], covered: set[str], names: dict | None = None,
+                  unreadable: list | None = None) -> dict[tuple[str, str, str], Counter]:
+    """The metadata files under the given folders and files whose type is neither read nor in `covered`: for each
+    (type, folder, name), the same in source and Metadata API format, how often each compared text is there. A
+    settings file next to content (Apex, a Lightning component) has its content's type, so it is left out with it.
+    `names` gets each key's `Type:Name` as the file writes it, `unreadable` the names of metadata files that could not
+    be opened. A file under two of the paths counts once."""
+    out: dict[tuple[str, str, str], Counter] = {}
+    seen: set[str] = set()
+    for root in paths:
+        for path in walk(os.path.abspath(root)):
+            if os.path.normcase(path) in seen:
+                continue
+            seen.add(os.path.normcase(path))
+            folder, name = Path(path).parts[-2:]
+            if name.startswith(".") or os.path.splitext(name)[1].lower() in _OTHER_FILES or classify(path):
+                continue
+            try:
+                with open(path, "rb") as fh:
+                    head = fh.read(4096)
+                    found = _ROOT_TAG.match(_COMMENT.sub(b"", head))
+                    if not found or found.group(1) == b"Package" or found.group(1).decode() in covered:
+                        continue
+                    text = code_text((head + fh.read()).decode("utf-8", errors="replace"))
+            except OSError:
+                if unreadable is not None and name.lower().endswith("-meta.xml"):
+                    unreadable.append(name)
+                continue
+            kind = found.group(1).decode()
+            full = _full_name(kind, path)
+            key = (kind, folder.lower(), full.lower())
+            out.setdefault(key, Counter())[text] += 1
+            if names is not None:
+                names.setdefault(key, f"{kind}:{full}")
+    return out
+
+
 def read_file(path: str, keep_objects: bool = False) -> list[Component]:
     """The components one file holds. Unreadable files give one component with `error`. `keep_objects`: a
     Metadata API object file is also its object, even a standard object that defines nothing of its own (a
@@ -150,7 +228,7 @@ def read_file(path: str, keep_objects: bool = False) -> list[Component]:
             text = _read_bytes(path).decode("utf-8", errors="replace")
         except OSError as exc:
             return [Component(typ, stem, path, error=f"could not read the file ({exc.strerror or exc})")]
-        return [Component(typ, stem, path, source=text)]
+        return [Component(typ, stem, path, source=text, settings=_code_settings(path))]
     if typ in ("CustomField", "ValidationRule", "RecordType") and fmt == "source":
         name = f"{parts[-3] if len(parts) >= 3 else '?'}.{stem}"
     else:
@@ -184,7 +262,13 @@ def walk(root: str):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for f in sorted(filenames):
-            yield os.path.join(dirpath, f)
+            path = os.path.join(dirpath, f)
+            try:
+                mode = os.stat(path).st_mode
+            except OSError:
+                mode = stat.S_IFREG             # a link that leads nowhere is reported where it is read
+            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+                yield path                      # reading a pipe (a mounted .env file) would wait for ever
 
 
 def bundles(root: str) -> list[Component]:

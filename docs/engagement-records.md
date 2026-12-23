@@ -69,16 +69,25 @@ torque session add --workspace . --client sample --status verified \
 | `--not-covered TEXT` | `check.not_covered` | what the check did not cover |
 | `--accepted-by TEXT` | `accepted_by` | who, as you report, accepted the work; required with `--status accepted`; shown as "(reported)", never as Torque's confirmation |
 | `--corrects SESSION_ID` | `corrects` | an earlier record of the same client or initiative that this one corrects |
+| `--resolves SESSION_ID` | `resolves` | an earlier incomplete item of this client or initiative that the new record reports finished |
 | `--evidence FILE` (repeatable) | `evidence` | each file referenced and hashed, in order |
 | `--input FILE` or `-` | | the same fields as a JSON or YAML mapping (keys are the option names, `learned` included); an option on the command line wins over the file |
 
 `--status verified` without all of `--check`, `--as-user`, `--in-org` and `--not-covered`
-still saves and prints one hint naming each part still unstated (`hints` in `--json` output). The
+still saves and prints one hint naming each part still unstated (`hints` in `--json` output).
+Context, session history and handoffs derive the same hint when reading older records.
+For offline work with no org, use `--in-org n/a`. This skips the org type lookup. The
 status `accepted` means a named other party said yes; Torque never sets it on its own.
 `--corrects` refuses an ID that is not a readable record of the same engagement and names
 no other record. Only an earlier record can be corrected: a link (written by hand) to the record itself or a later
 one is named as a problem and not followed, so there is no cycle. The earlier record is never rewritten: `context`, `handoff` and
 `session list` show it as corrected (`corrected_by` in JSON), derived when records are read.
+
+Use `--resolves ID` when the earlier record was accurate and the work finished later.
+The original file keeps its status. Readers derive `resolved_by` and drop that item from
+open counts even outside the displayed window. Correcting the resolution reopens the item
+unless another record resolves it. A new incomplete record stays open in its own right.
+Earlier versions ignore resolution links and can still show the original item as open.
 
 Schema note. Records keep `"schema": "torque.session/1"`, `status_basis: user_reported` and
 `independently_verified: false`; every new field is optional and appears only when given.
@@ -137,7 +146,7 @@ torque handoff --workspace ../torque-private --client sample
 ```
 
 `torque context` starts with where things stand: the latest record with its basis, the
-open records (marked `incomplete` and not corrected), open acceptance criteria per change,
+open records (marked `incomplete` without a correction or resolution), open acceptance criteria per change,
 and corrections. Records marked `incomplete` that fall outside the window are counted in
 one line with the command that shows them, so open work does not drop out of sight. Then
 come the lessons, the notes and the changes, and the history last. It shows the 20 newest

@@ -9,8 +9,6 @@ import subprocess
 import sys
 import textwrap
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = "packages/meeting_processor/tests/test_meeting_processor.py"
 
@@ -74,12 +72,14 @@ def test_plain_collection_of_the_packages_does_not_crash(tmp_path):
 
 def test_an_installed_torque_imported_first_stops_the_session(tmp_path):
     # Fail closed: tests would otherwise exercise that copy instead of this checkout.
+    # Supply a different installation even when the developer installed this
+    # checkout in editable mode or has no other Torque installation at all.
+    other = tmp_path / "other" / "torque"
+    other.mkdir(parents=True)
+    (other / "__init__.py").write_text("# synthetic installed copy\n", encoding="utf-8")
     script = tmp_path / "first.py"
-    script.write_text("import sys, torque, pytest\n"
+    script.write_text(f"import sys\nsys.path.insert(0, {str(other.parent)!r})\nimport torque, pytest\n"
                       "sys.exit(pytest.main(['-p', 'no:cacheprovider', '-q', sys.argv[1]]))\n", encoding="utf-8")
-    run = subprocess.run([sys.executable, "-I", "-c", "import torque"], cwd=tmp_path, capture_output=True)
-    if run.returncode:
-        pytest.skip("no installed Torque outside the checkout to import first")
     run = subprocess.run([sys.executable, "-I", str(script), "tests/test_offline_harness.py::test_fixture_completion_contract"],
                          cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     assert run.returncode == 4, run.stdout + run.stderr

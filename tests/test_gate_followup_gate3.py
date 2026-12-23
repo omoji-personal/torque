@@ -241,7 +241,7 @@ def test_round4_ordinary_code_is_not_refused(root, command):
     (f'env --chdir=clients/acme python -c "{CD_WRITE}"', ""),
     (f'env -Cclients/acme python -c "{CD_WRITE}"', ""),
     (f'sudo -D clients/acme python -c "{CD_WRITE}"', ""),
-    (f'find . -maxdepth 0 -execdir python -c "{CD_WRITE}" \;', "clients/acme"),
+    (rf'find . -maxdepth 0 -execdir python -c "{CD_WRITE}" \;', "clients/acme"),
     ("python -c \"import os; os.remove(os.path.join('clients', 'x'))\"", ""),
 ])
 def test_round5_uncertain_folder_with_a_record_name_is_refused(root, command, cwd):

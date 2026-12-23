@@ -185,9 +185,7 @@ def run(args: argparse.Namespace) -> int:
         ctx.manifest['snapshot_status'] = snapshot_status
         ctx.set_revert_capabilities()
         ctx.save()
-        c.auto_enqueue_if_pending(ctx, snapshot_status, deploy_id,
-            ['sf', 'project', 'deploy', 'report', '--target-org', args.target_org,
-             '--job-id', deploy_id, '--json'])
+        c.auto_enqueue_if_pending(ctx, snapshot_status, deploy_id)
         ctx.save()
         if snapshot_status == 'pending_finalize_required' and deploy_id and not getattr(args, 'async_deploy', False):
             wait = getattr(args, 'wait', 33)

@@ -236,9 +236,13 @@ def test_an_absent_antigravity_hook_leaves_full_mode_doctor_ready(firm, host):
     code, report = doctor(firm)
     assert not (firm / ".agents" / "hooks.json").exists()
     assert report["ai_access"]["antigravity_hook"]["configured"] is False
-    if host == "antigravity":
-        assert any("Record protection under Antigravity: NOT IN FORCE" in a for a in report["next_actions"])
-    assert report["ready"] is True and code == 0, report["next_actions"]
+    asked = lambda: any("Record protection under Antigravity: NOT IN FORCE" in a for a in report["next_actions"])
+    assert not asked() and report["ready"] is True and code == 0, report["next_actions"]
+    # With a client's approval record to protect, it is advice under the host that would run the hook.
+    ws.add_client(firm, "Example")
+    (firm / "clients" / "example" / "approvals").mkdir()
+    code, report = doctor(firm)
+    assert asked() is (host == "antigravity") and report["ready"] is True and code == 0, report["next_actions"]
 
 
 def edit_agy_hook(root, change):
@@ -360,7 +364,18 @@ def test_full_mode_hook_that_runs_but_allows_the_protected_write_exits_three(fir
     assert code == 3 and report["ready"] is False
 
 
-def test_doctor_names_missing_record_protection_in_full_mode(firm):
+@pytest.mark.parametrize("record", ["consent.json", "approvals", "consent-evidence"])
+def test_doctor_asks_for_record_protection_in_full_mode_only_when_a_client_has_a_record(firm, record):
+    # Full mode without the hook is a choice (--no-hook), so its line states the fact and asks for nothing...
+    ws.add_client(firm, "Example")
+    code, output, error = invoke("doctor", "--workspace", str(firm))
+    assert code == 0 and error == ""
+    assert "Record protection: off (no torque.gate hook in .claude/settings.json; no consent or approval record " \
+           "to protect)" in output
+    assert "NOT IN FORCE" not in output and "ai-access full" not in output
+    # ... until a consent or approval record is there that a tool could change.
+    path = firm / "clients" / "example" / record
+    path.write_text("{}", encoding="utf-8") if path.suffix else path.mkdir()
     code, output, error = invoke("doctor", "--workspace", str(firm))
     assert code == 0 and error == ""
     assert "Record protection: NOT IN FORCE" in output
@@ -463,3 +478,15 @@ def test_disable_all_hooks_follows_settings_precedence(firm, policy, layers, dis
 ])
 def test_doctor_recognizes_a_synced_folder(path, provider):
     assert cli._synced_folder(path, {}) == provider
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs folder permissions")
+def test_a_client_folder_that_cannot_be_read_counts_as_having_a_record(tmp_path):
+    client = tmp_path / "clients" / "acme"
+    client.mkdir(parents=True)
+    assert cli._has_client_records(tmp_path) is False
+    client.chmod(0)
+    try:
+        assert cli._has_client_records(tmp_path) is True
+    finally:
+        client.chmod(0o700)

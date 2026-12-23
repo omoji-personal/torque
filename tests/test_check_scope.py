@@ -1,5 +1,9 @@
 """`torque check metadata` scope: a deploy result, a baseline, --only, files, or everything (said out loud)."""
 import json
+import os
+import threading
+
+import pytest
 
 from check_fixtures import Tree, create_task, element, e10_project, start, USER_ID, DEFAULT
 from torque.checks import metadata, report
@@ -195,3 +199,96 @@ def test_e10_planted_defects(tmp_path):
     grant = hits(r, "access.field-without-grant")[0]
     assert "Shift_Coordinator" in grant["action"]
     assert USER_ID not in json.dumps(r)
+
+
+TAB = '<?xml version="1.0" encoding="UTF-8"?>\n<CustomTab xmlns="http://soap.sforce.com/2006/04/metadata">{}</CustomTab>\n'
+
+
+def with_other_types(folder, tab="<label>Shift</label>"):
+    t = Tree(folder)
+    t.field("Shift__c", "Hours__c")
+    t.apex("Greeting", "public with sharing class Greeting {}")          # its .cls-meta.xml belongs to the class
+    t.add(f"{DEFAULT}/tabs/Shift__c.tab-meta.xml", TAB.format(tab))
+    t.add(f"{DEFAULT}/lwc/hello/hello.js-meta.xml",
+          '<LightningComponentBundle xmlns="http://soap.sforce.com/2006/04/metadata"/>')
+    t.add("manifest/package.xml", '<Package xmlns="http://soap.sforce.com/2006/04/metadata"/>')
+    t.add("notes.xml", "<notes/>")
+    return t
+
+
+def named(r):
+    return [line for line in r["not_checked"] if "no rules here" in line]
+
+
+def test_a_folder_names_the_types_it_has_no_rules_for(tmp_path):
+    t = with_other_types(tmp_path / "p")
+    r = t.check()
+    assert r["scope"]["types_without_rules"] == {"CustomTab": 1}
+    assert named(r) == ["component types with no rules here: CustomTab (1)"]
+    assert "CustomTab (1)" in report.metadata_text(r)
+
+
+def test_a_metadata_api_folder_names_them_too(tmp_path):
+    t = Tree(tmp_path / "p")
+    t.field("Shift__c", "Hours__c")
+    t.add("mdapi/tabs/Shift__c.tab", TAB.format("<label>Shift</label>"))
+    assert t.check()["scope"]["types_without_rules"] == {"CustomTab": 1}
+
+
+def test_a_file_given_by_name_is_named_when_it_has_no_rules(tmp_path):
+    t = with_other_types(tmp_path / "p")
+    r = metadata.check([str(t.root / DEFAULT / "tabs/Shift__c.tab-meta.xml")], analyzer_mode="off", lessons=False)
+    assert r["scope"]["types_without_rules"] == {"CustomTab": 1}
+
+
+def test_a_baseline_names_only_the_ones_that_changed(tmp_path):
+    before, same = with_other_types(tmp_path / "before"), with_other_types(tmp_path / "same")
+    after = with_other_types(tmp_path / "after", "<label>Shifts</label>")
+    after.add(f"{DEFAULT}/tabs/New.tab-meta.xml", TAB.format(""))
+    assert same.check(baseline=str(before.root))["scope"]["types_without_rules"] == {}
+    assert after.check(baseline=str(before.root))["scope"]["types_without_rules"] == {"CustomTab": 2}
+
+
+def test_a_baseline_in_another_folder_layout_changes_nothing(tmp_path):
+    """Torque's own retrieve command gives the Metadata API layout: unpackaged/tabs/Shift__c.tab."""
+    after = with_other_types(tmp_path / "after")
+    after.add(f"{DEFAULT}/reports/F1/R.report-meta.xml", TAB.format("").replace("CustomTab", "Report"))
+    for name, meta in (("unzipped", ""), ("retrieved/main/default", "-meta.xml")):
+        before = Tree(tmp_path / "before" / name)
+        before.field("Shift__c", "Hours__c")
+        before.add(f"tabs/Shift__c.tab{meta}", TAB.format("<label>Shift</label>"))
+        before.add(f"reports/F1/R.report{meta}", TAB.format("").replace("CustomTab", "Report"))
+        assert after.check(baseline=str(before.root))["scope"]["types_without_rules"] == {}, name
+
+
+def test_the_same_file_name_in_two_packages_counts_twice(tmp_path):
+    labels = '<CustomLabels xmlns="http://soap.sforce.com/2006/04/metadata"><labels>{}</labels></CustomLabels>'
+    trees = [Tree(tmp_path / name) for name in ("before", "after")]
+    for t, first in zip(trees, ("old", "new")):
+        t.field("Shift__c", "Hours__c")
+        t.add("one/main/default/labels/CustomLabels.labels-meta.xml", labels.format(first))
+        t.add("two/main/default/labels/CustomLabels.labels-meta.xml", labels.format("same"))
+    assert trees[1].check()["scope"]["types_without_rules"] == {"CustomLabels": 2}
+    assert trees[1].check(baseline=str(trees[0].root))["scope"]["types_without_rules"] == {"CustomLabels": 1}
+
+
+def test_a_text_that_quotes_metadata_is_not_metadata(tmp_path):
+    t = with_other_types(tmp_path / "p")
+    quoted = TAB.format("")
+    for name in ("README.md", "notes.txt", "scripts/make.sh", "docs/page.xml", ".env"):
+        t.add(name, f"See this example:\n{quoted}\n")
+    t.add("config/tab.json", quoted)
+    t.add(f"{DEFAULT}/tabs/Commented.tab-meta.xml", quoted.replace("<CustomTab", "<!-- a <b> -->\n<CustomTab", 1))
+    assert t.check()["scope"]["types_without_rules"] == {"CustomTab": 2}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+def test_a_named_pipe_in_the_folder_does_not_stop_the_check(tmp_path):
+    t = with_other_types(tmp_path / "p")
+    for name in (".env", "local", "x.tab-meta.xml"):
+        os.mkfifo(t.root / name)
+    done = []
+    run = threading.Thread(target=lambda: done.append(t.check()), daemon=True)
+    run.start()
+    run.join(20)
+    assert done and done[0]["scope"]["types_without_rules"] == {"CustomTab": 1}

@@ -2,7 +2,7 @@
 
 Alpha 10 is a development build with no package-index release. It adds de-identified mode,
 Windows in CI, four synthetic demo recipes, and `torque` naming on every forwarded route.
-The [alpha 9 record](validation.md) keeps the earlier live and local evidence. Those results
+The [alpha 9 record](validation-alpha9.md) keeps the earlier live and local evidence. Those results
 do not qualify alpha 10's changed bytes.
 
 ## Source and CI verification

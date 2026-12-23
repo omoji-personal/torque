@@ -33,15 +33,12 @@ def _fake_sf(folder):
     """Put FAKE_SF on a folder the offline guard lets replace its unavailable sf stub."""
     folder.mkdir()
     (folder / ".offline-fixture-bin").touch()
-    if os.name == "nt":  # Windows starts an .exe, not a script
-        from distlib.scripts import ScriptMaker
-        maker = ScriptMaker(None, str(folder))
-        maker.executable = sys.executable
-        maker.variants = {""}
-        maker.script_template = FAKE_SF
-        maker.make("sf = builtins:print")
+    (folder / "fake_sf.py").write_text(FAKE_SF, encoding="utf-8")
+    if os.name == "nt":
+        # As in the offline runner, use the installed interpreter. Windows
+        # can refuse a freshly generated launcher with WinError 4551.
+        (folder / "sf.cmd").write_text(f'@"{sys.executable}" "%~dp0fake_sf.py" %*\n', encoding="utf-8")
     else:
-        (folder / "fake_sf.py").write_text(FAKE_SF, encoding="utf-8")
         (folder / "sf").write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " "
                                    + shlex.quote(str(folder / "fake_sf.py")) + ' "$@"\n', encoding="utf-8")
         (folder / "sf").chmod(0o755)
@@ -168,3 +165,15 @@ def test_checks_that_could_not_run_are_not_reported_as_failures(statuses, code, 
         assert not_run in text
     else:
         assert "could not run" not in text
+
+
+def test_a_cut_off_log_is_not_a_pass(monkeypatch):
+    """Nothing found in the part Salesforce kept says nothing about the rest."""
+    def sf(argv, **kwargs):
+        if argv[:3] == ["sf", "data", "query"]:
+            return _query(0, [{"Id": "07L000000000001AAA"}])(argv)
+        body = "09:00:00.001 (1000000)|EXECUTION_STARTED\n*********** MAXIMUM DEBUG LOG SIZE REACHED ***********"
+        return SimpleNamespace(returncode=0, stdout=body, stderr="")
+    _analyzer_against(monkeypatch, sf)
+    result = dispatch_side_eff("synthetic", "x")
+    assert result.status == "MANUAL_REQUIRED" and "cut off" in result.detail and "log level" in result.detail

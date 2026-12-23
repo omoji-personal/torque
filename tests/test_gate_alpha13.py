@@ -723,6 +723,20 @@ def test_watchdog_stops_an_exponential_glob_through_self_links(wsg):
     assert elapsed < 15, elapsed
 
 
+@pytest.mark.parametrize("answer", [0, 2])
+def test_a_check_that_ends_while_the_watchdog_blocks_still_exits_2(wsg, answer):
+    """The time runs out as the check finishes: Python ended the process between the two, with exit 0 or, when the
+    watchdog held stderr, with an abort (seen on 21 December 2026), and only exit 2 blocks the call."""
+    code = ("import sys, threading, time, torque.gate as g\n"
+            "started = threading.Event()\n"
+            "g.GATE_TIME_BUDGET = -1.0\n"
+            "g._budget_reason = lambda exc: (started.set(), time.sleep(0.5), 'time budget')[2]\n"
+            f"g.evaluate = lambda: (started.wait(20), {answer})[1]\n"
+            "sys.exit(g.main())\n")
+    result, _ = _run_main(code, {}, wsg)
+    assert result.returncode == 2 and "time budget" in result.stderr, (result.returncode, result.stderr)
+
+
 def test_watchdog_does_not_fire_on_an_ordinary_call(wsg):
     code = "import sys, torque.gate as g\nsys.exit(g.main())\n"
     event = {"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": str(wsg / "project")}

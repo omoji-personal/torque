@@ -125,9 +125,7 @@ def run(args: argparse.Namespace) -> int:
 
         # Codex-R1-P1-02: auto-enqueue if pending
         if snap_status == "pending_finalize_required" and job_id:
-            c.auto_enqueue_if_pending(ctx, snap_status, job_id,
-                ["sf", "data", "update", "resume", "--target-org", args.target_org,
-                 "--job-id", job_id, "--json"])
+            c.auto_enqueue_if_pending(ctx, snap_status, job_id)
 
         # Post: no further query (bulk job IDs are the durable handle)
         ctx.update_phase("post_finalize",

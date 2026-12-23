@@ -23,6 +23,7 @@ import time
 import urllib.parse
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 # sf/sfdx leading command words that stay local and never touch an org, as long as
 # no org flag (_sf_org_flags) also appears on the line. This is the one classifier
@@ -497,51 +498,258 @@ def _is_sf_token(tok: str) -> bool:
     return _basename(tok) in ("sf", "sfdx")
 
 
-# Commands whose arguments are data they look up, search or print, never a program
-# they run. A `sf`/`sfdx`/`@salesforce/cli` word that is one of these commands'
-# arguments (which sf, where.exe sf, Get-Command sf, rg sfdx, echo sf) is not an sf
-# call. Every other position keeps reading such a word as a call, as before, so an sf
-# call behind a runner (cmd /c, Start-Process, node .../run.js, env, time, sudo, xargs,
-# npx, then/do/else) is still caught: the gate fails closed on sf, and exempts only
-# these known readers.
-_SF_DATA_HEADS = {"which", "where", "whereis", "type", "get-command", "gcm", "rg", "grep", "egrep", "fgrep",
-                  "ack", "ag", "select-string", "sls", "findstr", "echo", "printf", "cat", "head", "tail",
-                  "less", "more", "test", "[", "[[", "write-output", "write-host"}
-# Options of a search command that run a program for each match (or as a
-# preprocessor), so a word after the command is not merely data: find -exec, fd -x,
-# rg --pre. With one of these the sf word is read as a call, as everywhere else.
+# Commands whose arguments are data, never a program they run. A word such as sf, patch,
+# tar or tree that is one of these commands' arguments (which sf, rg sfdx, echo patch,
+# mkdir tree) is not a call. Every other position keeps reading such a word as a call, so
+# one behind a runner (cmd /c, Start-Process, node .../run.js, env, time, sudo, xargs,
+# npx, then/do/else) or a command the gate does not know is still caught: it fails closed
+# and exempts only these.
+_LOOKUPS = {"which", "where", "whereis", "type", "get-command", "gcm"}
+_PRINTERS = {"echo", "printf", "write-output", "write-host"}
+_READERS = {"rg", "grep", "egrep", "fgrep", "ack", "ag", "select-string", "sls", "findstr", "cat", "head", "tail",
+            "less", "more", "test", "[", "[[", "find", "fd"}
+_DATA_HEADS = _LOOKUPS | _PRINTERS | _READERS | {
+    "man", "sort", "ls", "cd", "pushd", "pwd", "mkdir", "rmdir",
+    "touch", "cp", "mv", "rm", "wc", "diff", "cmp", "jq", "stat", "file", "basename", "dirname", "realpath", "du",
+    "curl", "make", "pip", "pip3", "pytest", "chmod", "sed", "tee", "get-content", "gc", "test-path", "get-item"}
+# Where the system and the package managers keep them. The same name in another folder can be any program.
+_SYSTEM_PROGRAM_RE = re.compile(r"(?:/usr(?:/local)?)?/s?bin/[\w.-]+$|/opt/homebrew/(?:opt/[\w.@-]+/)?bin/[\w.-]+$|"
+                                r"[A-Za-z]:[/\\](?:Windows|Program Files(?: \(x86\))?)[/\\]", re.IGNORECASE)
+# Options that run a program for each match, as a preprocessor or as a pager, so a word
+# after the command is not merely data: find -exec, fd -x, rg --pre. With one of these the
+# word is read as a call, as everywhere else. A long one counts cut short too.
 _EXEC_OPTIONS = {"find": ("-exec", "-execdir", "-ok", "-okdir"),
-                 "fd": ("-x", "--exec", "-X", "--exec-batch"),
-                 "rg": ("--pre",)}
-# npm/pnpm/yarn subcommands that only list or describe packages (npm ls @salesforce/cli).
+                 "fd": ("--exec", "--exec-batch"),
+                 "rg": ("--pre", "--hostname-bin"),
+                 "ag": ("--pager",), "ack": ("--pager",),
+                 "man": ("--pager", "--html", "--preprocessor"),
+                 "sort": ("--compress-program",),
+                 "git": ("--exec", "--upload-pack", "--receive-pack", "--open-files-in-pager"),
+                 "pip": ("--editor", "--python"), "pip3": ("--editor", "--python"),
+                 "npm": ("--script-shell", "--git"), "pnpm": ("--script-shell", "--git"),
+                 "gh": ("--",)}
+# The same as single letters, which can share a word with others (fd -Hx).
+_EXEC_LETTERS = {"fd": "xX", "man": "PHp", "git rebase": "x", "git grep": "O"}
+# Programs that run other programs in some of their subcommands: only these subcommands
+# take plain words (git commit -m patch, npm version patch, gh api -X PATCH).
+_DATA_VERBS = {
+    "git": {"add", "blame", "branch", "checkout", "cherry-pick", "commit", "describe", "diff", "fetch", "grep",
+            "init", "log", "ls-files", "merge", "mv", "pull", "push", "rebase", "remote", "reset", "restore",
+            "revert", "rev-parse", "rm", "shortlog", "show", "stash", "status", "switch", "tag", "worktree"},
+    "gh": {"api", "auth", "browse", "cache", "gist", "issue", "label", "pr", "release", "repo", "ruleset", "run",
+           "search", "secret", "status", "variable", "workflow"},
+    "brew": {"info", "install", "list", "ls", "outdated", "reinstall", "search", "uninstall", "upgrade"},
+}
+# npm/pnpm/yarn subcommands that only list or describe packages (npm ls @salesforce/cli),
+# or take package names and version steps.
 _PKG_LIST_VERBS = {"ls", "list", "la", "ll", "view", "info", "show", "outdated", "why", "explain", "search",
                    "find", "s", "se", "v"}
+_PKG_VERBS = _PKG_LIST_VERBS | {"version", "install", "i", "add", "uninstall", "remove", "rm", "un", "update", "up"}
+_DATA_VERBS.update(npm=_PKG_VERBS, pnpm=_PKG_VERBS, yarn=_PKG_VERBS)
+# Options written before the subcommand: those that take a value, and those that do not.
+_BEFORE_VERB = {"git": ({"-C"}, {"--no-pager", "--no-optional-locks", "--literal-pathspecs"}),
+                "npm": ({"--prefix"}, {"--silent", "-s"}), "pnpm": ({"-C", "--dir", "--filter"}, {"--silent"}),
+                "gh": ({"-R", "--repo"}, set())}
 
 
-def _sf_command_position(words: list[str], index: int) -> bool:
-    """True when the sf word at words[index] is read as an sf call. That is every
-    position except an argument of a command that only looks up, searches or prints its
-    arguments (_SF_DATA_HEADS, `command -v`/`-V`, `npm ls` and the like, a `find` with
-    no -exec). The head of the simple command is its first word that is not an
+class _Line(NamedTuple):
+    """What the whole command line can do with its words, for _command_position."""
+    strict: bool = False      # something in it can run a word: only sf, behind a lookup or a reader, is exempt
+    printed: bool = False     # what it prints can reach a shell (echo ... | sh)
+    looked_up: bool = False   # it runs a program that a lookup found: $(which sf) org list
+
+
+# Programs that run a string, a function or an alias: with one of them in the line, a
+# word that is one command's argument can become another's program.
+_STRING_RUNNERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd", "iex",
+                   "invoke-expression", "invoke-command", "eval", "source", "xargs", "parallel", "watch", "ssh",
+                   "function", "alias", "set-alias", "new-alias", "sal", "nal", "doskey", "hash"}
+# Those that give a command name another meaning for the rest of the line.
+_DEFINERS = {"eval", "iex", "invoke-expression", "function", "alias", "set-alias", "new-alias", "sal", "nal", "doskey",
+             "hash"}
+# name() begins a function, whatever its body looks like; zsh keeps its functions, aliases and commands in arrays.
+_FUNCTION_RE = re.compile(r"\(\s?\)|\b(?:functions|aliases|galiases|saliases|commands)(?:\[|\+?=)")
+_INTERPRETER_RE = re.compile(r"(?:python|node|perl|ruby|php|osascript|[gmn]?awk)[\d.]*")
+# Programs that start the program after their own options, and how many plain words come before it.
+_WRAPPERS = {"exec": 0, "env": 0, "sudo": 0, "doas": 0, "time": 0, "nohup": 0, "nice": 0, "command": 0, "builtin": 0,
+             "stdbuf": 0, "caffeinate": 0, "setsid": 0, "ionice": 0, "arch": 0, "noglob": 0, "nocorrect": 0, "chrt": 0,
+             "timeout": 1, "gtimeout": 1, "taskset": 1, "flock": 1, "chroot": 1, "unbuffer": 0}
+_PS_STARTERS = {"start-process", "saps", "start"}
+
+
+def _names(text: str) -> set[str]:
+    """Every word of the text that could name a program: the last part of a path, also with quotes or backslashes
+    inside the word (s"h", b\\ash)."""
+    found = {word for word, folder in re.findall(r"([\w.-]+)(/?)", text) if not folder}
+    found.update(re.split(r"[\s;&|(){}<>`$=,:\[\]]+", re.sub(r"[\"'\\]", "", text)))
+    return {_basename(word) for word in found}
+
+
+def _line_of(command: str, powershell: bool = False) -> _Line:
+    flat = re.sub(r"\s+", lambda run: "\n" if "\n" in run[0] else " ", re.sub(r"\\\r?\n", "", command))
+    built, runs = _found_at_run_time(flat, powershell)
+    runs = runs or bool(_names(flat) & _STRING_RUNNERS or _FUNCTION_RE.search(flat))
+    return _Line(strict=runs or built or bool(re.search(r"\r(?!\n)", command)) or (powershell and "`" in command),
+                 printed=runs or built, looked_up=built)
+
+
+def _found_at_run_time(flat: str, powershell: bool) -> tuple[bool, bool]:
+    """(a simple command's program is a variable or a substitution: `$SF ...`, `$(which sf) ...`, `& (gcm sf) ...`;
+    a file is sourced or something is piped to an interpreter). A program known only at run time can be any word the
+    line prints. Quotes are not followed, which can only find too much."""
+    if re.search(r"&\s?\(|(?:^|[\s;|&({])\.\s?\(", flat):
+        return True, False
+    runs = piped = False
+    for part in re.split(r"(\|\|?|[;&\n(){}])", flat):
+        if part in ("|", "||", ";", "&", "\n", "(", ")", "{", "}"):
+            piped = part == "|" or (piped and part in "&\n({")
+            continue
+        words = part.split()
+        if powershell and words and words[0].startswith("$"):       # $x = ...: what follows is the command
+            words = part.split("=", 1)[1].split() if re.match(r"\s?\$[\w:]+\s?[-+*/]?=", part) else words
+        wrapped, skip = False, 0
+        for word in words:
+            bare = word.lstrip("\"'")
+            if _ASSIGN_RE.match(bare):
+                if bare.count('"') % 2 or bare.count("'") % 2:
+                    skip = -1                                        # A="x y": the value goes on in the next word
+                continue
+            if skip < 0:
+                skip = 0 if '"' in word or "'" in word else -1
+                continue
+            if word in _SHELL_KEYWORDS:
+                continue
+            if "$" in bare or "`" in bare:
+                return True, runs
+            name = _basename(bare.strip("\"'"))
+            if name in _PS_STARTERS:
+                return True, runs
+            if name == "." or (piped and _INTERPRETER_RE.fullmatch(name)):
+                runs = True
+            if name in _WRAPPERS:
+                wrapped, skip = True, _WRAPPERS[name]
+            elif not wrapped or not (skip or re.match(r"[-\d]", word)):
+                break
+            else:                               # an option can take the next word as its value
+                skip = 1 if word.startswith("-") else max(skip - 1, 0)
+        piped = piped and not words
+    return False, runs
+
+
+def _looks_up(name: str, between: list[str]) -> bool:
+    """command -v sf looks the program up, like which; `command env -v sf` runs it."""
+    return (name in ("command", "builtin") and bool(between) and all(re.fullmatch(r"-[pvV]+", b) for b in between)
+            and bool(set("vV") & set("".join(between))))
+
+
+def _command_position(words: list[str], index: int, line: _Line = _Line()) -> bool:
+    """True when words[index] is read as a program that runs. That is every position
+    except an argument of a command whose arguments are data (_DATA_HEADS, a subcommand
+    in _DATA_VERBS, `command -v`/`-V`, a `find` with no -exec), or of sf and torque
+    themselves. The head of the simple command is its first word that is not an
     assignment or a shell keyword (then, do, else, ...), so `then sf ...` reads sf as
-    the head. Defaulting to a call keeps every runner that wraps sf caught."""
+    the head. Defaulting to a call keeps every runner that wraps a program caught, and in
+    a line that can run its words (_Line) nothing but sf is exempt."""
     head = 0
     while head < len(words) and (_ASSIGN_RE.match(words[head]) or words[head] in _SHELL_KEYWORDS):
         head += 1
-    if head >= index:
-        return True  # sf is the head of its simple command
+    if head >= index or (line.strict and not _is_sf_token(words[index])):
+        return True  # it is the head of its simple command, or the line can run it
     name = _basename(words[head])
     between = words[head + 1:index]
-    runs = _EXEC_OPTIONS.get(name, ())
-    if runs and any(w.split("=", 1)[0] in runs for w in words):
-        return True  # find -exec sf, fd -x sf, rg --pre sf run the program
-    if name in _SF_DATA_HEADS or name in ("find", "fd"):
+    if (line.printed and name in _PRINTERS) or (line.looked_up and (
+            name in _LOOKUPS or name in ("command", "find", "fd"))):
+        return True
+    if re.search(r"[/\\]", words[head]) and CONSOLE_SCRIPTS.get(name) != "torque" and not _is_sf_token(words[head]) \
+            and not _SYSTEM_PROGRAM_RE.match(words[head]):
+        return True  # ./make, project/cat: a file of that name can be any program
+    verb = 0
+    valued, bare = _BEFORE_VERB.get(name, ((), ()))
+    while verb < len(between) and (between[verb] in valued or between[verb] in bare):
+        verb += 2 if between[verb] in valued else 1
+    subcommand = between[verb].casefold() if verb < len(between) else ""
+    letters = _EXEC_LETTERS.get(name) or _EXEC_LETTERS.get(f"{name} {subcommand}", "")
+    for option in (w.split("=", 1)[0] for w in words[head + 1:] if w.startswith("-")):
+        if any(run == option or (len(option) > 2 and option.startswith("--") and run.startswith(option))
+               for run in _EXEC_OPTIONS.get(name, ())):
+            return True  # find -exec sf, rg --pre sf, git push --exe sf run the program
+        if not option.startswith("--") and set(letters) & set(option):
+            return True  # fd -x sf, fd -Hx sf
+    if name in ("find", "fd", "rg", "ag", "ack", "sort") and set("$`") & set(words[index - 1]) and index - 1 > head:
+        return True  # find project $X tree .: the word before can turn out to be -exec
+    if line.strict:
+        return not (name in _LOOKUPS | _PRINTERS | _READERS or _looks_up(name, between)
+                    or (name in ("npm", "pnpm", "yarn") and subcommand in _PKG_LIST_VERBS))
+    if name in _DATA_HEADS - _LOOKUPS - _PRINTERS - _READERS and _is_sf_token(words[index]):
+        return True  # cp bin/sf x && ./x org list
+    if name in _DATA_HEADS:
         return False  # which sf, rg sfdx, echo sf, find . -name sf: data, not a call
-    if name in ("command", "builtin") and any(b in ("-v", "-V") for b in between):
-        return False  # command -v sf looks the program up, like which
-    if name in ("npm", "pnpm", "yarn") and words[head + 1:head + 2] and words[head + 1].casefold() in _PKG_LIST_VERBS:
-        return False  # npm ls @salesforce/cli lists packages
+    if name in ("command", "builtin"):
+        return not _looks_up(name, between)
+    if name in ("npm", "pnpm") and subcommand in ("run", "run-script"):
+        # `run NAME` starts a script of the project. npm's built-in `env` runs what follows it.
+        return not (verb + 1 == len(between) and index == len(words) - 1 and not _is_sf_token(words[index])
+                    and _basename(words[index]) not in CONSOLE_SCRIPTS)
+    if name in _DATA_VERBS:
+        return subcommand not in _DATA_VERBS[name]
+    if _is_sf_token(words[head]):
+        return False  # sf project generate --name patch
+    if CONSOLE_SCRIPTS.get(name) == "torque":
+        # Each can be followed by a program of its own.
+        return "launch" in between or "--" in between or any(word.startswith("--hook") for word in between)
     return True
+
+
+# The message of a commit or a pull request is text, however many lines and command words
+# it holds: the plain quoted string, or the here-document an assistant writes it with. Read
+# only where the quoting before it is certain (nothing quoted or built at run time), and only
+# when nothing in the text itself could end it or run.
+_MESSAGE_RE = re.compile(
+    r"\A(?P<before>(?:[^'\"`\\$#<>(){}\u2018-\u201f]*[;&|\n])?[ \t]*"
+    r"(?:git(?:[ \t]+-C[ \t]+[\w./-]+|[ \t]+--no-pager)*[ \t]+(?:commit|tag|stash|merge)(?P<git>)"
+    r"|gh[ \t]+(?:pr|issue|release)[ \t]+(?:create|edit|comment))"
+    r"(?:[ \t]+(?:[\w./:=@,+~-]+|\"[^\"$`\\\u201c-\u201f]*\"|'[^'\u2018-\u201b]*'))*?"
+    r"[ \t]+(?(git)(?:-[aefiknopqsuvz]*m|--message)|(?:--body|-b|--title|-t|--notes|-n))(?:[ \t]+|=))"
+    r"(?:\"[^\"$`\\\u201c-\u201f]*\"|'[^'\u2018-\u201b]*'"
+    r"|\"\$\(cat[ \t]+<<[ \t]*'(?P<tag>\w+)'\n(?P<body>(?:(?!(?P=tag)\n)[^\n]*\n)*)(?P=tag)\n[ \t]*\)\")")
+
+
+def _without_message(command: str) -> str:
+    """command with each commit or pull request message replaced by one word."""
+    if len(command) > 20_000:
+        return command
+    for _ in range(8):
+        match = _MESSAGE_RE.match(command)
+        if match is None or not _only_text(match.group("body") or "") or _names(match.group("before")) & _DEFINERS \
+                or _FUNCTION_RE.search(match.group("before")):
+            break
+        command = match.group("before") + "message" + command[match.end():]
+    return command
+
+
+def _only_text(body: str) -> bool:
+    """Whether no shell can run a part of this here-document. Bash 3.2 (macOS) looks for the end of $(...) in its text
+    too: a lone parenthesis there puts the rest inside the outer quotes, where a backtick, a dollar sign, a quote or
+    a backslash means something. With one of those, each line needs its quotes, backticks and parentheses in pairs."""
+    if not set("\"$`\\") & set(body):
+        return True
+    if set("'\\") & set(body) or "${" in body or "$(" in body or '$"' in body:
+        return False
+    spans = re.compile(r"`[^`\"]*`|\"[^\"`]*\"")
+    for line in body.split("\n"):
+        rest = spans.sub("", line)
+        if set("`\"") & set(rest) or not all(map(_paired, (rest, *spans.findall(line)))):
+            return False
+    return True
+
+
+def _paired(text: str) -> bool:
+    depth = 0
+    for char in text:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def _sf_topic(rest: list[str]) -> tuple[str, ...]:
@@ -931,41 +1139,6 @@ def _token_is_client_path(tok: str, clients: Path, cwd: Path, workspace: Path) -
     # is a sibling client or initiative folder, whose parent is clients/).
     paths, roots = _token_paths(tok, cwd, workspace)
     return any(_is_within(p, clients) for p in paths) or any(_reaches(r, clients) for r in roots)
-
-
-def _token_targets_claude_dir(tok: str, claude_dir: Path, cwd: Path) -> bool:
-    if not tok:
-        return False
-    paths, roots = _token_paths(tok, cwd)
-    return any(_is_within(p, claude_dir) for p in paths) or any(_reaches(r, claude_dir) for r in roots)
-
-
-def _token_targets_package(tok: str, cwd: Path) -> bool:
-    """True if a Bash token names the installed torque package (or its install
-    metadata), so the session cannot edit or delete the gate itself."""
-    if _TORQUE_INSTALL_RE.search(tok):
-        return True
-    paths, _ = _token_paths(tok, cwd)
-    package = _package_dir()
-    return any(_is_within(p, package) for p in paths)
-
-
-def _token_names_agents_dir(tok: str, workspace: Path, cwd: Path) -> bool:
-    """True when a token names the workspace's .agents folder itself: removing,
-    renaming or replacing it takes Antigravity's hooks.json with it. The rules,
-    skills and worker roles inside it stay editable."""
-    if not tok:
-        return False
-    paths, _ = _token_paths(tok, cwd)
-    agents = _cf(os.path.realpath(str(workspace / ".agents")))
-    return any(_cf(str(path)) == agents for path in paths)
-
-
-def _token_names_guarded_file(tok: str, cwd: Path) -> bool:
-    if _targets_guarded_file(tok):
-        return True
-    paths, _ = _token_paths(tok, cwd)
-    return any(_targets_guarded_file(p.as_posix()) for p in paths)
 
 
 def _is_recursive_search(tok: str, rest: list[str]) -> bool:
@@ -2176,12 +2349,12 @@ CHECK_OPTIONS = {
     "metadata": {"--changed-from": None, "--baseline": None, "--only": None, "--ignore": None,
                  "--analyzer": ("auto", "off", "required"), "--fail-on": ("never", "error", "warning"),
                  "--json": False},
-    "result": {"--json": False},
+    "result": {"--json": False, "--counts-only": False},
 }
 CHECK_PATH_OPTIONS = ("--changed-from", "--baseline")
 CHECK_LOOSE_CHARS = frozenset("$`*?[]{}~%!()@")
 CHECK_FORMS = ("`torque check metadata PATH ...` (with --changed-from, --baseline, --only, --analyzer, --ignore, "
-               "--fail-on, --json) and `torque check result RESULT.json` (with --json)")
+               "--fail-on, --json) and `torque check result RESULT.json` (with --json, --counts-only)")
 CHECK_REASON = ("torque check runs here only as " + CHECK_FORMS + ", with no other option, no client and no org")
 CHECK_DEPLOYED_REASON = ("torque check deployed reads an org, which build-only mode keeps out of the session. "
                          "Two forms run here: " + CHECK_FORMS)
@@ -2486,7 +2659,7 @@ def _without_redirections(toks: list[str]) -> list[str]:
 
 
 def _block_command(toks: list[str], clients: Path, claude_dir: Path, workspace: Path, cwd: Path,
-                   org_rules: bool = True, copy: bool = False, alone: bool = False) -> str:
+                   org_rules: bool = True, copy: bool = False, alone: bool = False, line: _Line = _Line()) -> str:
     """Scan every token (not just the head) so a wrapper, an env-var prefix, or a
     grouping construct cannot hide an org call, a client-context command, or a
     self-disable attempt behind it. `alone`: these tokens are the whole call (one
@@ -2511,9 +2684,9 @@ def _block_command(toks: list[str], clients: Path, claude_dir: Path, workspace: 
             reason = _git_location_reason(rest, words[:i], workspace, cwd)
             if reason:
                 return reason
-        if _is_sf_token(tok) and not _sf_command_position(words, i):
-            # A bare `sf`/`sfdx`/`@salesforce/cli` word that is an argument to another
-            # command (which sf, rg sfdx, npm ls @salesforce/cli) is not an sf call.
+        if not _command_position(words, i, line):
+            # An argument of another command (which sf, git commit -m patch, npm version
+            # patch, gh api -X PATCH) is not a call. Its path is still checked below.
             pass
         elif _is_sf_token(tok) and (_sf_is_help(rest) or _sf_is_version(rest)):
             # oclif handles help and the global version flag before it runs a command,
@@ -2628,7 +2801,7 @@ def _block_command(toks: list[str], clients: Path, claude_dir: Path, workspace: 
         else:
             bases = [cwd, *_next_cwds([cwd], target)]
         for base in dict.fromkeys(bases):
-            reason = _block_command(rest_toks, clients, claude_dir, workspace, base, org_rules, copy)
+            reason = _block_command(rest_toks, clients, claude_dir, workspace, base, org_rules, copy, line=line)
             if reason:
                 return reason
         return ""
@@ -2778,17 +2951,25 @@ def _holds_gate(path: Path) -> bool:
 def _token_reason(tok: str, clients: Path, claude_dir: Path, workspace: Path, cwd: Path, write: bool) -> str:
     """Why one Bash token is blocked, or "". write is True when the command
     writes files and tok is not the command being run."""
-    if _token_names_guarded_file(tok, cwd):
+    if _targets_guarded_file(tok):
         return "this command targets workspace.json, the hook configuration, or consent and approval records"
-    if _token_targets_claude_dir(tok, claude_dir, cwd):
+    # Resolve the ordinary reading once per token. Never share filesystem
+    # results across tokens or calls. The client check below additionally
+    # considers unknown parameters relative to the full workspace.
+    paths, roots = _token_paths(tok, cwd)
+    if any(_targets_guarded_file(p.as_posix()) for p in paths):
+        return "this command targets workspace.json, the hook configuration, or consent and approval records"
+    if any(_is_within(p, claude_dir) for p in paths) or any(_reaches(r, claude_dir) for r in roots):
         return "this command targets the .claude hook configuration directory"
-    if write and _token_names_agents_dir(tok, workspace, cwd):
-        return "this command targets the .agents folder, which holds the Antigravity hook configuration"
-    if _token_targets_package(tok, cwd):
+    if write and tok:
+        # Protect the directory itself. Skills and worker roles inside remain editable.
+        agents = _cf(os.path.realpath(str(workspace / ".agents")))
+        if any(_cf(str(p)) == agents for p in paths):
+            return "this command targets the .agents folder, which holds the Antigravity hook configuration"
+    if _TORQUE_INSTALL_RE.search(tok) or any(_is_within(p, _package_dir()) for p in paths):
         return "this command targets the installed Torque package that enforces this mode"
     if _token_is_client_path(tok, clients, cwd, workspace):
         return "this command reaches client context"
-    paths, _ = _token_paths(tok, cwd)
     if any(_in_interpreter(p, write) for p in paths):
         return "this command targets the Python installation that runs the build-only mode hook"
     if write and any(_is_shadow_path(p, workspace) for p in paths):
@@ -2930,7 +3111,8 @@ def _one_command(command: str, tool_name: str) -> bool:
 
 
 def _scan_bash(command: str, clients: Path, claude_dir: Path, workspace: Path, cwd: Path | list[Path],
-               _depth: int = 0, org_rules: bool = True, copy: bool = False, alone: bool = False) -> str:
+               _depth: int = 0, org_rules: bool = True, copy: bool = False, alone: bool = False,
+               line: _Line | None = None) -> str:
     """Check every simple command that command can run, as the command reader
     (_read_commands) finds them, against each directory it could run in. `alone`: the
     caller found the call to be one simple command (_one_command); it holds only when
@@ -2938,6 +3120,7 @@ def _scan_bash(command: str, clients: Path, claude_dir: Path, workspace: Path, c
     if _depth == 0 and len(command) > MAX_INPUT_CHARS:
         # decide() blocks this first; kept here so no caller parses an over-long command.
         return _too_long(len(command))
+    line = _line_of(command) if line is None else line
     items = _read_commands(command, workspace, cwd, _depth)
     if alone:
         items = list(items)
@@ -2956,7 +3139,7 @@ def _scan_bash(command: str, clients: Path, claude_dir: Path, workspace: Path, c
         elif kind == "segment":
             toks, _sep, cwds, _unknown = item
             for here in cwds:
-                reason = (_block_command(toks, clients, claude_dir, workspace, here, org_rules, copy, alone)
+                reason = (_block_command(toks, clients, claude_dir, workspace, here, org_rules, copy, alone, line)
                           if toks else "")
                 if reason:
                     return reason
@@ -3329,7 +3512,9 @@ def _powershell_as_bash(command: str) -> str:
             # folder below the current one, so the current folder is searched too.
             rest += " ."
         return _PS_HEADS[name] + rest
-    text = re.sub(r"`\r?\n", " ", command.replace("\\", "/")).replace("`", "")
+    text = re.sub(r"\r\n?", "\n", command.replace("\\", "/"))        # a lone carriage return ends a line too
+    text = re.sub(r"(#[^\n]*)`\n", r"\1\n", text)                    # so does the end of a comment
+    text = text.replace("`\n", " ").replace("`", "")
     return _PS_HEAD_RE.sub(simple, text)
 
 
@@ -3341,6 +3526,8 @@ def _powershell_commands(command: str) -> list[str]:
     when that cannot be read."""
     found = [_powershell_as_bash(command)]
     evaluates = bool(_PS_EVALUATOR_RE.search(command))
+    if evaluates and re.search(r"`[rn]", command):
+        found.append(_powershell_as_bash(re.sub(r"(?:`[rn])+", "\n", command)))     # a line end written in a string
     for text in found:
         try:
             words = shlex.split(text, posix=True)
@@ -3660,14 +3847,17 @@ def _decide_root_for(tool_name: str, tool_input: dict, workspace: Path, cwd: Pat
         # command as the Bash scan can read it, and on the strings it can run.
         texts = [str(command or "")]
         alone = _one_command(texts[0], tool_name)
-        if "powershell" in tool_name.casefold():
+        texts = [_without_message(texts[0])]
+        powershell = "powershell" in tool_name.casefold()
+        line = _line_of(texts[0], powershell)
+        if powershell:
             try:
                 texts = _powershell_commands(texts[0])
             except ValueError as exc:
                 return False, _command_block_message(str(exc))
         for text in texts:
             reason = _scan_bash(text, clients, claude_dir, workspace, cwd, org_rules=org_rules, copy=copy,
-                                alone=alone)
+                                alone=alone, line=line)
             if reason:
                 return False, _command_block_message(reason)
         return True, ""
@@ -4225,13 +4415,13 @@ def _is_workspace_root(folder: Path) -> bool:
 def _protected_record(path: Path) -> bool:
     """path is an engagement's binding, or a client's consent, consent evidence,
     approval, control, request or claim record (or inside one), in a Torque
-    workspace. Folder and record names are matched case-insensitively (as _cf
-    matches everywhere else), since a case variant reaches the same file or
-    folder as the canonical name on a case-insensitive filesystem."""
+    workspace. Folder and record names are matched case-insensitively on every
+    system, since a case variant reaches the same file or folder as the canonical
+    name on a case-insensitive filesystem, which Linux can have mounted too."""
     parts = path.parts
     for index in range(len(parts) - 3, -1, -1):
-        names = _ENGAGEMENT_RECORDS.get(_cf(parts[index]))
-        if names and any(_cf(parts[index + 2]) == _cf(name) for name in names):
+        names = _ENGAGEMENT_RECORDS.get(parts[index].casefold())
+        if names and parts[index + 2].casefold() in names:
             return _is_workspace_root(Path(*parts[:index]))
     return False
 
@@ -4244,11 +4434,11 @@ def _holds_records(path: Path) -> bool:
     try:
         if not os.path.isdir(path):
             return False
-        names = _ENGAGEMENT_RECORDS.get(_cf(path.parent.name))
+        names = _ENGAGEMENT_RECORDS.get(path.parent.name.casefold())
         if names and _is_workspace_root(path.parent.parent):
             return any(os.path.exists(path / name) for name in names)
         for folder, names in _ENGAGEMENT_RECORDS.items():
-            base = path if _cf(path.name) == _cf(folder) else path / folder
+            base = path if path.name.casefold() == folder else path / folder
             if os.path.isdir(base) and _is_workspace_root(base.parent) and any(
                     os.path.exists(child / name) for child in base.iterdir() if os.path.isdir(child) for name in names):
                 return True
@@ -4347,6 +4537,118 @@ def _is_cached_git_rm(toks: list[str]) -> bool:
             and "--cached" in options and bool(paths))
 
 
+# A connector's tool, by the words of its own name (mcp__SERVER__read_text_file): it only reads when it starts
+# with one of the first (or ends with one of the second) and has none of the third; the next take a folder away
+# with the records in it, and the last can write any name into a folder.
+_CONNECTOR_READS = {"read", "get", "list", "view", "show", "search", "find", "stat", "describe", "directory", "tree",
+                    "head", "tail", "cat", "fetch", "query", "open", "grep"}
+_CONNECTOR_ASKS = {"info", "exists", "stat", "read"}
+_CONNECTOR_WRITES = {"write", "edit", "create", "update", "put", "append", "set", "copy", "patch", "replace", "save",
+                     "insert", "and", "to", "into", "download"}
+_CONNECTOR_REMOVES = {"delete", "remove", "move", "rename", "trash", "rm", "mv", "unlink", "clean", "rmdir", "rmtree",
+                      "erase", "purge", "wipe", "destroy"}
+_CONNECTOR_UNPACKS = {"extract", "unzip", "untar", "unpack", "decompress", "sync", "mirror"}
+# Argument names, in letters only: a label or a text; the place a tool works in, which it does not take away; the
+# source of a copy; where a reading tool saves what it found; a folder and the name in it given apart; a patch.
+_LABEL_ARGUMENTS = {"displayname", "label", "labels", "title", "subject", "channel", "table", "message", "body"}
+_PLACE_ARGUMENT_RE = re.compile(r"cwd|work(?:ing)?dir(?:ectory)?|(?:project|repo|repository|workspace|base)(?:path|dir|root)?"
+                                r"|root")
+_FILE_WORDS = {"file", "files", "dir", "dirs", "directory", "directories", "folder", "folders", "path", "paths", "tree",
+               "fs", "recursive", "all", "and", "by"}
+_SOURCE_ARGUMENT_RE = re.compile(r"(?:source|src|from|archive|input)(?:path|file|dir|directory|folder)?")
+_TARGET_ARGUMENT_RE = re.compile(r".*(?:out|save|response|dest|target).*|to(?:path|file|dir|directory|folder)?")
+_PATH_ARGUMENT_RE = re.compile(r".*(?:path|file|dir|folder|director|location|uri|url).*|source|src|from|to|.*dest.*|target")
+_FOLDER_ARGUMENT_RE = re.compile(r".*(?:path|dir|folder|parent|root|base|location|dest).*|cwd|to|target")
+_NAME_ARGUMENT_RE = re.compile(r".*(?:name|file|path).*")
+_PATCH_PATH_RE = re.compile(r"^(?:---|\+\+\+|rename (?:from|to)|\*\*\* (?:(?:Add|Update|Delete) File|Move to):)[ \t]+"
+                            r"([^\t\r\n]+)", re.MULTILINE)
+
+
+def _connector_arguments(value: object, key: str = "", depth: int = 0):
+    """(argument name in letters only, string, the other strings beside it) for every string that could name a path:
+    not the text a tool writes, not a label. Of a list of edits only the files it names count."""
+    if depth > 8 or key in _LABEL_ARGUMENTS:
+        return
+    if isinstance(value, dict):
+        named = {re.sub(r"[^a-z]", "", str(name).casefold()): item for name, item in value.items()
+                 if str(name).casefold() not in _CONTENT_KEYS or (name == "edits" and isinstance(item, (dict, list)))}
+        beside = [(name, item) for name, item in named.items() if isinstance(item, str) and name not in _LABEL_ARGUMENTS]
+        for name, item in named.items():
+            if isinstance(item, str):
+                if name not in _LABEL_ARGUMENTS:
+                    yield name, item, beside
+            else:
+                for found in _connector_arguments(item, name, depth + 1):
+                    if name != "edits" or re.search(r"path|file|uri", found[0]):
+                        yield found
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _connector_arguments(item, key, depth + 1)
+    elif isinstance(value, str):
+        yield key, value, []
+
+
+def _connector_targets_records(tool_name: str, tool_input: dict, cwd: Path) -> bool:
+    """A connector's call names a protected record or the approval key as one of its arguments and may change it, or
+    takes away or fills a folder with records in it. An argument counts whole, never the words of a text, and content
+    it writes is no path. A relative path is read from the session's folder and from the workspace, where the
+    connector was started."""
+    name = re.sub(r"([a-z])([A-Z])", r"\1_\2", tool_name.rpartition("__")[2]).casefold()
+    words = [word for word in re.split(r"[^a-z]+", name) if word]
+    removes, unpacks = bool(_CONNECTOR_REMOVES & set(words)), bool(_CONNECTOR_UNPACKS & set(words))
+    copies = not removes and (unpacks or bool({"copy", "cp"} & set(words)))
+    reads = bool(words) and (words[0] in _CONNECTOR_READS or words[-1] in _CONNECTOR_ASKS) and not removes \
+        and not _CONNECTOR_WRITES & set(words)
+    bases = dict.fromkeys((cwd, Path(os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or str(cwd)))))
+
+    def targets(raw: str) -> list[Path]:
+        found = []
+        for base in bases if raw and "\n" not in raw and "\x00" not in raw and len(raw) <= 4096 else ():
+            try:
+                found.append(_resolve(base, _uri_path(raw)))
+            except (OSError, ValueError):
+                continue
+        return found
+
+    def record(raw: str) -> bool:
+        return any(APPROVAL_KEY_RE.search(path.as_posix()) or _protected_record(path) for path in targets(raw))
+
+    arguments = list(itertools.islice(_connector_arguments(tool_input), 20_000))
+    given = {key for key, _, _ in arguments}
+    aimed = any(_TARGET_ARGUMENT_RE.fullmatch(key) for key in given)
+    # delete_org or delete_branch works in a folder; delete_directory takes away the one it is given.
+    on_files = not set(words) - _CONNECTOR_REMOVES - _FILE_WORDS
+    places = {key for key in given if _PLACE_ARGUMENT_RE.fullmatch(key) or (key == "directory" and not on_files)}
+    file_tool = on_files and bool(_FILE_WORDS & set(words))
+    if on_files and not any(_PATH_ARGUMENT_RE.fullmatch(key) for key in given - places):
+        places = set()
+    for count, (key, raw, beside) in enumerate(arguments):
+        if count >= 256 and not _RECORD_FOLDER_RE.search(raw) and not APPROVAL_KEY_RE.search(raw):
+            continue                                    # a long list: only what spells such a path is looked up
+        if (reads and not _TARGET_ARGUMENT_RE.fullmatch(key)) or (copies and _SOURCE_ARGUMENT_RE.fullmatch(key)):
+            continue
+        if record(raw):
+            return True
+        if ("patch" in key or "diff" in key or "patch" in words) and any(
+                record(path) or record(path.partition("/")[2]) for path in _PATCH_PATH_RE.findall(raw)[:256]):
+            return True
+        if _NAME_ARGUMENT_RE.fullmatch(key) and count < 256 and not reads and any(
+                record(f"{folder}/{raw}") for other, folder in beside
+                if other != key and _FOLDER_ARGUMENT_RE.fullmatch(other)):
+            return True
+        path_like = file_tool or set("/\\") & set(raw) or any(
+            rule.fullmatch(key) for rule in (_PATH_ARGUMENT_RE, _PLACE_ARGUMENT_RE))
+        if removes and key not in places and path_like and any(map(_holds_records, targets(raw))):
+            return True
+        if copies and (_TARGET_ARGUMENT_RE.fullmatch(key) if aimed else _PATH_ARGUMENT_RE.fullmatch(key)):
+            single = [source for other, source in beside if _SOURCE_ARGUMENT_RE.fullmatch(other)
+                      and any(path.is_file() for path in targets(source))] if not unpacks else []
+            if any(record(f"{raw}/{os.path.basename(source)}") for source in single) or (
+                    not single and any(map(_holds_records, targets(raw)))):
+                return True
+    return False
+
+
 def _approval_file_targets_reason(tool_name: str, tool_input: dict, cwd: Path, strict: bool = False) -> str:
     reason = ("Torque: a client's consent, approval and control records, an engagement's binding and the "
               "approval key are changed only by the consultant's torque commands, in every mode.")
@@ -4358,6 +4660,8 @@ def _approval_file_targets_reason(tool_name: str, tool_input: dict, cwd: Path, s
             if APPROVAL_KEY_RE.search(target.as_posix()) or _protected_record(target):
                 return reason
         return ""
+    if tool_name.startswith("mcp__") and _connector_targets_records(tool_name, tool_input, cwd):
+        return reason
     for text in _command_strings(tool_input):
         if len(text) > MAX_INPUT_CHARS:
             continue
@@ -4923,7 +5227,10 @@ def main() -> int:
     try:
         return evaluate()
     finally:
+        # A watchdog that has already fired is waited for: it ends the process with exit 2. Left alone, the
+        # process could end first, with another exit code, and only 2 blocks the call.
         watchdog.cancel()
+        watchdog.join()
 
 
 # The events after a call runs (D14). The same hook command handles all three.

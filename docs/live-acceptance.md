@@ -64,8 +64,8 @@ torque recover run SNAPSHOT --org ALIAS --workspace PRIVATE --client TEST \
 - Advisory field/FLS/assignment observations do not prove non-admin browser access,
   automation, or human acceptance. QA process exit alone is not proof of all
   surfaces passing. Inspect the report and its declared scope.
-- Record recovery does not undo automation or protect later edits to the same
-  field. Null and single-quote-containing before-values have documented recovery
+- Record recovery does not undo automation. A later edit of the same field stops
+  it (exit 50, `--force` overwrites the newer value). Null and single-quote-containing before-values have documented recovery
   limits. Permission-assignment automatic undo is not implemented.
 
 ## Next representative scenario

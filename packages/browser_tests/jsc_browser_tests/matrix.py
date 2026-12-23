@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .auth import login_as_user, observe_user_id, restore_original_user, same_user, AuthError
+from .auth import login_as_user, observe_user_id, reauthenticate_admin, restore_original_user, same_user, AuthError
 from .diagnostics import exception_detail
 
 
@@ -46,13 +46,15 @@ def expand_cells(flows, profiles) -> list[Cell]:
     return cells
 
 
-async def login_as_preflight(page, seed, admin_auth) -> dict:
+async def login_as_preflight(page, seed, admin_auth, sf=None) -> dict:
     """Attempt Login-As + Logout-As once per declared non-admin user BEFORE the
     matrix runs. Any identity/restoration failure stops the preflight; subsequent
     cells must not run in an uncertain session.
 
     `admin_auth` is the sign-in the page was opened with (auth.get_admin_auth): its
-    instance address and org ID are used, so no second CLI call is made here.
+    instance address and org ID are used, so no second CLI call is made here,
+    unless the org ends the admin's session on Logout As. Then `sf` (auth.sign_in_client)
+    signs the browser in again; without it that role fails and the preflight stops.
     """
     instance_url = getattr(admin_auth, "instance_url", "") or ""
     display = {"id": getattr(admin_auth, "org_id_18", "") or ""}
@@ -73,7 +75,9 @@ async def login_as_preflight(page, seed, admin_auth) -> dict:
             failure = exception_detail(exc)
         finally:
             try:
-                restoration = await restore_original_user(page, instance_url, baseline)
+                restoration = await restore_original_user(
+                    page, instance_url, baseline,
+                    reauthenticate=(lambda: reauthenticate_admin(page, sf, admin_auth)) if sf is not None else None)
                 if restoration.get("action_warning"):
                     # The original user was observed again, so the session is restored and
                     # the role passes. What the Logout As action reported is kept as a

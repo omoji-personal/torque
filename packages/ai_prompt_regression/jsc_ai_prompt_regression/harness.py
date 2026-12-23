@@ -22,7 +22,8 @@ catches schema drift offline).
 """
 
 from __future__ import annotations
-from jsc_common.workspace import workspace_root, state_dir
+from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
+from jsc_common.models import DEFAULT_GEMINI_MODELS, after_others, gemini_models
 
 import hashlib
 import json
@@ -30,6 +31,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -50,11 +52,8 @@ from .contracts import (
 )
 
 
-DEFAULT_MODEL_CHAIN = (
-    "gemini-3-pro-preview",
-    "gemini-3-flash-preview",
-    "gemini-2.5-pro",
-)
+# The models to try come from jsc_common.models (TORQUE_GEMINI_MODELS overrides the default).
+DEFAULT_MODEL_CHAIN = DEFAULT_GEMINI_MODELS
 DEFAULT_TIMEOUT_S = 90
 INPUT_PLACEHOLDER = "{{INPUT}}"
 
@@ -113,7 +112,7 @@ class ReplayResult:
 
 
 def gemini_available() -> bool:
-    return shutil.which("gemini") is not None
+    return not external_ai_disabled() and shutil.which("gemini") is not None
 
 
 def load_fixture(fixture_dir: str | Path) -> Fixture:
@@ -159,16 +158,22 @@ def _build_prompt(template: str, input_text: str) -> str:
 
 
 def _stage_prompt_to_workspace(prompt: str) -> Path:
-    """Write the rendered prompt to a workspace-tracked tempfile so gemini's
+    """Write the rendered prompt to a private workspace tempfile so gemini's
     @file syntax can read it. Caller is responsible for cleanup.
 
     Closes R1 CONSENSUS-2 / codex-R1-P1-04: argv length limited; large prompts
     via @file avoid OSError [Errno 7] Argument list too long.
     """
-    state_dir("prompt-staging").mkdir(parents=True, exist_ok=True)
+    state_dir("prompt-staging").mkdir(parents=True, exist_ok=True, mode=0o700)
     name = f"prompt-{uuid.uuid4().hex[:16]}.txt"
     path = state_dir("prompt-staging") / name
-    path.write_text(prompt, encoding="utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(prompt.encode("utf-8"))
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -189,6 +194,8 @@ def _invoke_gemini(
     Closes R1 codex-R1-P2-01/02: distinct error classes instead of conflating
     everything as MODELS_EXHAUSTED.
     """
+    if external_ai_disabled():
+        return 1, "", "", "DISABLED"
     threshold = _argv_safe_threshold()
     staged_path: Path | None = None
     if len(prompt) > threshold:
@@ -229,21 +236,25 @@ def _invoke_gemini(
     except FileNotFoundError:
         return 127, "", "gemini binary not found", "NOT_FOUND"
     finally:
-        if staged_path and staged_path.exists():
+        if staged_path:
             try:
-                staged_path.unlink()
+                staged_path.unlink(missing_ok=True)
             except OSError:
-                pass
+                print("Review the temporary copy in state/prompt-staging. Cleanup failed.", file=sys.stderr)
 
 
 def replay_fixture(
     fixture: Fixture,
     *,
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> ReplayResult:
     """Dispatch the fixture against gemini, parse output, validate shape."""
     started = time.monotonic()
+    if external_ai_disabled():
+        return ReplayResult(fixture_name=fixture.name, status="GEMINI_UNAVAILABLE",
+                            detail="External analysis disabled. Use check-output for a saved JSON response.")
+    models = models or gemini_models()
     if not gemini_available():
         return ReplayResult(
             fixture_name=fixture.name,
@@ -251,8 +262,7 @@ def replay_fixture(
             duration_seconds=time.monotonic() - started,
             detail=(
                 "gemini CLI not installed. AI prompt regression is OPTIONAL. "
-                "Operator may invoke claude_only fallback "
-                "manually by pasting the prompt into Claude + running validation."
+                "Use check-output to validate a saved JSON response from any permitted model."
             ),
         )
 
@@ -273,15 +283,13 @@ def replay_fixture(
             ),
         )
 
-    last_stderr = ""
     used_model = ""
     raw_stdout = ""
     last_err_class = ""
     for model in models:
-        rc, stdout, stderr, err_class = _invoke_gemini(prompt, model=model, timeout_s=timeout_s)
+        rc, stdout, _stderr, err_class = _invoke_gemini(prompt, model=model, timeout_s=timeout_s)
         used_model = model
         raw_stdout = stdout
-        last_stderr = stderr
         last_err_class = err_class
         if rc == 0 and stdout.strip():
             payload, parse_err = safe_parse_json(stdout)
@@ -292,7 +300,7 @@ def replay_fixture(
                     model=model,
                     duration_seconds=time.monotonic() - started,
                     raw_response=stdout[:8192],
-                    detail=parse_err,
+                    detail=" ".join(filter(None, (parse_err, after_others(model, models)))),
                 )
             validation = validate_against_spec(payload, fixture.specs)
             return ReplayResult(
@@ -304,7 +312,7 @@ def replay_fixture(
                 validation=validation,
                 detail=(
                     f"validated {len(fixture.specs)} target spec(s); "
-                    f"{len(validation.findings)} findings"
+                    f"{len(validation.findings)} findings. {after_others(model, models)}".rstrip(". ")
                 ),
             )
         if err_class == "NOT_FOUND":
@@ -323,7 +331,7 @@ def replay_fixture(
                 model=model,
                 duration_seconds=time.monotonic() - started,
                 raw_response=raw_stdout[:2048],
-                detail=f"{err_class}: {stderr[:512]}",
+                detail=f"{err_class}. Provider error text withheld.",
             )
         # CAPACITY / TIMEOUT / generic non-zero → walk fallback chain
 
@@ -336,8 +344,7 @@ def replay_fixture(
         raw_response=raw_stdout[:2048],
         detail=(
             f"All gemini models exhausted ({', '.join(models)}). "
-            f"Last err_class={last_err_class or 'unknown'}; "
-            f"stderr: {last_stderr[:512]}"
+            f"Last err_class={last_err_class or 'unknown'}. Provider error text withheld."
         ),
     )
 
@@ -345,7 +352,7 @@ def replay_fixture(
 def replay_directory(
     fixtures_root: str | Path,
     *,
-    models: tuple[str, ...] = DEFAULT_MODEL_CHAIN,
+    models: tuple[str, ...] | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> list[ReplayResult]:
     """Walk a directory of fixtures (one per subdir) + replay each."""

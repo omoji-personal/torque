@@ -7,7 +7,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def test_version_is_alpha15_or_later():
-    assert re.fullmatch(r"2\.0\.0a(\d+)", torque.__version__) and int(torque.__version__[6:]) >= 15
+    number = re.fullmatch(r"2\.0\.0a(\d+)(\.dev\d+)?", torque.__version__)
+    assert number and int(number.group(1)) >= 15
     assert f'version = "{torque.__version__}"' in (REPO / "pyproject.toml").read_text(encoding="utf-8")
 
 

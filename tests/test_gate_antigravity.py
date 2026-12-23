@@ -474,6 +474,26 @@ def test_the_time_budget_ends_in_a_denial(monkeypatch):
     assert ended.value.code == 0 and json.loads(stream.getvalue())["decision"] == "deny"
 
 
+def test_a_check_that_ends_while_the_time_runs_out_gives_one_answer_a_denial():
+    """The time runs out as the check finishes: one line on stdout, the denial, never an allow next to it."""
+    code = ("import io, json, sys, threading, time, torque.gate_antigravity as agy\n"
+            "started, say = threading.Event(), agy._say\n"
+            "def late(stream, decision, reason=''):\n"
+            "    if 'time budget' in reason:\n"
+            "        started.set(); time.sleep(0.5)\n"
+            "    return say(stream, decision, reason)\n"
+            "agy._say = late\n"
+            "agy.gate.GATE_TIME_BUDGET = -1.0\n"
+            "agy.gate.evaluate = lambda raw: (started.wait(20), 0)[1]\n"
+            "sys.exit(agy.main())\n")
+    payload = {"toolCall": {"name": "view_file", "args": {"AbsolutePath": "/x/notes.md"}}, "workspacePaths": ["/x"]}
+    result = subprocess.run([sys.executable, "-c", code], input=json.dumps(payload), capture_output=True, text=True,
+                            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, timeout=60)
+    answers = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [answer["decision"] for answer in answers] == ["deny"], (result.stdout, result.stderr)
+    assert "time budget" in answers[0]["reason"]
+
+
 def test_the_hook_command_is_isolated_and_quoted_only_when_needed():
     assert agy.hook_command("/opt/venv/bin/python") == "/opt/venv/bin/python -I -m torque.gate_antigravity"
     assert agy.hook_command(r"C:\Program Files\venv\python.exe") == (

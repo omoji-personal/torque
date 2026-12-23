@@ -106,7 +106,9 @@ def parse_unhandled_exception(log: str, lines: list[str]) -> list[Finding]:
 
 _LIMIT_PATTERNS = [
     (r"Number of SOQL queries:\s*(\d+)\s*out of\s*(\d+)", "soql"),
+    (r"Number of query rows:\s*(\d+)\s*out of\s*(\d+)", "query rows"),
     (r"Number of DML statements:\s*(\d+)\s*out of\s*(\d+)", "dml"),
+    (r"Number of DML rows:\s*(\d+)\s*out of\s*(\d+)", "dml rows"),
     (r"Maximum CPU time:\s*(\d+)\s*out of\s*(\d+)", "cpu"),
     (r"Maximum heap size:\s*(\d+)\s*out of\s*(\d+)", "heap"),
     (r"Number of callouts:\s*(\d+)\s*out of\s*(\d+)", "callouts"),
@@ -125,6 +127,22 @@ def _limit_lines(lines: list[str]):
             yield from event.more
         elif not event.name:
             yield event.line, event.fields
+
+
+# Salesforce ends a log at its size limit, or leaves out a part in the middle, and says so on a line of its own.
+_CUT_LINE = re.compile(r"^\*{3,}\s*(?:MAXIMUM DEBUG LOG SIZE REACHED|Skipped \d+ bytes)", re.IGNORECASE)
+
+
+def coverage(log: str) -> tuple[bool, bool]:
+    """(the text has something to judge: a log event, or an excerpt that reports limits; the log is cut off, so what
+    came after, or in between, is not in it)."""
+    lines = log.splitlines()
+    names = [event.name for event in _events(lines) if event.name]
+    judged = bool(names) or any(re.search(pattern, text) for _, text in _limit_lines(lines)
+                                for pattern, _ in _LIMIT_PATTERNS)
+    cut = any(_CUT_LINE.match(line) for line in lines) \
+        or names.count("EXECUTION_STARTED") > names.count("EXECUTION_FINISHED")
+    return judged, judged and cut
 
 
 def parse_governor_asymptotic(log: str, lines: list[str]) -> list[Finding]:

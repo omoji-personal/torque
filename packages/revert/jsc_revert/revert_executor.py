@@ -6,7 +6,8 @@ not Python subprocess.run). Subprocess invocation of wrappers naturally bypasses
 deploy_gate (different command pattern: `jsc deploy` vs `sf project deploy`).
 
 Recovery holds the org lease across verification and execution. Unknown state
-blocks recovery; --force overrides only demonstrated drift.
+blocks recovery; --force overrides only demonstrated drift, a record update that
+was never read back, and a snapshot marked failed or abandoned.
 """
 
 from __future__ import annotations
@@ -18,13 +19,19 @@ import sys
 from pathlib import Path
 
 from . import manifest as mf, org_detect, revert_capabilities, revert_planner, stale_detector
+from .update_fields import restore_assignments, selected_before_values
 
 
 EXIT_SUCCESS = 0
+EXIT_SUCCEEDED_PARTIAL = 21
+EXIT_POST_FINALIZE_FAILED = 30
 EXIT_NOT_REVERTIBLE = 51
 EXIT_STALE_BLOCKED = 50
 EXIT_ORG_RESOLUTION_FAILED = 1
 EXIT_SNAPSHOT_NOT_FOUND = 1
+
+# Snapshot states in which the change itself did not happen or was given up.
+NOTHING_TO_UNDO = {"failed": "the change it belongs to did not go through", "abandoned": "someone discarded it"}
 
 
 def execution_timeout(command: list[str]) -> int:
@@ -121,11 +128,20 @@ def execute_revert(
         print(f"warning: --force overriding automatic_revertible=False; this is best-effort only.",
               file=sys.stderr)
 
+    if snap.get("snapshot_status") in NOTHING_TO_UNDO:
+        print(f"This snapshot is marked {snap['snapshot_status']}: {NOTHING_TO_UNDO[snap['snapshot_status']]}. An undo "
+              "would only write old values over what is there now.", file=sys.stderr)
+        if not force_ack:
+            print("Nothing was run. --force overrides this.", file=sys.stderr)
+            return EXIT_NOT_REVERTIBLE
+
     # Build the revert command
     revert_cmd = revert_planner.build_revert_command(snap, snap_dir)
     if revert_cmd is None:
         print(f"error: no revert plan available for operation_type {snap['operation_type']}",
               file=sys.stderr)
+        if rc.get("manual_recovery_path"):
+            print(f"\nManual recovery guidance:\n  {rc['manual_recovery_path']}", file=sys.stderr)
         return EXIT_NOT_REVERTIBLE
 
     # Add forensic chain: parent_snapshot_id + invoking_intent + operation_type=revert.
@@ -157,7 +173,16 @@ def execute_revert(
 
 def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, approved, lease, revert_cmd):
     from .wrappers._common import APPROVED_PARENT_ENV, REVERT_LEASE_ENV
-    # Drift check (only meaningful for metadata)
+    if snap["operation_type"] == "data_record_update":
+        may_force, problem = stale_detector.record_changes(snap, target_org)
+        if problem:
+            print(f"Undo {'warning' if may_force and force_ack else 'stopped'}: {problem}.", file=sys.stderr)
+            if not may_force:
+                return EXIT_STALE_BLOCKED
+            if not force_ack:
+                print("Nothing was written. Use --force to undo anyway.", file=sys.stderr)
+                return EXIT_STALE_BLOCKED
+    # Drift check for metadata
     if snap["operation_type"] == "deploy_metadata":
         print(f"checking drift on {target_org}...", file=sys.stderr)
         drift = stale_detector.classify_metadata_drift(snap_dir, snap, target_org)
@@ -229,4 +254,20 @@ def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, 
         print(proc.stdout)
     if proc.stderr:
         print(proc.stderr, file=sys.stderr)
+    sent = {EXIT_SUCCESS: "written", EXIT_SUCCEEDED_PARTIAL: "written", EXIT_POST_FINALIZE_FAILED: "sent"}
+    blank = still_filled(snap) if proc.returncode in sent else []
+    if blank:
+        print(f"Undo {sent[proc.returncode]}, except for {', '.join(blank)}: blank before the change, and the CLI "
+              "cannot clear a field this way. Clear by hand in Salesforce.", file=sys.stderr)
+        return proc.returncode or EXIT_SUCCEEDED_PARTIAL
     return proc.returncode
+
+
+def still_filled(snap: dict) -> list[str]:
+    """The fields an update filled that were blank before: its undo does not clear them."""
+    if snap["operation_type"] != "data_record_update":
+        return []
+    payload = snap["payload"]
+    selected = selected_before_values(payload, snap.get("wrapper_command")) or {}
+    after = {str(k).lower(): v for k, v in (payload.get("after_row") or {}).items()}
+    return [field for field in restore_assignments(selected).blank if after.get(field.lower(), "unknown") not in (None, "")]

@@ -15,6 +15,7 @@ and nobody else can write either, it is not a link, the workspace's control file
 pass R46, and anything unreadable refuses. docs/delegated-approver.md."""
 from __future__ import annotations
 
+import calendar
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,8 @@ BINDING_FIELDS = ("schema", "id", "workspace", "client", "nonce", "created_at", 
 def _ps(argv: list[str]) -> str:
     """One `ps` call. Inside a gate call it is charged to the gate's per-call budget
     (BudgetExceeded past it) and never waits past what is left of it. The C locale
-    keeps `lstart` in the English form `_lstart_epoch` reads."""
+    keeps `lstart` in the English form `_lstart_epoch` reads, and UTC keeps a start time
+    the same when the computer's time zone changes."""
     from . import gate
     gate._spend()
     left = gate._remaining()
@@ -57,18 +59,18 @@ def _ps(argv: list[str]) -> str:
         raise gate.BudgetExceeded(f"the gate's {gate.GATE_TIME_BUDGET:g}-second time budget for one call ran out")
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=wait,
-                              env={**os.environ, "LC_ALL": "C"}).stdout
+                              env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"}).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
 def _lstart_epoch(text) -> float | None:
-    """The epoch of a `ps -o lstart=` start time (local time, one-second
-    precision), or None when it is not one."""
+    """The epoch of a `ps -o lstart=` start time (UTC, one-second precision), or
+    None when it is not one."""
     if not isinstance(text, str):
         return None
     try:
-        return time.mktime(time.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y"))
+        return calendar.timegm(time.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y"))
     except (ValueError, OverflowError):
         return None
 

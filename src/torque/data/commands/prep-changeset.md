@@ -8,7 +8,7 @@ Build the deployment packet for one change: the exact components, their order, t
 
 **Interface:** Guided recipe using existing tools. A slash command is an assistant instruction, not a separate shell executable.
 
-First, ask for the lessons that fit this work and read them before you act:
+First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task deploy --path <source-folder-or-package.xml> --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
 and what is wrong with `torque lesson stale <id> --reason <why>`.
@@ -35,8 +35,8 @@ and what is wrong with `torque lesson stale <id> --reason <why>`.
    (or `--only Type:Name` for each component) and resolve `access.field-without-grant` and
    `access.grant-only-in-profile`: every new field ships with the permission set that grants it, in
    the same deploy. Keep the `--json` report beside the manifest. The dry-run comes from
-   `/validate-change`. To remove a grant with a deploy, keep the entry in the file with every flag
-   false: deleting the entry leaves the org's grant in place.
+   `/validate-change`. To remove a grant, set its flags to false in the full retrieved file. Any entry
+   you leave out is removed too.
 6. Write the packet: the exact manifest or selectors, manual steps, validation, targeted tests,
    recovery references, deployment order and post-deploy checks. Keep the submitted manifest with
    its job ID; a manifest edited later is not the one that succeeded. Mark destructive changes.

@@ -456,7 +456,7 @@ def test_a_binding_launch_record_binds_only_under_its_hosts_hook(tmp_path, monke
     root = delegated_workspace(tmp_path, monkeypatch)
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)
     as_agent(monkeypatch)
-    started = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(time.time()))
+    started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime())
     real = launch.process_start
     monkeypatch.setattr(launch, "process_start",
                         lambda pid, *, run=None: started if pid == os.getpid() else real(pid, run=run))
@@ -476,7 +476,7 @@ def test_an_unattended_antigravity_session_is_refused_where_the_gate_would_ask(t
     root = delegated_workspace(tmp_path, monkeypatch)
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)
     as_agent(monkeypatch)
-    started = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(time.time()))
+    started = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime())
     real = launch.process_start
     monkeypatch.setattr(launch, "process_start",
                         lambda pid, *, run=None: started if pid == os.getpid() else real(pid, run=run))
@@ -591,6 +591,23 @@ def test_process_start_reads_this_process():
     assert launch.process_start(os.getpid())
     assert launch.process_start(os.getpid(), run=lambda argv: "  Fri  Sep 25  10:00:00 2026\n") == START
     assert launch.process_start(4242, run=lambda argv: "") is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows records no start time")
+def test_a_new_time_zone_does_not_end_the_session(monkeypatch):
+    """A laptop that travels is still the same process."""
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        started = launch.process_start(os.getpid())
+        begun = launch._lstart_epoch(started)
+        monkeypatch.setenv("TZ", "Asia/Tokyo")
+        time.tzset()
+        assert launch.launch_process_problem(os.getpid(), started) == ""
+        assert launch._lstart_epoch(started) == begun and 0 <= time.time() - begun < 86400
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 # CLI.

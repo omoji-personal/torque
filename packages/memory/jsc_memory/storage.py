@@ -357,10 +357,13 @@ def log(root: Path | None, rows: list[dict], *, must: bool = False) -> bool:
     try:
         with transaction(root):
             # One "shown" per lesson, session and surface: a session that prints a lesson again and again
-            # counts once. Without a session id every print counts (a print is what "shown" means).
-            once = lambda row: row.get("event") == "shown" and bool(row.get("session"))
+            # counts once. Without a session id every print counts (a print is what "shown" means), except in
+            # `torque context`: every session starts with it, so it counts once a day and else changes no file.
+            daily = lambda row: row.get("via") == "context" and not row.get("session")
+            once = lambda row: row.get("event") == "shown" and (bool(row.get("session")) or daily(row))
             if any(once(row) for row in rows):
-                key = lambda row: (row.get("id"), row.get("session"), row.get("via"))
+                key = lambda row: (row.get("id"), row.get("via"),
+                                   (row.get("at") or now())[:10] if daily(row) else row["session"])
                 seen = {key(row) for row in read_events(root) if once(row)}
                 kept = []
                 for row in rows:

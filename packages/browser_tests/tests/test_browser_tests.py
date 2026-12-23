@@ -221,7 +221,7 @@ await page.set_cookie({"name": "sid", "value": "Cookie: sid=secrettoken123"})
 
     # F-V-11: VisionAnalysisResult.to_dict structure
     result = vision.VisionAnalysisResult(
-        screenshot_path="/x/y.png", status="OK", model="gemini-3-pro-preview",
+        screenshot_path="/x/y.png", status="OK", model=vision.DEFAULT_MODEL_CHAIN[0],
         duration_seconds=1.234,
         findings=[vision.VisionFinding("P0", "error_toast", "d", "e")],
     )

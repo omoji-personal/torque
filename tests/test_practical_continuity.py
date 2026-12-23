@@ -172,6 +172,20 @@ def test_multibyte_context_and_handoff_use_character_limit_without_sibling_data(
     assert '64 KiB' not in body
 
 
+@pytest.mark.parametrize('content', ['Caf\u00e9 notes'.encode('cp1252'), 'Notes'.encode('utf-16')])
+def test_a_note_in_another_encoding_is_named_and_the_rest_is_shown(firm, content):
+    """One firm file saved by an older Windows editor stopped every client's context and handoff."""
+    root, alpha, _ = firm
+    (root / 'profile.md').write_bytes(content)
+    (alpha / 'context.md').write_text('SYNTHETIC_ALPHA_SCOPE', encoding="utf-8")
+    target = alpha / 'artifacts/handoff.md'
+    for command in (('context',), ('handoff', '--output', str(target))):
+        code, output, error = invoke(*command, '--workspace', str(root), '--client', 'Alpha')
+        assert code == 0, error
+        shown = output if command == ('context',) else target.read_text(encoding="utf-8")
+        assert 'SYNTHETIC_ALPHA_SCOPE' in shown and 'profile.md' in shown and 'save it as UTF-8' in shown
+
+
 def test_handoff_rejects_notes_symlink_before_export(firm):
     root, alpha, beta = firm
     (beta / 'context.md').write_text('SYNTHETIC_BETA_SECRET', encoding="utf-8")

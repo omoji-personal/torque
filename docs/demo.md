@@ -1,8 +1,8 @@
 # Try Torque without a Salesforce account
 
 Use the [first-run guide](first-run.md) for the Mac and Windows setup, assistant
-prompts and answer key. The current source adds a local permission review. Older
-releases including `v2.0.0a24` have the original demo described below.
+prompts and answer key. That guide reviews three sample permission
+sets, new in release `v2.0.0a25`. This page describes the rest of the demo.
 
 The offline demo gives you a complete sample consulting thread: discovery notes,
 a requirement with three acceptance criteria, a proposed Salesforce change,

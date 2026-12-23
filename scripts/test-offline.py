@@ -17,6 +17,29 @@ LIVE_TOOLS = ("sf", "sfdx", "gemini", "claude", "codex", "curl", "wget", "ssh")
 LOCAL_TOOLS = ("git", "bash", "sh", "cmd", "ps", "rm", "chmod", "ln", "getfacl", "setfacl")
 
 
+def local_tool(name: str) -> str | None:
+    path = shutil.which(name)
+    if os.name != "nt":
+        return path
+    if path and name in ("sh", "bash"):
+        # The Git for Windows bin launcher prepends mingw64/bin and usr/bin
+        # to PATH, putting a real curl or ssh ahead of our unavailable stubs.
+        # Its sibling MSYS shell preserves the isolated PATH.
+        wrapper = Path(path)
+        shell = wrapper.parent.parent / "usr" / "bin" / wrapper.name
+        if wrapper.parent.name.lower() == "bin" and shell.is_file():
+            return str(shell)
+    if not path and name == "rm":
+        # The throwaway-repository test also needs this one LOCAL_TOOLS
+        # utility. Never add the entire Git installation to the test PATH.
+        bash = local_tool("bash")
+        if bash:
+            utility = Path(bash).with_name("rm.exe")
+            if utility.is_file():
+                return str(utility)
+    return path
+
+
 def offline_environment(root: Path, scratch: Path) -> dict[str, str]:
     """Build a clean environment, with only the local tools the suite needs.
 
@@ -39,7 +62,7 @@ def offline_environment(root: Path, scratch: Path) -> dict[str, str]:
     (support / "sitecustomize.py").write_text(
         "import os, traceback\ntry:\n    import offline_support\n    offline_support.install()\n"
         "except BaseException:\n    traceback.print_exc()\n    os._exit(2)\n", encoding="utf-8")
-    local = {name: shutil.which(name) for name in LOCAL_TOOLS}
+    local = {name: local_tool(name) for name in LOCAL_TOOLS}
     local = {name: path for name, path in local.items() if path}
     outer_guard = sys.modules.get("offline_support")
     if outer_guard is not None:

@@ -64,9 +64,7 @@ def run(args: argparse.Namespace) -> int:
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")])
         # Codex-R1-P1-02: auto-enqueue if still pending
         if snap_status == "pending_finalize_required":
-            c.auto_enqueue_if_pending(ctx, snap_status, job_id,
-                ["sf", "project", "deploy", "report", "--target-org", args.target_org,
-                 "--job-id", job_id, "--json"])
+            c.auto_enqueue_if_pending(ctx, snap_status, job_id)
         ctx.update_phase("post_finalize", status="complete", duration_seconds=0.0)
         ctx.save()
         return wrapper_exit

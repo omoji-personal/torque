@@ -156,14 +156,13 @@ def powerful_permission(comp: Component, ctx: Context) -> list[Finding]:
 
 def _granting(comp: Component) -> dict[tuple[str, str], str]:
     """(section, key) -> label of each access entry in a permission set that grants something."""
-    from .compare import ACCESS_SECTIONS, _grants
+    from .compare import granted_entry
     out = {}
     if comp is None or comp.node is None:
         return out
     for e in comp.node.children:
-        key_tag, _typ = ACCESS_SECTIONS.get(e.tag, ("", None))
-        key = e.value(key_tag) if key_tag else ""
-        if key and _grants(e):
+        key = granted_entry(e)
+        if key:
             out[(e.tag, key.lower())] = f"{e.tag} {key}"
     return out
 

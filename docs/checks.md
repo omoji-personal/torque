@@ -59,7 +59,8 @@ the action.
 
 Text: a first line with the scope and counts; findings grouped by component, most severe first, each with
 rule id, file, line, the problem and `Do:` the action; lessons from earlier work when the lessons package
-offers them; one line on Code Analyzer; a last line with totals and what was not checked.
+offers them; one line on Code Analyzer; a line with totals and what was not checked; a last line that
+counts the change ([below](#not-checked)).
 
 `--json` prints the same as one object, schema version 1: [`check-metadata.schema.json`](check-metadata.schema.json).
 Every finding has `rule`, `severity` (`error`, `warning`, `note`), `source` (`torque` or `code-analyzer`),
@@ -165,9 +166,18 @@ ignore:
 
 ### Not checked
 
+The report's last line counts the change: how many components it holds, how many were checked and
+the names of the rest with the reason: no rules for the type, deleted, no file in the folder, a file that
+could not be read, a Lightning component while Code Analyzer did not run, a page or layout without
+`--baseline`. `torque check deployed` and `torque qa run` end the same way; there a component whose
+activation or access could not be read is named too. An item that is not named was looked at. With
+`--json` it is under `coverage`. What only the baseline has is listed in the line above it, because a
+check cannot tell a deleted component from one that is not part of the change.
+
 Every report ends with the list. Always: grants made in Setup or as data records, assignments and what a
 user can really see; flow activation in the org; whether a description is right rather than present. Also,
-as they apply: unchanged components, components named in the scope with no file, types with no rules here,
+as they apply: unchanged components, components named in the scope with no file, types with no rules here (with
+the number of files, for a folder as for a deploy result; with `--baseline`, the new and changed files),
 lost page sections without a baseline, inherited problems without a baseline, and Code Analyzer's rules
 when it did not run.
 
@@ -182,7 +192,39 @@ target org as the file states it (deploy results usually do not), counts of comp
 unchanged, deleted and failed, each component failure (type, name, problem, line), each test failure (class,
 method, message), coverage warnings, and the next step: for a failed check-only run, fix and validate again;
 for a successful one, `torque check metadata --changed-from` the same file, then deploy; for a deploy still
-queued, `sf project deploy report --job-id ID --json` to a file.
+queued, `sf project deploy report --job-id ID --target-org ALIAS --json` to a file; for a result with only
+unchanged or deleted components, to confirm the deletions in the org, because there is nothing to compare.
+
+For a local assessment without free text, run `torque check result RESULT.json --counts-only`.
+It emits JSON with counts and flags. It omits the filename, job ID, org, component
+names and diagnostics, including on a read error. Use only where the material and
+these counts are permitted. The same `assessment` field appears in full `--json`.
+Only `reported_success` indicates a consistent success report. For a validation,
+also require `check_only: true`. Exit 0 means the reader ran successfully.
+Confirm the target and intended scope outside this file check. These fields
+cannot establish authority, live state or correct behavior.
+
+Guidance to proceed requires a job ID, `Succeeded`, positive `done` and `success` flags,
+an explicit check-only or real deployment type, and component detail consistent with the
+reported total. The total is compared with the server's own component list when the file has one;
+manifest entries (`package.xml`, `destructiveChanges*.xml`) are not components. A CLI error or reported component or test failures take precedence over
+success flags. JSON includes `test_errors` even when the individual failures were omitted.
+If the file is inconclusive, save the full report and check the intended org and scope.
+
+For `ambiguous_json`, identify the intended job separately. The counts-only view
+withholds numbers and flags that might belong to another job. For
+`conflicting_components`, the component names or change states disagree or are uncertain.
+If a completed job includes a server list with at least one entry, every local change must
+appear in that list. A missing or empty server list is not compared.
+An unchanged local parent can be extra. A missing server flag alone cannot cancel an
+explicit change. An escaped name (`A%2FB`) and the plain one (`A/B`) are the same component, in
+every list and in the org's answer; if one of them failed, the component failed. A matching path
+cannot replace a different component identity. Automatic scope selection rejects ambiguous JSON,
+conflicting components, conflicting counts (also when the job ID or deployment type is missing),
+duplicate local definitions and a name that fits two local components.
+An empty component list also needs
+an explicit zero total with no contrary counts. A failed job with usable
+component details still supports troubleshooting.
 
 It reads what saved results look like in practice: a UTF-8 byte-order mark, UTF-16 from a Windows PowerShell
 redirect, CLI warning lines before the JSON (stderr merged into the file), text after it, and the result with
@@ -221,9 +263,14 @@ After a deploy, read-only:
 - **Validation rules:** active or not (Tooling `ValidationRule`).
 
 Every call goes through Torque's launcher with an argument list (`sf.cmd` on Windows), names `--target-org`,
-and only retrieves or queries. It never calls `sf org display` and prints no token. Exit 0 when the report
-completes, whatever it found; 2 unusable input; 3 the org could not be read (for example an alias with no
-CLI login). Not checked: permission set assignments and what a user really sees, and business acceptance.
+and only retrieves or queries. It never calls `sf org display`. Exit 0 means the report
+completed with evidence of a read. Exit 2 indicates unusable input or no comparable scope.
+When no read was attempted, JSON includes `read_attempted: false` and `org_reached: null`.
+Exit 3 indicates that no successful read was confirmed after trying. Check the retrieval errors.
+Each CLI batch has its own temporary folder. Only a completed, successful response supplies
+files for comparison, and only for the members requested in that batch. A partial report
+can have successful reads and gaps. Check scope, errors and per-component results.
+This check cannot establish user access, permission assignments or business acceptance.
 
 ### What the comparison establishes
 
@@ -264,10 +311,11 @@ Rules:
    permission set retrieve returns all the set's entries, whatever else is in the request (API 40.0 and
    later; seen live on 2026-11-14 with the set alone in the request), so every entry of a permission set is
    compared. When the project's `sourceApiVersion` is below 40.0 the output says that entries only the org
-   has may not be seen. A profile retrieve returns an entry only for a component in the same request, so the
-   components a profile names are retrieved with it (a Task or Event field as the Activity field); a profile
-   entry that still could not be compared is counted ("N entries not compared: their components were not in
-   this retrieve") and the profile is `partly-compared`, never `same`.
+   has may not be seen. The check requests the components named in a profile (a Task
+   or Event field as the Activity field). It compares only entries whose components were
+   in the same successful request as the profile. An entry split across requests or absent
+   from the request contributes to the untested count. Otherwise matching profiles with
+   such entries report `partly-compared`.
 4. Code (classes, triggers): exact, after making line endings one kind and removing whitespace at the end of
    lines and of the file. A space inside a string or the line break after a `//` comment is content. The
    same function decides what changed for `torque check metadata --baseline` (also for the files of a

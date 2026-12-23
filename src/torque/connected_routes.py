@@ -179,7 +179,7 @@ TORQUE_CONSOLE_ROUTES = {
 # these, or attached to an option with `=`, is a double-quoted variable a value and
 # nothing else: after a flag that takes no value it could become another option.
 TORQUE_VALUE_OPTIONS = frozenset({
-    "--accept", "--accepted-by", "--account", "--agreed-on", "--as-user", "--corrects", "--in-org",
+    "--accept", "--accepted-by", "--account", "--agreed-on", "--as-user", "--corrects", "--resolves", "--in-org",
     "--not-covered", "--approval", "--approver-uid", "--audit-trail", "--before-state",
     "--before-state-object", "--binding", "--capture-before-metadata", "--capture-before-record", "--change",
     "--client", "--component", "--criterion", "--data", "--diff", "--evidence", "--for", "--format", "--hook-python", "--host",
@@ -204,7 +204,7 @@ GUARDED_READS = {("counts",): "counts", ("fill-rate",): "counts", ("config",): "
 GUARDED_LOCAL = {("exposure",), ("policy", "show"), ("test-records", "list")}
 # torque routes that change an org, and their subcommands that only read.
 TORQUE_WRITE_ROUTES = {"deploy", "data", "org", "recover", "revert"}
-REVERT_READ = {"show", "preview", "discard", "post-deploy"}
+REVERT_READ = {"show", "preview", "discard"}
 TORQUE_READ_ROUTES = {"advisory", "logs", "inspect"}
 TORQUE_BROWSER_ROUTES = {"browser", "qa"}
 TORQUE_WRITE_ELSE = {"probes", "ai-regression"}
@@ -1741,10 +1741,10 @@ def _torque(rest: list[str], detail: str, paren: bool = False) -> Route:
     delegated = bool(rest) and rest[0] in TORQUE_DELEGATED
     if "--" in rest:
         # Torque's parser cuts a `-- COMMAND...` tail for these commands only
-        # (cli_approval.split_tail); a delegated command's own parser reads the rest as
-        # plain arguments. Anywhere else the words after `--` are still the command:
-        # `torque -- workspace ai-access full` runs `workspace ai-access`.
-        if delegated or rest[:2] in (["approval", "request"], ["approval", "require"]) or rest[:1] == ["launch"]:
+        # (cli_approval.split_tail). Anywhere else the words after `--` are still the command:
+        # `torque -- workspace ai-access full` runs `workspace ai-access`, and
+        # `torque revert -- post-deploy poll` runs the poller.
+        if rest[:2] in (["approval", "request"], ["approval", "require"]) or rest[:1] == ["launch"]:
             rest = rest[:rest.index("--")]
         else:
             return Route("admin", None, detail + " (this command takes no `--`; the words after it are still "
@@ -1813,12 +1813,18 @@ def _torque(rest: list[str], detail: str, paren: bool = False) -> Route:
     if head == "revert" and sub == "revert-token":
         return Route("admin", org, detail, client)
     if head in TORQUE_WRITE_ROUTES:
-        if head == "recover" and sub in REVERT_READ:
+        words = rest[2:] if (head, sub) == ("revert", "revert") else rest[1:]
+        if head in ("recover", "revert") and words and words[0] in REVERT_READ:
             return Route("read" if org else "local", org, detail, client)
-        if head == "revert" and sub in REVERT_READ:
-            return Route("read" if org else "local", org, detail, client)
-        if head == "revert" and sub == "revert" and len(rest) > 2 and rest[2] in REVERT_READ:
-            return Route("read" if org else "local", org, detail, client)
+        if head in ("recover", "revert") and words and words[0] == "post-deploy":
+            # `poll` asks an org for the state and the results of submitted jobs, so it names that org like
+            # any other record read. `daemon` goes on after a consent ends: the consultant runs it.
+            action = words[1] if len(words) > 1 else ""
+            if action in ("", "show", "-h", "--help") or "--help" in words:
+                return Route("local", None, detail, client)
+            if action == "poll":
+                return Route("read" if org else "no_org", org, detail, client, data="records")
+            return Route("admin", None, detail, client)
         if not sub or sub.startswith("-") and sub in ("-h", "--help", "--version"):
             return Route("local", None, detail, client)
         if "--dry-run" in rest:
@@ -3614,5 +3620,5 @@ def classify(tool_name: str, tool_input: dict) -> list[Route]:
     if tool_name == "Bash" or (tool_name not in g.SAFE_TOOLS and isinstance(command, str)):
         if "powershell" in tool_name.casefold():
             return _powershell_routes(str(command or ""))
-        return classify_bash(str(command or ""))
+        return classify_bash(g._without_message(str(command or "")))
     return [Route("local", None, tool_name)]

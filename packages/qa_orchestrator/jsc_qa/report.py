@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from jsc_common.coverage import closing_line
+
 from .dispatcher import DispatchResult
 
 
@@ -13,8 +15,10 @@ def format_report(
     is_production: bool,
     surface_results: list[DispatchResult],
     skipped_via_token: list[tuple[str, str]] = None,
+    left_out: dict[str, list[str]] | None = None,
 ) -> str:
-    """Format a human-readable aggregated QA report."""
+    """Format a human-readable aggregated QA report. `left_out`: the surfaces the change type lists as optional
+    or deferred and this run did not dispatch; they are named, and do not change the verdict."""
     lines = []
     lines.append("=" * 70)
     lines.append("Torque QA — Verification Report")
@@ -78,9 +82,26 @@ def format_report(
             lines.append("No verification surfaces executed.")
     else:
         lines.append("VERDICT: All requested verification surfaces PASSED.")
+    lines.append(coverage_line(surface_results, skipped_via_token, left_out))
     lines.append("")
     lines.append("=" * 70)
     return "\n".join(lines)
+
+
+def coverage_line(results: list[DispatchResult], skipped: list[tuple[str, str]] | None = None,
+                  left_out: dict[str, list[str]] | None = None) -> str:
+    """How many checks belong to the change, how many gave a result, and the names of the rest."""
+    without = {"MANUAL_REQUIRED": "needs a person", "ERROR": "could not run", "DEFERRED": "not available yet",
+               "SKIP_VIA_TOKEN": "skipped on request"}
+    left = [(r.surface, without.get(r.status, "gave no result")) for r in results if r.status not in ("PASS", "FAIL")]
+    ran = len(results) - len(left)
+    left += [(name, without["SKIP_VIA_TOKEN"]) for name, _ in skipped or []]
+    named = {r.surface for r in results} | {name for name, _ in left}
+    for kind, why in (("optional", "optional for this change"), ("deferred", without["DEFERRED"])):
+        fresh = sorted(set((left_out or {}).get(kind, [])) - named)     # two change types can give one check two reasons
+        named.update(fresh)
+        left += [(name, why) for name in fresh]
+    return closing_line(ran + len(left), left, "check", "for this change", "run", past="ran")
 
 
 def result_exit_code(results: list[DispatchResult], skipped: bool = False) -> int:

@@ -11,6 +11,40 @@ works under each one today, what was checked in a live session and what only in 
 where the two differ. `src/torque/hosts.py` is the registry: each host's binary, session
 markers, playbook folder, hook file and launch options.
 
+## Switch hosts during a task
+
+Use the same private workspace and explicitly select the same client or initiative.
+Read `torque context`, check the linked evidence and leave a `torque session add` record
+with the remaining work. Native conversation IDs stay in their original host.
+
+`torque workflows show session-resume --workspace . --host codex` selects the local
+`.agents/skills` copy. Antigravity (`agy` or `gemini`) uses that same layout.
+Use `--host claude` for the workspace's `.claude/commands` copy. A launcher can set
+`TORQUE_WORKFLOW_HOST` in its child environment. The flag wins, then the environment,
+then the workspace default. An empty variable counts as unset; an unknown value stops only
+a recipe read, not `workflows list`. Without a workspace, the selected layout renders the
+packaged text. A recipe choice leaves the workspace, permissions, gate and connected
+launch identity unchanged. `workflows show --json` still prints the catalogue entry.
+
+## Keep model calls under your control
+
+Set `TORQUE_EXTERNAL_AI=off` in a launcher to disable optional Gemini calls for
+prompt replay, browser screenshot analysis and meeting frame analysis. These
+helpers skip or refuse the external operation before staging inputs. QA marks
+the optional Vision and AI-Prompt checks as manual before inspecting their
+screenshots or prompt fixtures. Other QA checks keep their own scope. Local frame
+extraction remains available without `--analyze`. Omitting the variable preserves
+the previous behavior. This setting applies only to the three helpers. The
+interactive host, its tools and independently run programs have their own controls.
+
+Use `torque ai-regression check-output spec.json response.json` for a saved
+response from any model. It reads one JSON document per file without a provider,
+workspace or client selection. A minimal specification is
+`{"target_name":"Review","mode":"Fields","field_paths":["category"],"strict_keys":true}`.
+An example passing response is `{"category":"test"}`. Output contains counts and
+status. Exit 0 indicates a passing shape check, 1 a failed check and 2 invalid
+inputs. Review accuracy, permissions and sensitive content separately.
+
 ## What each host loads
 
 | From the workspace | Claude Code | Antigravity | Codex |

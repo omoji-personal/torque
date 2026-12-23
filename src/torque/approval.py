@@ -44,12 +44,23 @@ SKEW = 60
 PAYLOAD_FILE_CAP = 2000
 PAYLOAD_BYTES_CAP = 20 * 1024 * 1024
 PAYLOAD_WALK_CAP = 20000
+# A package version takes a whole package folder and has no Torque command that checks the files itself.
+PACKAGE_CAP_FACTOR = 5
 # Flags whose value is a file or folder the command deploys, loads or runs (sf and
 # legacy sfdx spellings). Multi-value flags and comma lists are read in full.
 PAYLOAD_FLAGS = ("--recovery-snapshot", "-d", "--source-dir", "--sourcepath", "-p", "--metadata-dir", "--deploydir", "-x", "--manifest",
                  "-f", "--file", "--files", "--plan", "--pre-destructive-changes", "--post-destructive-changes",
                  "--predestructivechanges", "--postdestructivechanges", "--sobject-tree-files",
-                 "--sobjecttreefiles", "--apex-code-file", "--apexcodefile", "--csvfile", "--csv-file")
+                 "--sobjecttreefiles", "--apex-code-file", "--apexcodefile", "--csvfile", "--csv-file",
+                 "--definition-file", "--definitionfile", "--spec")
+# Any other word that names something on disk is bound too (_other_named): the CLI has more options that take a
+# file than a list here can keep up with. Not these, whose value is a place or a target, never something sent.
+NOT_SENT = ("--workspace", "--client", "--change", "-o", "--target-org", "--org", "-u", "--targetusername",
+            "--target-dev-hub", "--output-dir", "--output-file", "--results-dir", "--stream-to-file")
+# Nor these: a name, a label or a field value, never a path. The letters only where a record command takes them.
+TEXT_OPTIONS = ("--name", "--label", "--description", "--alias", "--api-name", "--authoring-bundle", "--package",
+                "--job-id", "--sobject", "--record-id", "--where", "--values")
+RECORD_TEXT_LETTERS = ("-s", "-i", "-w", "-v")
 COMPONENT_FLAGS = ("-m", "--metadata")
 # MCP input keys whose string value names a local file or folder the call sends.
 MCP_PATH_KEY = re.compile(r"(dir|directory|path|paths|file|files|manifest|source|folder)$", re.IGNORECASE)
@@ -159,38 +170,168 @@ def _flag_items(argv: list[str], names) -> list[str]:
     return argv_flags.values(argv, names, legacy=argv_flags.is_legacy(argv))
 
 
-def _plan_files(plan: Path) -> list[Path]:
-    """Data files a `sf data import tree` plan names, relative to the plan's folder."""
+def _json(path: Path, missing=None):
+    """The content of a JSON file that decides which other files are sent, read as the CLI does (a byte that is not
+    UTF-8 is replaced); `missing` when there is no such file. One that cannot be read refuses the command: the
+    files it names could not be covered. A pipe or a device is never opened."""
+    if not os.path.lexists(path):
+        return missing
+    _regular(path)
     try:
-        data = json.loads(plan.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return json.loads(path.read_bytes().decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
+        raise ws.WorkspaceError(f"{path} cannot be read as JSON, so the files it names are not known") from None
+
+
+def _possible(paths) -> list[Path]:
+    """`paths`, or a refusal when one has a name that no file can have (a null character, too long): whether it
+    exists cannot be looked up, and the CLI may shorten it to one that does."""
+    for path in paths:
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError) as exc:
+            raise ws.WorkspaceError(f"{ascii(str(path))[1:-1][:200]} cannot be looked up: "
+                                    f"{getattr(exc, 'strerror', None) or 'not a possible file name'}") from None
+    return list(paths)
+
+
+def _regular(path: Path) -> None:
+    """Refuses a pipe or a device, also behind a link, before it is opened: a read of one may never end."""
+    try:
+        regular = stat.S_ISREG(path.stat().st_mode)
+    except (OSError, ValueError) as exc:
+        raise ws.WorkspaceError(f"{path} cannot be read: {getattr(exc, 'strerror', None) or exc}") from None
+    if not regular:
+        raise ws.WorkspaceError(f"{path} is not a regular file")
+
+
+def _plan_files(argv: list[str], cwd: Path) -> list[Path]:
+    """The data files the plan of a tree import names, relative to the plan's folder. The option can be shortened
+    (`torque data import --pla`), so any other JSON file the command names is looked at too."""
+    words = _words(argv)
+    if not {"data", "import"} <= words or not ("tree" in words or os.path.basename(argv[0]) not in ("sf", "sfdx")):
         return []
-    entries = data if isinstance(data, list) else []
+    plans = {cwd / value: _json(cwd / value) for value in _flag_items(argv, ("--plan", "-p"))}
+    for path in _direct(argv, cwd):
+        if path not in plans and path.is_file():
+            try:
+                plans[path] = _json(path)
+            except ws.WorkspaceError:
+                continue
     out = []
-    for entry in entries:
-        files = entry.get("files") if isinstance(entry, dict) else None
-        for name in files if isinstance(files, list) else []:
-            if isinstance(name, str) and name:
-                out.append(plan.parent / name)
+    for plan, entries in plans.items():
+        for entry in entries if isinstance(entries, list) else []:
+            files = entry.get("files") if isinstance(entry, dict) else None
+            out += [plan.parent / name for name in files if isinstance(name, str) and name] \
+                if isinstance(files, list) else []
+    return out
+
+
+def _command_words(argv: list[str]) -> list[str]:
+    """The words that name the command (`project deploy start`), without the program and its options."""
+    words: list[str] = []
+    for word in argv[3:] if argv[1:2] == ["-m"] else argv[1:]:
+        if not re.fullmatch(r"[a-z][a-z0-9:-]*", word):
+            break
+        words.append(word)
+    return words
+
+
+def _words(argv: list[str]) -> frozenset[str]:
+    """The same words in any order or spelling the CLI takes: `sf data tree import`, `sfdx force:data:tree:import`."""
+    return frozenset(piece for word in _command_words(argv) for piece in word.split(":") if piece != "force")
+
+
+def _spelling_problem(argv: list[str]) -> str:
+    """Why a command is refused for how it is written, or "". What it sends is read from its words."""
+    words = _command_words(argv)
+    if any(":" in word for word in words) and not words[0].startswith("force:"):
+        return f"write the command with spaces: {argv[0]} {' '.join(words).replace(':', ' ')}"
+    if "deploy" in _words(argv) and {"quick", "resume", "cancel"} & _words(argv) and any(
+            word == "--use-most-recent" or re.match(r"-r", word) for word in argv):
+        return "name the deployment with --job-id: the most recent one can be another by the time it runs"
+    return ""
+
+
+_JS_SPACES = " \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+
+def _pieces(value: str) -> list[str]:
+    """A list option as the CLI reads it: split at each comma without a backslash, trimmed, the quotes taken off."""
+    out = []
+    for piece in re.split(r"(?<!\\),", value):
+        piece = re.sub(r'^"(.*)"$', r"\1", piece.strip(_JS_SPACES).replace("\\,", ","))
+        out.append(re.sub(r"^'(.*)'$", r"\1", piece))
+    return [piece for piece in dict.fromkeys(out) if piece]
+
+
+def _other_named(argv: list[str], cwd: Path) -> list[Path]:
+    """Every other word of the command that names something on disk, unless it follows an option that takes a name
+    or a value. It is looked up again when the approval is used, so a file that appears after the grant (`graphql --body NAME` sends NAME as
+    text until a file of that name exists) changes the payload like an edited one."""
+    skip, found = False, []
+    text = (*NOT_SENT, *TEXT_OPTIONS, *(RECORD_TEXT_LETTERS if {"data", "record"} <= _words(argv) else ()))
+    for word in argv[(3 if argv[1:2] == ["-m"] else 1) + len(_command_words(argv)):]:
+        if word.startswith("-") and word != "-":
+            name, attached, word = word.partition("=")
+            skip = name in text and not attached
+            if not attached or name in text:
+                continue
+        elif skip:
+            skip = False
+            continue
+        for piece in dict.fromkeys((word, *word.split(","), *_pieces(word))):
+            found += [cwd / name for name in (piece, piece[1:] if piece[:1] == "@" else "")
+                      if name and os.path.lexists(cwd / name)]
+    return found
+
+
+def _direct(argv: list[str], cwd: Path) -> list[Path]:
+    """The files and folders the command's own words name; no file is opened to find them."""
+    # In the package commands -p, -d and -x are a package, a description or a switch, not always a path.
+    flags = [flag for flag in PAYLOAD_FLAGS if flag.startswith("--") or not {"package", "package1"} & _words(argv)]
+    listed = []
+    for value in _flag_items(argv, flags):
+        pieces = _pieces(value)                     # --files "a.json, b.json"
+        whole = os.path.lexists(cwd / value)        # only some options are lists: a name with a comma in it
+        listed += [value, *(piece for piece in pieces if os.path.lexists(cwd / piece))] if whole else pieces or [value]
+    bodies = [value[1:] for value in _flag_items(argv, ("--body", "-b")) if value[:1] == "@" and value[1:]] \
+        if {"api", "request", "rest"} <= _words(argv) else []
+    return list(dict.fromkeys([*(cwd / value for value in (*listed, *bodies)), *_other_named(argv, cwd)]))
+
+
+def _request_files(argv: list[str], cwd: Path) -> list[Path]:
+    """The files the form data of a request file sends (`sf api request rest --file`), relative to the folder the
+    command runs in."""
+    if not {"api", "request", "rest"} <= _words(argv):
+        return []
+    out = []
+    for value in _flag_items(argv, ("--file", "-f")):
+        try:
+            parts = _json(cwd / value)["body"]["formdata"]
+        except (KeyError, TypeError):
+            continue
+        out += [cwd / part["src"] for part in parts if isinstance(part, dict) and isinstance(part.get("src"), str)
+                and part["src"]] if isinstance(parts, list) else []
     return out
 
 
 def named_payload(argv: list[str], cwd: Path) -> list[Path]:
-    """The files and folders a command names directly, plus a tree-import plan's data files."""
+    """The files and folders a command names directly, plus the files a tree-import plan or a request file names."""
     cwd = Path(cwd)
-    named = [cwd / value for value in _flag_items(argv, PAYLOAD_FLAGS)]
-    plans = [cwd / value for value in _flag_items(argv, ("--plan",) if argv_flags.is_legacy(argv)
-                                                   else ("--plan", "-p"))]
-    for plan in plans:
-        if plan.is_file():
-            named += _plan_files(plan)
-    return list(dict.fromkeys(named))
+    return _possible(dict.fromkeys([*_direct(argv, cwd), *_plan_files(argv, cwd), *_request_files(argv, cwd)]))
 
 
 def payload_problems(argv: list[str], cwd: Path) -> list[str]:
     """Named payload paths that do not exist or are links (refused, never hashed as empty)."""
     problems = []
-    for path in named_payload(argv, cwd):
+    try:
+        named = named_payload(argv, cwd)
+    except ws.WorkspaceError as exc:
+        return [str(exc)]
+    for path in named:
         inside = [parent for parent in path.parents if parent == Path(cwd) or Path(cwd) in parent.parents]
         if path.is_symlink() or any(parent.is_symlink() for parent in inside):
             problems.append(f"{path} is a link; name the real file")
@@ -200,7 +341,9 @@ def payload_problems(argv: list[str], cwd: Path) -> list[str]:
         files = payload_files(argv, cwd, capped=False) or []
     except ws.WorkspaceError as exc:
         return problems + [str(exc)]
-    problems += [f"{path} is a link; payload files must be real files" for path in files if path.is_symlink()]
+    settings = set(_project_files(argv, Path(cwd)))         # one of these can be a link: its target is covered
+    problems += [f"{path} is a link; payload files must be real files" for path in files
+                 if path.is_symlink() and path not in settings]
     try:
         missing = _component_files(argv, Path(cwd), [10 ** 9])[1]
     except _TooLarge:
@@ -224,39 +367,173 @@ def payload_root_problems(argv: list[str], cwd: Path) -> list[str]:
     documents (`{cwd}/**`); [] when there are none. Checked in reading order, so
     nothing outside is opened to find the next path: the named files and folders
     and any tree-import plan first (links resolved, never read), then the data files
-    a plan inside names, then the package folders sfdx-project.json names when the
-    command's components are looked up in them."""
+    a plan or a request file inside names, then sfdx-project.json, the files it
+    puts into the source and the package folders it names, when the command uses them."""
     cwd = Path(cwd)
-    legacy = argv_flags.is_legacy(argv)
-    direct = [cwd / v for v in _flag_items(argv, PAYLOAD_FLAGS)]
-    direct += [cwd / v for v in _flag_items(argv, ("--plan",) if legacy else ("--plan", "-p"))]
-    problems = [f"{p} is outside the working folder {cwd}" for p in dict.fromkeys(direct) if _outside(p, cwd)]
-    if problems:
-        return problems
-    named = named_payload(argv, cwd)
-    problems = [f"{p} is outside the working folder {cwd}" for p in named if _outside(p, cwd)]
-    components = _flag_items(argv, COMPONENT_FLAGS)
-    manifests = _flag_items(argv, before_state.MANIFEST_FLAGS)
-    selectorless = _is_deploy(argv) and not argv_flags.values(argv, SELECTOR_FLAGS, legacy=legacy)
-    if components or manifests or selectorless:
+    try:
+        problems = [f"{p} is outside the working folder {cwd}" for p in _possible(_direct(argv, cwd)) if _outside(p, cwd)]
+        if problems:
+            return problems
+        problems = [f"{p} is outside the working folder {cwd}" for p in named_payload(argv, cwd) if _outside(p, cwd)]
+        if not (_uses_project(argv) or _flag_items(argv, COMPONENT_FLAGS)
+                or _flag_items(argv, before_state.MANIFEST_FLAGS)):
+            return problems
         # V2-3 I3: the project config's resolved location is checked before it is
         # opened; a link to a file outside the working folder is never read.
-        project = cwd / "sfdx-project.json"
+        project = _project_root(cwd) / "sfdx-project.json"
         if os.path.lexists(project) and _outside(project, cwd):
-            return problems + [f"{project} resolves outside the working folder {cwd}"]
+            return problems + [f"{project} is outside the working folder {cwd}; run the command from the project's "
+                               "own folder" if project.parent != cwd else
+                               f"{project} resolves outside the working folder {cwd}"]
         problems += [f"package folder {p} is outside the working folder {cwd}"
                      for p in _package_dirs(cwd) if _outside(p, cwd)]
-    return problems
+        if problems:
+            return problems
+        return [f"{p} is outside the working folder {cwd}"
+                for p in (*_project_files(argv, cwd), *_same_component(argv, cwd), *_package_version(argv, cwd)[0])
+                if _outside(p, cwd)]
+    except (ws.WorkspaceError, OSError) as exc:
+        return [str(exc)]
+
+
+def _project(cwd: Path) -> dict:
+    data = _json(_project_root(cwd) / "sfdx-project.json", {})
+    return data if isinstance(data, dict) else {}
+
+
+def _package_entries(cwd: Path) -> list[dict]:
+    listed = _project(cwd).get("packageDirectories")
+    return [entry for entry in listed if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+            and entry["path"]] if isinstance(listed, list) else []
 
 
 def _package_dirs(cwd: Path) -> list[Path]:
-    project = cwd / "sfdx-project.json"
+    root = _project_root(cwd)
+    if not os.path.lexists(root / "sfdx-project.json"):
+        return [root / "force-app"]
+    return _possible([root / entry["path"] for entry in _package_entries(cwd)])
+
+
+def _project_root(cwd: Path) -> Path:
+    """The folder whose sfdx-project.json the CLI uses: the nearest one at or above `cwd`, else `cwd`."""
+    return next((folder for folder in (cwd, *cwd.parents) if os.path.lexists(folder / "sfdx-project.json")), cwd)
+
+
+def _replacement_files(cwd: Path) -> list[Path]:
+    """The files whose content sfdx-project.json puts into the source as it is deployed (`replaceWithFile`)."""
+    root, items = _project_root(cwd), _project(cwd).get("replacements")
+    names = [item.get("replaceWithFile") for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+    found = _possible([root / name for name in names if isinstance(name, str) and name])
+    return [path for path in found if os.path.lexists(path)]
+
+
+# Folders in which one component is several files: each entry, with everything in it and beside it that has its
+# name. An object's or a bot's parts can be sent alone, with its own file; that file sends it whole.
+_BUNDLES = {"lwc", "aura", "staticresources", "experiences", "digitalExperiences", "aiAuthoringBundles",
+            "genAiPlannerBundles", "genAiPlugins", "genAiFunctions", "waveTemplates", "uiBundles", "webapplications",
+            "objectTranslations", "documents", "contentassets", "permissionsets", "workflows", "sharingRules",
+            "labels", "externalServiceRegistrations", "lightningTypes", "contentTypes", "appTemplates", "computeApps",
+            "integArtifactDefs", "experiencePropertyTypeBundles", "aiAgentDefinitionVersions", "uiWidgets"}
+_WITH_PARTS = {"objects", "bots"}
+
+
+def _same_component(argv: list[str], cwd: Path) -> list[Path]:
+    """The rest of the component each named source path is a part of: the CLI sends a component whole, whichever of
+    its files the command names (`-d classes/A.cls` sends A.cls-meta.xml, `-d lwc/foo/foo.js` all of foo)."""
+    if not _uses_project(argv):
+        return []
+    root, found = _project_root(cwd), []
+    entries: dict[Path, dict[str, list[Path]]] = {}
+
+    def named(folder: Path, stem: str) -> list[Path]:
+        """What `folder` holds under that name. Each folder is read once, however many of its files are named."""
+        if folder not in entries:
+            entries[folder] = {}
+            for entry in _entries(folder):
+                entries[folder].setdefault(entry.name.split(".")[0], []).append(entry)
+        return entries[folder].get(stem.split(".")[0], [])
+
+    for path in _direct(argv, cwd):
+        path = Path(os.path.normpath(path))
+        above = [folder for folder in (path, *path.parents) if root in folder.parents or root not in path.parents]
+        bundle = next((folder for folder in reversed(above) if folder.parent.name in _BUNDLES), None)
+        if bundle is not None and bundle.parent.name == "documents":
+            bundle = path                           # each document in a folder is a component of its own
+        whole = next((folder for folder in above if any(
+            (folder / (folder.name + suffix)).is_file() for suffix in (".object-meta.xml", ".bot-meta.xml"))), None) \
+            or next((folder for folder in above if folder.parent.name in _WITH_PARTS), None)
+        if bundle is None and whole is not None and path != whole:
+            if path.parent == whole and path.is_file():
+                bundle = whole
+            else:
+                found += [entry for entry in named(whole, whole.name) if entry.name.startswith(whole.name + ".")]
+        if bundle is not None:
+            found += named(bundle.parent, bundle.name)
+        elif path.is_file():
+            base = path.name.removesuffix("-meta.xml")
+            found += [path.with_name(name) for name in (base, base + "-meta.xml")
+                      if os.path.lexists(path.with_name(name))]
+    return list(dict.fromkeys(found))
+
+
+def _entries(folder: Path) -> list[Path]:
     try:
-        data = json.loads(project.read_text(encoding="utf-8"))
-        dirs = [d.get("path") for d in data.get("packageDirectories", []) if isinstance(d, dict)]
-        return [cwd / d for d in dirs if isinstance(d, str) and d]
-    except (OSError, ValueError, AttributeError):
-        return [cwd / "force-app"]
+        return sorted(folder.iterdir())
+    except OSError as exc:
+        raise ws.WorkspaceError(f"payload folder {folder} cannot be read: {exc.strerror or exc}") from None
+
+
+def _package_version(argv: list[str], cwd: Path) -> tuple[list[Path], bool]:
+    """(what `package version create` takes besides the profiles in every package folder, whether the package was
+    found): the package's own folder and the unpackaged metadata, seed metadata and definition file its entry names."""
+    if not {"package", "version", "create"} <= _words(argv):
+        return [], False
+    root = _project_root(cwd)
+    names = set(_flag_items(argv, ("--package", "-p")))
+    aliases = _project(cwd).get("packageAliases")
+    for alias, package_id in aliases.items() if isinstance(aliases, dict) else ():
+        if isinstance(package_id, str) and names & {alias, package_id}:
+            names |= {alias, package_id}
+    folders = {os.path.normpath(cwd / value) for value in _flag_items(argv, ("--path", "-d"))}
+    found = []
+    entries = [entry for entry in _package_entries(cwd) if entry.get("package") in list(names)
+               or os.path.normpath(root / entry["path"]) in folders]
+    for entry in entries:
+        extra = [entry[key].get("path") for key in ("unpackagedMetadata", "seedMetadata")
+                 if isinstance(entry.get(key), dict)]
+        for value in (entry["path"], entry.get("definitionFile"), *extra):
+            if isinstance(value, str) and value:
+                found += [path for path in _possible([base / value for base in dict.fromkeys((root, cwd))])
+                          if os.path.lexists(path)]
+    return found, bool(entries)
+
+
+def _uses_project(argv: list[str]) -> bool:
+    """True for a command that reads source through the project: a deploy in any spelling, `project delete source`,
+    and the agent and package commands."""
+    words = _words(argv)
+    return bool({"deploy", "push", "agent", "package"} & words) or {"source", "delete"} <= words
+
+
+def _project_files(argv: list[str], cwd: Path) -> list[Path]:
+    """What decides how the project's source is sent besides the source itself: sfdx-project.json, the files it puts
+    into the source, and each .forceignore from the deployed folders up to the project (the CLI uses the nearest, and
+    looks above the project when the project has none)."""
+    if not _uses_project(argv):
+        return []
+    root = _project_root(cwd)
+    folders = {root}
+    for start in (*_direct(argv, cwd), *_package_dirs(cwd)):
+        start = Path(os.path.normpath(start))
+        folders.update(folder for folder in (start, *start.parents) if root in (folder, *folder.parents))
+    ignores = sorted(folder / ".forceignore" for folder in folders if os.path.lexists(folder / ".forceignore"))
+    if root / ".forceignore" not in ignores:
+        ignores += [folder / ".forceignore" for folder in root.parents if os.path.lexists(folder / ".forceignore")][:1]
+    project = [root / "sfdx-project.json"] if os.path.lexists(root / "sfdx-project.json") else []
+    found = [*project, *ignores, *_replacement_files(cwd)]
+    for path in found:
+        _regular(path)
+    return found
 
 
 class _TooLarge(Exception):
@@ -270,6 +547,8 @@ def _walk(root: Path, budget: list[int]) -> list[Path]:
     silently left out of the file set (V2 I3)."""
     if root.is_file():
         return [root]
+    if os.path.lexists(root) and not root.is_dir() and not root.is_symlink():
+        _regular(root)
     found: list[Path] = []
     stack = [root]
     while stack:
@@ -280,8 +559,9 @@ def _walk(root: Path, budget: list[int]) -> list[Path]:
             if folder == root:
                 continue
             raise ws.WorkspaceError(f"payload folder {folder} cannot be read: it disappeared") from None
-        except OSError as exc:
-            raise ws.WorkspaceError(f"payload folder {folder} cannot be read: {exc.strerror or exc}") from None
+        except (OSError, ValueError) as exc:
+            raise ws.WorkspaceError(f"payload folder {folder} cannot be read: "
+                                    f"{getattr(exc, 'strerror', None) or exc}") from None
         for entry in entries:
             budget[0] -= 1
             if budget[0] < 0:
@@ -290,70 +570,121 @@ def _walk(root: Path, budget: list[int]) -> list[Path]:
                 stack.append(Path(entry.path))
             elif entry.is_file(follow_symlinks=False) or entry.is_symlink():
                 found.append(Path(entry.path))
+            else:
+                _regular(Path(entry.path))
     return found
 
 
-DEPLOY_WORDS = ("deploy", "force:source:deploy", "force:source:push", "force:mdapi:deploy")
 SELECTOR_FLAGS = ("-m", "--metadata", "-x", "--manifest", "-d", "--source-dir", "--sourcepath", "-p",
                   "--metadata-dir", "--deploydir")
 
 
 def _is_deploy(argv: list[str]) -> bool:
-    return any(tok in DEPLOY_WORDS for tok in argv[1:4]) and "import" not in argv[1:4]
+    return bool({"deploy", "push"} & _words(argv)) and "import" not in _words(argv)
+
+
+def _whole_project(argv: list[str]) -> bool:
+    """True for a deploy with no selector: it sends every package folder."""
+    return _is_deploy(argv) and not argv_flags.values(argv, SELECTOR_FLAGS, legacy=argv_flags.is_legacy(argv))
+
+
+# What `--metadata Agent:NAME` stands for: the CLI adds the parts the agent refers to, whose names are their own.
+_AGENT_FOLDERS = ("/bots/", "/genaiplannerbundles/", "/genaiplanners/", "/genaiplugins/", "/genaifunctions/",
+                  "/aiauthoringbundles/")
+
+
+def _agent_bundles(argv: list[str]) -> list[str]:
+    """The local agent `agent publish` or `agent preview` compiles; the whole folder of them when none is named."""
+    if "agent" not in _words(argv) or not {"publish", "preview"} & _words(argv):
+        return []
+    names = _flag_items(argv, ("--api-name", "-n", "--authoring-bundle"))
+    return ["AiAuthoringBundle:" + name for name in names] or ["AiAuthoringBundle:"]
 
 
 def _component_files(argv: list[str], cwd: Path, budget: list[int]) -> tuple[list[Path], list[str]]:
     """(project files the command's components come from, named components with no
     local file). A deploy with no selector deploys the whole project (every package
     folder); a wildcard or type-only selector covers every file too."""
-    legacy = argv_flags.is_legacy(argv)
     components = _flag_items(argv, COMPONENT_FLAGS)
     manifests = _flag_items(argv, before_state.MANIFEST_FLAGS)
-    selectorless = _is_deploy(argv) and not argv_flags.values(argv, SELECTOR_FLAGS, legacy=legacy)
-    if not (components or manifests or selectorless):
+    bundles = _agent_bundles(argv)
+    sources, package = _package_version(argv, cwd)
+    everything = _whole_project(argv) or ({"package", "version", "create"} <= _words(argv) and not package)
+    if not (components or manifests or bundles or package or everything):
         return [], []
-    files = [cwd / extra for extra in ("sfdx-project.json", ".forceignore") if (cwd / extra).is_file()]
+    root = _project_root(cwd)
+    files = [root / extra for extra in ("sfdx-project.json", ".forceignore") if (root / extra).is_file()]
+    for source in sources:
+        files += _walk(source, budget)
     try:
         named = before_state.deploy_components(argv, cwd) if (components or manifests) else []
     except ws.WorkspaceError:
         named = components
-    everything = selectorless
     wanted: dict[str, list[str]] = {}
+    also = [name.replace("AiAuthoringBundle:", "/aiauthoringbundles/").casefold() + ("" if name.endswith(":") else "/")
+            for name in bundles]
     for component in named:
         kind, _, name = component.partition(":")
+        kind = before_state.proper_kind(kind)
         if not name or "*" in name:
             everything = True
             continue
         if kind == "File":
             continue
-        wanted[component] = before_state.payload_needles(component)
+        if kind == "Agent":
+            also += _AGENT_FOLDERS
+        parent = name.rpartition(".")[0]
+        wanted[component] = [f"/digitalExperiences/{parent}/"] if parent and kind == "DigitalExperience" \
+            else before_state.payload_needles(component)
+        if parent:                  # a part goes with the file of what it is a part of: X__c.Y__c with X__c.object
+            also.append(f"/{parent}/{parent.rpartition('/')[2]}.".casefold())
     matched: set[str] = set()
     for folder in _package_dirs(cwd):
         for path in _walk(folder, budget):
             text = "/" + path.as_posix()
             hit = [c for c, needles in wanted.items() if any(n in text for n in needles)]
             matched.update(hit)
-            if everything or hit:
+            plain = text.casefold()
+            beside = [needle for needle in also if needle in plain]
+            matched.update(beside)
+            if everything or hit or beside or (package and "/profiles/" in plain):
                 files.append(path)
-    return files, [c for c in wanted if c not in matched]
+    missing = [name for name, needle in zip(bundles, also) if needle not in matched and "publish" in _words(argv)]
+    return files, [c for c in wanted if c not in matched] + missing
 
 
 def payload_files(argv: list[str], cwd: Path, capped: bool = True) -> list[Path] | None:
     """The local files that decide what the command writes: named files and folders,
-    a tree-import plan's data files, the manifest, the project files each named
-    component comes from (shared files such as CustomLabels included), and the whole
-    project for a deploy with no selector. None when over the caps (capped only)."""
+    a tree-import plan's data files, what a request file uploads, the manifest, the
+    project's own settings (_project_files), the rest of a component of which one file
+    is named, the project files each named component comes from (shared files such as
+    CustomLabels included), and the whole project for a deploy with no selector. None when over the caps (capped only)."""
     cwd = Path(cwd)
-    budget = [PAYLOAD_WALK_CAP if capped else 10 ** 9]
+    budget = [PAYLOAD_WALK_CAP * _walk_factor(argv) if capped else 10 ** 9]
     files: list[Path] = []
+    walked: set[Path] = set()
     try:
-        for path in named_payload(argv, cwd):
-            files += _walk(path, budget)
+        for path in (*named_payload(argv, cwd), *_same_component(argv, cwd)):
+            if path not in walked and not walked.intersection(path.parents):
+                files += _walk(path, budget)
+                walked.add(path)
+        files += _project_files(argv, cwd)
         files += _component_files(argv, cwd, budget)[0]
     except _TooLarge:
         return None
+    except OSError as exc:                      # a lookup that is not allowed: never a crash, never a file left out
+        raise ws.WorkspaceError(f"payload file {exc.filename} cannot be read: {exc.strerror or exc}") from None
     unique = list(dict.fromkeys(files))
-    return None if capped and len(unique) > PAYLOAD_FILE_CAP else unique
+    return None if capped and len(unique) > PAYLOAD_FILE_CAP * _cap_factor(argv) else unique
+
+
+def _cap_factor(argv: list[str]) -> int:
+    return PACKAGE_CAP_FACTOR if {"package", "version", "create"} <= _words(argv) else 1
+
+
+def _walk_factor(argv: list[str]) -> int:
+    """More entries may be looked at than are sent: publishing an agent looks for it in every package folder."""
+    return PACKAGE_CAP_FACTOR if _agent_bundles(argv) else _cap_factor(argv)
 
 
 def _payload_entries(argv: list[str], cwd: Path, capped: bool = True) -> list[tuple[Path, str]] | None:
@@ -371,15 +702,16 @@ def _payload_entries(argv: list[str], cwd: Path, capped: bool = True) -> list[tu
     total = 0
     out: list[tuple[Path, str]] = []
     for path in files:
+        _regular(path)
         try:
+            if capped and total + path.stat().st_size > PAYLOAD_BYTES_CAP * _cap_factor(argv):
+                return None
             data = path.read_bytes()
             if path.is_symlink():
                 data = ("link:" + os.readlink(path) + "\0").encode() + data
         except OSError as exc:
             raise ws.WorkspaceError(f"payload file {path} cannot be read: {exc.strerror or exc}") from None
         total += len(data)
-        if capped and total > PAYLOAD_BYTES_CAP:
-            return None
         out.append((path, hashlib.sha256(data).hexdigest()))
     return out
 
@@ -475,7 +807,8 @@ DELEGATED_READS = ("workspace.json", ".torque/maintenance", "clients", "clients/
                    "clients/{client}/approvals/requests", "clients/{client}/approvals/requests/*.json",
                    "clients/{client}/approvals/granted", "clients/{client}/approvals/granted/*",
                    "clients/{client}/approvals/consumed", "clients/{client}/approvals/denied",
-                   "clients/{client}/approvals/denied/*", "{cwd_parent}", "{cwd}", "{cwd}/**")
+                   "clients/{client}/approvals/denied/*", "{cwd_parent}", "{cwd_parent}/sfdx-project.json",
+                   "{cwd_parent}/.forceignore", "{cwd}", "{cwd}/**")
 DELEGATED_WRITES = ("clients/{client}/approvals/granted/*", "clients/{client}/approvals/denied/*")
 # V2-5: `{cwd_parent}` is each folder on the way to the working folder (for
 # clients/acme/cases/ax-01: clients, clients/acme, clients/acme/cases). The
@@ -484,18 +817,22 @@ DELEGATED_WRITES = ("clients/{client}/approvals/granted/*", "clients/{client}/ap
 # stops a payload path from escaping the working folder through a link, so it
 # stays. It is an lstat only (no folder is listed or opened), and the approver
 # already needs search access on each of these folders to reach `{cwd}` at all.
+# In each of those folders, and in the folders above the workspace, these two names are
+# looked up (an lstat): the CLI uses the nearest of each. One that is there refuses the
+# request, because it is outside `{cwd}`; it is never opened.
+LOOKED_UP_ABOVE = ("sfdx-project.json", ".forceignore")
 
 
 def delegated_path_patterns(client: str, cwd: str) -> tuple[list[str], list[str]]:
     """DELEGATED_READS and DELEGATED_WRITES for one client folder name and one
     working folder (relative to the workspace, or absolute), as fnmatch patterns:
-    `{client}` and `{cwd}` filled in, and `{cwd_parent}` expanded into one exact
+    `{client}` and `{cwd}` filled in, and each `{cwd_parent}` expanded into one exact
     path per folder on the way to `cwd` (never the workspace or file-system root)."""
     parents = [p.as_posix() for p in reversed(PurePosixPath(cwd).parents) if str(p) not in (".", "/")]
     reads = []
     for pattern in DELEGATED_READS:
-        if pattern == "{cwd_parent}":
-            reads += parents
+        if pattern.startswith("{cwd_parent}"):
+            reads += [parent + pattern.removeprefix("{cwd_parent}") for parent in parents]
         else:
             reads.append(pattern.format(client=client, cwd=cwd))
     return reads, [p.format(client=client, cwd=cwd) for p in DELEGATED_WRITES]
@@ -574,6 +911,11 @@ def _derive_command(argv: list[str], org_alias: str, cwd: Path, extra_namespaces
                                 f"(this is: {kinds})")
     if writes[0].org != org_alias:
         raise ws.WorkspaceError(f"the command targets {writes[0].org!r}, not {org_alias!r}")
+    if any(word.partition("=")[0] == "--flags-dir" for word in argv):
+        raise ws.WorkspaceError("write the options in the command itself: with --flags-dir, files in that folder "
+                                "decide what the command does")
+    if _spelling_problem(argv):
+        raise ws.WorkspaceError(_spelling_problem(argv))
     if confined:
         _confine(argv, cwd)
     problems = payload_problems(argv, cwd)
@@ -583,10 +925,13 @@ def _derive_command(argv: list[str], org_alias: str, cwd: Path, extra_namespaces
     check = "gate"
     if digest is None:
         if not _torque_route(argv):
-            raise ws.WorkspaceError(f"the files this command deploys exceed {PAYLOAD_FILE_CAP} files or "
-                                    f"{PAYLOAD_BYTES_CAP // (1024 * 1024)} MB, more than the gate checks in "
-                                    "time; run it through the torque deploy (or data/org) route, whose "
-                                    "wrapper checks the files itself")
+            factor = _cap_factor(argv)
+            raise ws.WorkspaceError(f"the files this command deploys exceed {PAYLOAD_FILE_CAP * factor} files or "
+                                    f"{PAYLOAD_BYTES_CAP * factor // (1024 * 1024)} MB, more than the gate checks "
+                                    "in time; " + ("Torque has no route of its own for it, so the consultant runs it "
+                                                   "in their own terminal" if {"agent", "package"} & _words(argv) else
+                                                   "run it through the torque deploy (or data/org) route, whose "
+                                                   "wrapper checks the files itself"))
         digest, count = payload_digest(argv, cwd, capped=False)
         check = "wrapper"
     key = call_key_for_command(command)

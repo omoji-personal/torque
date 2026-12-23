@@ -1,5 +1,6 @@
 """The gate binds a connected session to a client only from its launch record
 (a16 requirement 9). POSIX only: tier 2 and the process checks."""
+import calendar
 import io
 import json
 import os
@@ -37,7 +38,7 @@ def started_at(monkeypatch, t):
     """This process "started" at epoch `t`, as `ps -o lstart=` prints it. The test
     process itself started long before any binding a test creates, so a
     binding-based launch (R48) needs a start time after the binding's creation."""
-    text = time.strftime(LSTART, time.localtime(t))
+    text = time.strftime(LSTART, time.gmtime(t))
     real = launch.process_start
     monkeypatch.setattr(launch, "process_start",
                         lambda pid, *, run=None: text if pid == os.getpid() else real(pid, run=run))
@@ -407,7 +408,7 @@ def test_an_unparseable_start_time_on_a_binding_record_does_not_bind(tmp_path, m
 
 
 def test_lstart_parsing():
-    t = time.mktime((2026, 9, 5, 10, 0, 0, 0, 0, -1))
+    t = calendar.timegm((2026, 9, 5, 10, 0, 0))
     assert launch._lstart_epoch("Sat Sep  5 10:00:00 2026") == t
     assert launch._lstart_epoch("Sat Sep 5 10:00:00 2026") == t
     for bad in ("", "soon", None, 5, "Sat Sep 5 10:00:00"):

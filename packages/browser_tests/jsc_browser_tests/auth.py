@@ -423,12 +423,46 @@ async def logout_as_user(page, instance_url: str) -> None:
                     wait_until="domcontentloaded", timeout=30000)
 
 
-async def restore_original_user(page, instance_url: str, baseline_user: str) -> dict:
+def sign_in_client(sess, sf):
+    """The CLI client a run may sign this browser in with again, or None for an attached one: the consultant's own
+    browser is only ever sent to the org's own address, never to a sign-in address."""
+    return sf if getattr(sess, "channel", "") == "frontdoor" else None
+
+
+async def reauthenticate_admin(page, sf, admin_auth) -> None:
+    """Sign the browser in again, for an org that ends the admin's session on Logout As ("Force relogin after
+    Login-As-User").
+
+    The first sign-in address was valid once, so a new one is asked for, and it must be for the same org. The caller
+    still has to observe the original user. No navigation error is repeated: it can hold the address.
+    """
+    try:
+        fresh = get_admin_auth(sf, admin_auth.target_org)
+    except AuthError:
+        raise
+    except Exception as exc:
+        raise AuthError(f"No new admin sign-in was available ({type(exc).__name__})") from None
+    if (not admin_auth.org_id_18 or fresh.org_id_18[:15] != admin_auth.org_id_18[:15]
+            or fresh.instance_url != admin_auth.instance_url):
+        raise AuthError("The selected org changed before the admin could sign in again")
+    try:
+        await page.goto(fresh.frontdoor_url, wait_until="domcontentloaded", timeout=30000)
+        await page.goto(f"{admin_auth.instance_url}/lightning/page/home",
+                        wait_until="domcontentloaded", timeout=30000)
+    except Exception as exc:
+        raise AuthError(f"Signing the admin in again failed ({type(exc).__name__})") from None
+
+
+async def restore_original_user(page, instance_url: str, baseline_user: str, *, reauthenticate=None) -> dict:
     """Observe actual session state before deciding whether Logout As is needed.
 
     A failed Login As can leave the original user active. Conversely, an action
     timeout does not establish which user is now active. Only a fresh observation
     of the original User Id proves restoration; unknown identity remains failure.
+
+    `reauthenticate` signs the browser in again, once, and only when Logout As completed
+    and no user can be observed after it: some orgs end the admin's session there. After a
+    failed Logout As, or with another user in the page, it is not called.
     """
     initial_error = None
     try:
@@ -444,16 +478,27 @@ async def restore_original_user(page, instance_url: str, baseline_user: str) -> 
         await logout_as_user(page, instance_url)
     except Exception as exc:
         action_error = exception_detail(exc)
+    action, ended = "LOGOUT_AS", None
     try:
         restored = await observe_user_id(page)
     except Exception as exc:
         detail = exception_detail(exc)
         if action_error:
             detail = action_error + "; " + detail
-        raise AuthError("Original browser user could not be observed after Logout As: " + detail) from None
+        if action_error or reauthenticate is None:
+            raise AuthError("Original browser user could not be observed after Logout As: " + detail) from None
+        action, ended = "REAUTHENTICATED", detail
+        try:
+            await reauthenticate()
+            restored = await observe_user_id(page)
+        except Exception as again:
+            raise AuthError("Original browser user could not be observed after Logout As and a new sign-in: "
+                            + exception_detail(again)) from None
     if not same_user(restored, baseline_user):
         raise AuthError("Logout As did not restore the original browser user")
-    evidence = {"status": "OBSERVED", "user_id": restored, "action": "LOGOUT_AS"}
+    evidence = {"status": "OBSERVED", "user_id": restored, "action": action}
+    if ended:
+        evidence["logout_observation_error"] = ended
     if initial_error:
         evidence["initial_observation_error"] = initial_error
     if action_error:

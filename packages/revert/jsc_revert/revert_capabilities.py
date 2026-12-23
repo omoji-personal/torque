@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from typing import Any
 import re
-from .update_fields import requested_fields, selected_before_values
+from .update_fields import requested_fields, restore_assignments, selected_before_values
 
 
 # Tristate enum values
@@ -244,22 +244,32 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
 
     if operation_type == "data_record_update":
         selected = selected_before_values(payload)
-        if not selected or all(value is None for value in selected.values()) or any(
-            "'" in str(value) for value in selected.values() if value is not None
-        ):
+        unwritable = restore_assignments(selected).unwritable if selected else []
+        if unwritable:
+            return {
+                "automatic_revertible": REVERTIBLE_FALSE,
+                "manual_recovery_path": (
+                    f"Restore by hand, because the Salesforce CLI would not write the old text of {', '.join(unwritable)} "
+                    "as it was (an apostrophe, JSON text, or the word true or false). The old values are in "
+                    "payload.before_row of the snapshot. Restore only the fields the command changed, not the entire "
+                    "captured record."
+                ),
+                "side_effects_warning": ["A full captured row is forensic context, not an editable restore payload."],
+            }
+        if not selected or all(value is None for value in selected.values()):
             return {
                 "automatic_revertible": REVERTIBLE_FALSE,
                 "manual_recovery_path": (
                     "The original update field scope or representable before-values are missing. "
                     "Review the original --values and payload.before_row, then restore only those "
                     "explicitly updated fields. Do not submit the entire captured record. "
-                    "Null and quoted values may require another Salesforce update method."
+                    "Clearing a field may require another Salesforce update method."
                 ),
                 "side_effects_warning": ["A full captured row is forensic context, not an editable restore payload."],
             }
         warnings = [
             "Only explicitly updated fields are restored; unrelated fields and automation side effects are not undone.",
-            "Restoring these fields replaces their current values, including any later edits to the same fields.",
+            "A later edit of the same field stops the undo; --force would overwrite it.",
         ]
         partial_null = any(value is None for value in selected.values())
         if partial_null:

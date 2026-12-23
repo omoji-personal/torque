@@ -135,3 +135,19 @@ def test_upsert_retains_cli_quotes_backslashes_and_value_types(capture, monkeypa
     request.external_id = "External__c=true"
     request.values = '''Name="Synthetic's record" Description=C:\\sample\\folder Enabled__c=true Parent__r='{"Key__c":"synthetic"}' '''
     assert data_upsert.run(request) == 0
+
+
+@pytest.mark.parametrize("after,status,code", [
+    ({"Id": RECORD_ID, "Name": "Two words"}, "partial", common.EXIT_POST_FINALIZE_FAILED),
+    (None, "partial", common.EXIT_POST_FINALIZE_FAILED),
+    ({"Id": RECORD_ID, "Name": "Old"}, "failed", common.EXIT_UNDERLYING_FAILED),
+    ({"Id": RECORD_ID, "Name": "Old", "Phone": "2"}, "failed", common.EXIT_UNDERLYING_FAILED)])
+def test_an_update_whose_answer_was_lost_is_not_called_failed(capture, monkeypatch, capsys, after, status, code):
+    """The CLI can end with an error after Salesforce wrote the record; then the snapshot must stay usable."""
+    rows = iter([{"Id": RECORD_ID, "Name": "Old", "Phone": "1"}, after])
+    monkeypatch.setattr(data_update, "_query_record", lambda *a: next(rows))
+    monkeypatch.setattr(common, "run_sf_subprocess", lambda *a, **k: (1, '{"status":1,"name":"ECONNRESET"}', ""))
+    assert data_update.run(args()) == code
+    assert capture[-1].manifest["snapshot_status"] == status
+    assert capture[-1].manifest["mutation_succeeded"] is (False if status == "failed" else None)
+    assert ("outcome is unknown" in capsys.readouterr().err) is (status == "partial")

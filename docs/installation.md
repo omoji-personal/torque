@@ -24,7 +24,7 @@ python3 -m venv .venv
 
 Python 3.10+ is required. The core dependency is PyYAML. macOS, Linux, and Windows
 are all exercised by the CI matrix (`.github/workflows/validate.yml`); see the
-[alpha 24 validation record](validation-alpha24.md) for the latest tagged run,
+[alpha 25 validation record](validation-alpha25.md) for the latest tagged run,
 and the [alpha 20 record](validation-alpha20.md) for earlier Windows limitations.
 The demo path must be new and outside the checkout.
 
@@ -199,7 +199,7 @@ headings, in the order a consultant meets them.
 
 `torque doctor` also reports, without changing anything, the host facts that make agent
 work fail in confusing ways: Python's UTF-8 mode and output encoding, whether the
-Salesforce CLI resolves (`sf --version --json`, no org call, update check off) and,
+Salesforce CLI resolves (`sf version --json`, no org call, update check off) and,
 separately, whether its JSON output is clean (an update notice mixed into it breaks every
 `--json` read), the Windows long-paths setting, and which PowerShell is on PATH.
 

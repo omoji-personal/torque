@@ -5,6 +5,8 @@ from collections import Counter
 import os
 from pathlib import Path
 
+from jsc_common.coverage import closing_line
+
 from . import analyzer, config, rules, scope as scopes
 from .components import find_project
 from .model import Finding
@@ -88,6 +90,9 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
     kept = rules.order(kept)
     base = project.root or os.path.abspath(paths[0] if os.path.isdir(paths[0]) else os.path.dirname(paths[0]) or ".")
     types = sorted({c.type for c in in_scope})
+    others = sc.left_out(ignored_components)
+    left = _not_looked_into(in_scope, sc, run) + others
+    total = len(in_scope) + len(others)
     return {
         "schema_version": SCHEMA_VERSION,
         "command": "torque check metadata",
@@ -102,8 +107,27 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
         "ignored": {"config": Path(cfg.path).as_posix() if cfg.path else None, "rules": sorted(ignored),
                     "components": len(ignored_components), "findings_dropped": dict(sorted(dropped.items()))},
         "not_checked": _not_checked(sc, ctx, run),
+        "coverage": {"in_change": total, "checked": total - len(left),
+                     "not_checked": [{"name": name, "why": why} for name, why in left],
+                     "line": closing_line(total, left, *sc.noun_place)},
         "lessons": _lessons(types, [c.path for c in in_scope]) if lessons else None,
     }
+
+
+def _not_looked_into(in_scope, sc, run) -> list[tuple[str, str]]:
+    """The components in scope whose content no rule read, each with the reason."""
+    out = []
+    for c in in_scope:
+        why = None
+        if c.error:
+            why = scopes.UNREADABLE
+        elif c.type in scopes.BUNDLE_TYPES.values() and run.status != "ran":
+            why = "only Code Analyzer reads this type, and it did not run"
+        elif c.type in ("FlexiPage", "Layout") and sc.mode != "baseline":
+            why = "read only against a --baseline"
+        if why:
+            out.append((f"{c.type}:{c.name}", why))
+    return out
 
 
 def _scope(sc, in_scope, ignored_components, paths, base) -> dict:
@@ -117,7 +141,7 @@ def _scope(sc, in_scope, ignored_components, paths, base) -> dict:
         "ignored_by_config": len(ignored_components),
         "not_found": sc.not_found, "deleted": sc.deleted,
         "types_without_rules": dict(sorted(sc.unsupported.items())),
-        "unreadable_files": sum(1 for c in in_scope if c.error),
+        "unreadable_files": sum(1 for c in in_scope if c.error) + len(sc.unreadable),
         "deploy_result": ({"id": sc.result.id, "status": sc.result.status, "check_only": sc.result.check_only}
                           if sc.result else None),
     }
@@ -147,6 +171,10 @@ def _not_checked(sc, ctx, run) -> list[str]:
         out.append("component types with no rules here: " + ", ".join(f"{t} ({n})" for t, n in sorted(sc.unsupported.items())))
     if sc.deleted:
         out.append(f"{len(sc.deleted)} deleted component(s)")
+    if sc.baseline_only:
+        more = f" and {len(sc.baseline_only) - 10} more" if len(sc.baseline_only) > 10 else ""
+        out.append(f"{len(sc.baseline_only)} component(s) only the baseline has (deleted, or not part of the change): "
+                   + ", ".join(sc.baseline_only[:10]) + more)
     if sc.mode != "baseline":
         out.append("lost page sections (needs --baseline)")
     if sc.mode == "changed-from" and any(c.status == "changed" for c in sc.in_scope):

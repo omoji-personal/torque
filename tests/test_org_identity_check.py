@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from types import SimpleNamespace
 
@@ -191,13 +192,20 @@ def test_the_advisory_catalogue_detects_identity_with_the_query():
 
 
 @pytest.mark.parametrize("path", ["workflows/status.md", "workflows/connect-org.md", "workflows/preflight-org.md",
-                                  ".claude/rules/tools-and-artifacts.md",
-                                  "src/torque/data/rules/tools-and-artifacts.md",
                                   "src/torque/data/commands/status.md"])
-def test_the_recipes_and_the_standing_rule_name_the_safe_check(path):
+def test_the_recipes_name_the_safe_check(path):
     text = " ".join((REPO / path).read_text(encoding="utf-8").split())
     assert SOQL in text, path
     assert "--json` into chat" not in text, path
+
+
+@pytest.mark.parametrize("path", ["floor/AGENTS-floor.md", "src/torque/data/floor/AGENTS-floor.md"])
+def test_the_floor_names_the_safe_check_and_the_commands_that_print_a_token(path):
+    text = " ".join((REPO / path).read_text(encoding="utf-8").split())
+    query = re.search(r"`(sf data query --query \"SELECT [^`]+)`", text).group(1)
+    assert routes(query.replace("ALIAS", "acme-sbx")) == [("read", "acme-sbx", cr.ORG_IDENTITY)]
+    for command in ("`sf org display`", "`sf org list --json`", "`sf org open --url-only`", "`sf org auth show-*`"):
+        assert command in text, command
 
 
 def test_the_connected_rule_names_the_query_and_no_second_route():

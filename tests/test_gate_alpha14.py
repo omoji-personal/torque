@@ -43,9 +43,10 @@ def ws(tmp_path):
 
 
 def _timed(tool, inp, ws, cwd):
-    start = time.monotonic()
+    """The answer, and the processor time it took: work done, which a busy machine does not change."""
+    start = time.process_time()
     result = gate.decide(tool, inp, ws, "build-only", cwd)
-    return result, time.monotonic() - start
+    return result, time.process_time() - start
 
 
 def _hook(event, project_dir):
@@ -149,14 +150,25 @@ def test_a_long_commit_message_is_still_allowed(ws, cwd_name):
     assert elapsed < 2.0, elapsed
 
 
+def test_a_tokens_path_is_reused_only_inside_its_own_check(ws, monkeypatch):
+    original = gate._token_paths
+    calls = []
+
+    def record(token, cwd, workspace=None):
+        calls.append(workspace)
+        return original(token, cwd, workspace)
+
+    monkeypatch.setattr(gate, "_token_paths", record)
+    for write in (False, True):
+        assert gate._token_reason("src", ws / "clients", ws / ".claude", ws, ws / "project", write) == ""
+    assert calls == [None, ws, None, ws]
+
+
 def test_the_hook_blocks_a_100k_command_well_inside_its_watchdog(ws):
     command = "echo " + "x" * 100_000 + "; cat ../clients/acme/notes.md"
-    start = time.monotonic()
     result = _hook({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(ws / "project")}, ws)
-    elapsed = time.monotonic() - start
     assert result.returncode == 2, result.stderr
-    assert "20,000" in result.stderr
-    assert elapsed < gate.GATE_TIME_BUDGET, elapsed
+    assert "20,000" in result.stderr and "time budget" not in result.stderr     # its own reason, not the watchdog's
 
 
 def test_the_hook_still_allows_a_long_commit_message(ws):
@@ -225,9 +237,9 @@ def test_brace_expansion_matches_alpha13_on_many_short_inputs():
     "x" * 10_000 + "{a,b}" + "y" * 9_990,
 ], ids=["run", "commas", "open-braces", "a-brace", "brace-a", "many-groups", "one-group-long-words"])
 def test_brace_expansion_is_fast_below_the_limit(text):
-    start = time.monotonic()
+    start = time.process_time()
     gate._expand_braces(text)
-    assert time.monotonic() - start < 0.5
+    assert time.process_time() - start < 0.5
 
 
 @pytest.mark.parametrize("command", [
@@ -252,7 +264,8 @@ def test_any_shape_below_the_limit_finishes_inside_the_budget(ws, command):
 
 def test_version_is_alpha14_or_later():
     import torque
-    assert re.fullmatch(r"2\.0\.0a(\d+)", torque.__version__) and int(torque.__version__[6:]) >= 14
+    number = re.fullmatch(r"2\.0\.0a(\d+)(\.dev\d+)?", torque.__version__)
+    assert number and int(number.group(1)) >= 14
     assert f'version = "{torque.__version__}"' in (REPO / "pyproject.toml").read_text(encoding="utf-8")
 
 

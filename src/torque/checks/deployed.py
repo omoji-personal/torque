@@ -16,9 +16,11 @@ import shutil
 import subprocess
 import tempfile
 
+from jsc_common.coverage import closing_line
+
 from . import compare, rules, scope as scopes
 from .components import find_project, read_tree
-from .deploy_result import ResultError, _first_object
+from .deploy_result import ResultError, _first_object, plain_name
 from .rules_access import needs_grant
 
 try:  # the shared launcher finds sf where Windows installs it as a batch file
@@ -51,31 +53,58 @@ def _reason(proc) -> str:
     return first_reason(proc.stderr or "", proc.stdout or "")
 
 
-def retrieve(alias: str, members: list[str], folder: str) -> tuple[set, list[str], int]:
-    """(not found in the org as (type, name lower), errors, calls that succeeded)."""
+def retrieve(alias: str, members: list[str], folder: str) -> tuple[set, list[str], int, dict, dict]:
+    """Only a successful batch supplies evidence, including its own set of profile references."""
     missing, errors, ok = set(), [], 0
+    returned, included = {}, {}
     for i in range(0, len(members), CHUNK):
-        argv = ["sf", "project", "retrieve", "start", "--target-org", alias, "--target-metadata-dir", folder,
+        batch = members[i:i + CHUNK]
+        dest = os.path.join(folder, f"batch-{i}")
+        os.mkdir(dest)
+        argv = ["sf", "project", "retrieve", "start", "--target-org", alias, "--target-metadata-dir", dest,
                 "--unzip", "--json"]
-        for m in members[i:i + CHUNK]:
+        for m in batch:
             argv += ["--metadata", m]
         try:
             proc = run_tool(argv, capture_output=True, text=True, timeout=RETRIEVE_TIMEOUT, cwd=folder)
         except (subprocess.TimeoutExpired, OSError) as exc:
             errors.append(f"sf project retrieve start: {type(exc).__name__}")
             continue
-        payload, _ = _first_object(proc.stdout or "")
+        issues = []
+        payload, _ = _first_object(proc.stdout or "", issues=issues)
         result = payload.get("result") if isinstance(payload, dict) else None
         if proc.returncode != 0 or not isinstance(result, dict):
             message = payload.get("message") if isinstance(payload, dict) else None
             errors.append(" ".join(str(message or _reason(proc)).split())[:240])
             continue
-        ok += 1
-        for msg in result.get("messages") or []:
+        if (issues or str(payload.get("status")) != "0" or result.get("done") is not True
+                or result.get("success") is not True or result.get("status") != "Succeeded"):
+            errors.append("The CLI did not return a single completed successful retrieve.")
+            continue
+        messages = result.get("messages") or []
+        if not isinstance(messages, list):
+            messages = [messages]
+        absent = set()
+        for msg in messages:
             m = NOT_FOUND.search(str(msg.get("problem") if isinstance(msg, dict) else msg))
             if m:
-                missing.add((m.group(1), m.group(2).lower()))
-    return missing, errors, ok
+                # the message can hold the escaped name (a Layout with a slash)
+                absent.update((m.group(1), name) for name in (m.group(2).lower(), plain_name(m.group(2))))
+        requested = {(t, n.lower()) for t, _, n in (m.partition(":") for m in batch)}
+        visible = requested - absent
+        missing.update(requested & absent)
+        ok += 1
+        for item in read_tree([dest], keep_objects=True):
+            if item.key not in visible:
+                continue
+            if item.key in returned:
+                # Two different source files for this component cannot be compared by picking one.
+                returned[item.key] = None
+                errors.append("The retrieve returned multiple definitions of a requested component.")
+                continue
+            returned[item.key] = item
+            included[item.key] = visible
+    return missing, errors, ok, returned, included
 
 
 def _client():
@@ -104,7 +133,7 @@ def referenced(comps) -> set[str]:
             obj, dot, rest = key.partition(".")
             if typ == "CustomField" and dot and obj.lower() in ("task", "event"):
                 key = "Activity." + rest
-            out.add(f"{typ}:{key}")
+            out.add(f"{typ}:{compare.component_name(typ, key)}")
     return out
 
 
@@ -250,6 +279,25 @@ def _api_note(project, comps) -> str | None:
             "not be seen")
 
 
+def _not_settled(rows: list[dict], flows: list[dict], access: list[dict], vrules: list[dict]) -> list[tuple[str, str]]:
+    """The components whose comparison, or whose state or access in the org, is unknown in whole or in part."""
+    unread = ({("Flow", f["name"]) for f in flows if f.get("latest_is_active") is None and f.get("status") != "NOT_FOUND"}
+              | {("CustomField", a["name"]) for a in access if a.get("rows") is None}
+              | {("ValidationRule", r["name"]) for r in vrules if r["message"].startswith("could not read")})
+    out = []
+    for row in rows:
+        why = None
+        if row["comparison"] == "could-not-compare":
+            why = "could not be compared"
+        elif row["comparison"] == "partly-compared" or row["not_compared_entries"]:
+            why = "compared only in part"
+        elif (row["type"], row["name"]) in unread and row["comparison"] != "not-in-org":
+            why = "its state or access in the org could not be read"
+        if why:
+            out.append((f"{row['type']}:{row['name']}", why))
+    return out
+
+
 def check(target_org: str, *, changed_from: str | None = None, source_dir: str | None = None,
           only: list[str] | None = None, as_permission_sets: list[str] | None = None) -> dict:
     if not target_org or target_org.startswith("-"):
@@ -274,20 +322,22 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
     extra = sorted(referenced(comps) - set(members)) if members else []
     folder = tempfile.mkdtemp(prefix="torque-deployed-")
     try:
-        missing, errors, ok = retrieve(target_org, members + extra, folder) if members else (set(), [], 0)
-        org_side = {c.key: c for c in read_tree([folder], keep_objects=True)}
+        if members:
+            missing, errors, ok, org_side, included = retrieve(target_org, members + extra, folder)
+        else:
+            missing, errors, ok, org_side, included = set(), [], 0, {}, {}
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    # what the org's copy holds access entries for: what was asked for and not reported missing
-    requested = {(t, n.lower()) for t, _, n in (m.partition(":") for m in members + extra) if ok} - missing
     rows = []
     for c in comps:
         row = {"type": c.type, "name": c.name, "status": c.status, "differences": [], "not_compared_entries": 0,
                "unexplained_additions": [], "known_server_additions": 0, "other_org_entries": 0}
         if c.type not in RETRIEVABLE:
             row.update(comparison="could-not-compare", reason=f"{c.type} is not compared by this command")
+        elif c.key in org_side and org_side[c.key] is None:
+            row.update(comparison="could-not-compare", reason="multiple definitions in the retrieve")
         elif c.key in org_side:
-            o = compare.compare(c, org_side[c.key], requested)
+            o = compare.compare(c, org_side[c.key], included[c.key])
             row.update(comparison=o.status, differences=o.differences, not_compared_entries=o.not_compared,
                        unexplained_additions=o.unexplained, known_server_additions=len(o.known_additions),
                        other_org_entries=o.other_entries)
@@ -313,13 +363,18 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
     access = field_access(client, target_org, fields, list(as_permission_sets or []))
     vrules = rule_states(client, target_org, [c for c in comps if c.type == "ValidationRule"], project.namespace)
     attempted = bool(members or flows or access or vrules)
-    reached = not attempted or ok > 0 or any(f.get("status") not in (None, "UNKNOWN") for f in flows) or any(
+    reached = None if not attempted else ok > 0 or any(f.get("status") not in (None, "UNKNOWN") for f in flows) or any(
         a.get("rows") is not None for a in access) or any("could not read" not in r["message"] for r in vrules)
     counts = {k: sum(1 for r in rows if r["comparison"] == k) for k in STATUSES}
+    others = ([(f"{c.type}:{c.name}", "failed to deploy") for c in failed]
+              + sc.left_out(ruleless="this command does not compare this type"))
+    left = _not_settled(rows, flows, access, vrules) + others
+    total = len(rows) + len(others)
     return {
         "schema_version": 1, "command": "torque check deployed", "label": LABEL, "target_org": target_org,
         "scope": {"mode": sc.mode, "source": sc.source, "components": len(comps),
-                  "failed_in_result": [f"{c.type}:{c.name}" for c in failed], "not_found_locally": sc.not_found},
+                  "failed_in_result": [f"{c.type}:{c.name}" for c in failed], "not_found_locally": sc.not_found,
+                  "unsupported": dict(sc.unsupported), "deleted": sc.deleted, "unchanged": sc.unchanged},
         "retrieve": {"members": len(members), "referenced_members": len(extra), "calls_succeeded": ok,
                      "errors": errors,
                      "folder": "a fresh private temporary folder, removed afterwards"},
@@ -328,12 +383,16 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
                    "fields_without_grants": sum(1 for a in access if a.get("rows") == 0),
                    "inactive_validation_rules": sum(1 for r in vrules if r["active"] is False)},
         "org_reached": reached,
+        "read_attempted": attempted,
         "api_version_note": _api_note(project, comps),
         "meaning": MEANING,
         "not_checked": ["permission set assignments and what a user really sees (a grant entry is not a user's "
                         "access; test as that user)",
                         "whether the change does what the requirement asks (business acceptance)",
                         "components of types this command does not compare"],
+        "coverage": {"in_change": total, "checked": total - len(left),
+                     "not_checked": [{"name": name, "why": reason} for name, reason in left],
+                     "line": closing_line(total, left, *sc.noun_place)},
     }
 
 
@@ -356,15 +415,25 @@ def text(rep: dict) -> str:
     lines = [f"torque check deployed: org {rep['target_org']} ({rep['label']}).",
              f"Scope: {rep['scope']['components']} component(s) ({rep['scope']['mode']}"
              + (f" {rep['scope']['source']}" if rep["scope"]["source"] else "") + ").",
-             f"Retrieved {rep['retrieve']['members']} into a fresh private folder (removed afterwards): "
+             f"Requested {rep['retrieve']['members']} component(s) in a fresh private folder (removed afterwards): "
              f"{t['same']} same, {t['unexplained-additions']} as submitted plus content only the org has (look at "
              f"it), {t['partly-compared']} partly compared, {t['different']} different, {t['could-not-compare']} "
              "could not compare, "
              f"{t['not-in-org']} not in the org."]
+    if rep["org_reached"] is None:
+        lines[2:] = ["No comparable components were selected. No org read attempted."]
     for e in rep["retrieve"]["errors"]:
         lines.append(f"Retrieve error: {e}")
     if rep.get("api_version_note"):
         lines.append(f"Note: {rep['api_version_note']}.")
+    for item in rep["scope"]["not_found_locally"]:
+        lines.append(f"Not found in local source: {item['type']}:{item['name']}")
+    for item in rep["scope"]["deleted"]:
+        lines.append(f"Deletion not checked: {item['type']}:{item['name']}")
+    for kind, count in rep["scope"]["unsupported"].items():
+        lines.append(f"Unsupported type: {kind} ({count})")
+    if rep["scope"]["unchanged"]:
+        lines.append(f"Unchanged, skipped: {rep['scope']['unchanged']}")
     for c in rep["scope"]["failed_in_result"]:
         lines.append(f"Not deployed (failed in the result): {c}")
     for r in rep["components"]:
@@ -405,6 +474,7 @@ def text(rep: dict) -> str:
                  f"{t['fields_without_grants']} new field(s) with no grant, {t['inactive_validation_rules']} inactive "
                  f"validation rule(s). Not checked: {'; '.join(rep['not_checked'])}.")
     lines.append(f"\"same\" means {rep['meaning']['same']}.")
+    lines.append(rep["coverage"]["line"])
     return "\n".join(lines)
 
 
@@ -421,7 +491,7 @@ def register(actions) -> None:
             "each new field in the org (and whether each --as-permission-set does); whether each validation rule\n"
             "is active. Read-only: it retrieves and queries through the Salesforce CLI with --target-org on every\n"
             f"call and changes nothing in the org. Status: {LABEL}.\n\n"
-            "Exit: 0 when the report completes, whatever it found; 2 unusable input; 3 the org could not be read."))
+            "Exit 0 after a confirmed read, 2 for unusable or empty scope, 3 when no read succeeded."))
     p.add_argument("--target-org", required=True, dest="target_org")
     what = p.add_mutually_exclusive_group()
     what.add_argument("--changed-from", metavar="RESULT.json", help="the saved deploy result; Created and Changed "
@@ -442,9 +512,12 @@ def run(parsed, out, err) -> int:
         err.write(f"torque check deployed: {exc}\n")
         return 2
     out.write((json.dumps(rep, indent=2, ensure_ascii=False) if parsed.json else text(rep)) + "\n")
+    if rep["org_reached"] is None:
+        err.write("torque check deployed: no comparable scope. Check the local source and selected components.\n")
+        return 2
     if not rep["org_reached"]:
-        err.write("torque check deployed: the org could not be read"
+        err.write("torque check deployed: no successful read confirmed"
                   + (f" ({rep['retrieve']['errors'][0]})" if rep["retrieve"]["errors"] else "")
-                  + ". Check that the alias has a CLI login (`sf org list`), then run it again.\n")
+                  + ". Check the retrieve errors and CLI login before retrying.\n")
         return 3
     return 0

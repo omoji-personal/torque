@@ -17,7 +17,8 @@ torque session show <entry-id> --workspace <private-path> --client <client-name>
 
 Read `Where things stand` first. If the output says records, notes or corrections were cut or not
 shown, run the command it names before you rely on what is missing. Where a record was corrected,
-rely on the correction. The context output starts
+rely on the correction. Check later resolutions before repeating unfinished work. A verification
+hint names missing evidence details. Check those gaps before relying on the claim. The context output starts
 with this client's lessons from earlier work: read them, and before
 the next step ask for the ones that fit it with
 `torque lesson for --task <task> --workspace <private-path> --client <client-name>`. They are

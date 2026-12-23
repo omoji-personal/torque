@@ -305,9 +305,12 @@ async def run_flow_variation(
             result.side_effects = result.side_effects or {}
             result.side_effects["browser_identity"] = identity
             if sess is not None and login_attempted:
+                again = auth.sign_in_client(sess, sf)
                 try:
                     result.side_effects["session_restore"] = await auth.restore_original_user(
-                        sess.page, admin_auth.instance_url, baseline_user)
+                        sess.page, admin_auth.instance_url, baseline_user,
+                        reauthenticate=(lambda: auth.reauthenticate_admin(sess.page, again, admin_auth))
+                        if again is not None else None)
                 except Exception as exc:
                     result.overall_status = "FAIL"
                     result.side_effects["session_restore_error"] = exception_detail(exc)
