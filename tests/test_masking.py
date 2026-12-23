@@ -129,6 +129,29 @@ def test_a_name_written_surname_first_is_one_value():
     assert [text[s.start:s.end] for s in found] == ["SAMPLE DEMO, ARI", "Bo Demo", "Cy Test"]
 
 
+@pytest.mark.parametrize("plain", [
+    "full_name", "case_no", "record_id", "ssnLast4", "SSN", "Owner", "Telephone", "CaseNumber", "member_no",
+    "Donor_Email__c", "npsp__Primary_Contact__r", "08:14:55", "1:18 pm", "v3.7.2", "P2",
+])
+def test_field_names_times_and_versions_stay_readable(plain):
+    text = f"log: {plain} = Ari Sample"
+    found = find(text, [("one", lambda t: [hit(t, plain, "ID_NUMBER"), hit(t, "Ari Sample")])])
+    assert values(text, found) == [("PERSON", "Ari Sample")]
+
+
+@pytest.mark.parametrize("value,kind", [
+    ("ari_sample", "USERNAME"), ("Hope", "PERSON"), ("12.03.24", "DATE"), ("4417", "SSN"), ("P20417", "ID_NUMBER"),
+    ("Mark", "PERSON"), ("192.0.2.1", "IP_ADDRESS"),
+])
+def test_a_value_that_only_resembles_a_field_name_is_still_masked(value, kind):
+    text = f"log: {value} ok"
+    assert values(text, find(text, [("one", lambda t: [hit(t, value, kind)])])) == [(kind, value)]
+
+
+def test_an_own_word_is_masked_even_when_it_is_a_field_name():
+    assert values("the Owner", find("the Owner", [stand_in(("x", "PERSON"))], ["owner"])) == [("WORD", "Owner")]
+
+
 def test_the_hits_of_all_models_patterns_and_own_words_are_combined():
     text = "Ari Sample, Project Bluebird, x@example.test"
     found = find(text, [stand_in(("Ari", "PERSON"), name="one"), stand_in(("Sample", "PERSON"), name="two")],

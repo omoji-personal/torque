@@ -93,7 +93,7 @@ HELP_GROUPS = (
     ("Daily records", ("context", "session", "handoff", "change", "client", "initiative", "engagement")),
     ("Salesforce work", ("check", "deploy", "data", "org", "recover", "browser", "qa", "logs", "advisory",
                          "guarded")),
-    ("Lessons and other tools", ("lesson", "meeting", "probes", "ai-regression")),
+    ("Lessons and other tools", ("lesson", "meeting", "probes", "ai-regression", "mask")),
     ("Controls the owner runs", ("approval", "launch", "revert")),
 )
 
@@ -451,6 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
     guarded.register(sub)
     from .checks import command as check_command
     check_command.register(sub)
+    from .masking import command as mask_command
+    mask_command.register(sub)
     for route in PUBLIC_ROUTES:
         sub.add_parser(route, add_help=False, help=f"{route} operations with selected-client evidence; use {route} --help")
     for route in DELEGATES:
@@ -2300,6 +2302,9 @@ def main(argv: list[str] | None = None) -> int:
         elif parsed.command == "guarded":
             from . import guarded
             return guarded.run(parsed)
+        elif parsed.command == "mask":
+            from .masking import command as mask_command
+            return mask_command.run(parsed)
         elif parsed.command == "check":
             from .checks import command as check_command
             return check_command.run(parsed)
