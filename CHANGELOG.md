@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New and optional: `torque mask copy` writes a copy of a text with names, numbers and other personal details
+  replaced, on your own computer, and `torque mask restore` puts them back into an answer. Two free language
+  models find the details; without them it writes nothing. The screen shows only counts, and every run says that
+  a person has to read the copy before an AI does. Nobody else gets a new package or a download
+  ([guide](docs/masking.md)).
 - Install in one line: `pipx install` or `uv tool install` with the address of the released wheel, first in the
   README, the first-run guide and the installation page. The demo can also be tried with `uvx`, without
   installing. CI installs its own wheel with pipx on every system and runs the demo from it.

@@ -258,6 +258,7 @@ removing the flag resumes admission. The workflow updater remains available. See
 | QA, debug logs, browser flows and probes | `torque qa`, `logs`, `browser`, `probes`; coverage and limits depend on the configured adapter |
 | Sign a browser in without a password | `torque browser login` sends a browser tab (or a scripted browser) through the Salesforce front door with the CLI's existing authorization; the sign-in address never reaches the session, and the agent then checks the page's user. One live host-tab run so far: see [browser sign-in](docs/browser-sign-in.md) |
 | Lessons from earlier work | `torque session add --learned`, `torque lesson for`, a lessons block in `torque context` and before `torque deploy` and `torque data`; `torque lesson review` and `promote`; see [lessons](docs/lessons.md) |
+| Hide personal details from an AI (optional) | `torque mask copy` writes a copy of a text with names and numbers replaced, on your own computer; `torque mask restore` puts them back into the answer. Needs an extra install and two free language models; a person still reads every copy ([guide](docs/masking.md)) |
 | Meeting preparation and prompt contracts | Optional `torque meeting` and `ai-regression`; live model-provider behavior remains experimental |
 
 ## Optional workspace controls

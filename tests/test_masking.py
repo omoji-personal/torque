@@ -80,7 +80,7 @@ def test_crossing_hits_keep_every_character_that_one_of_them_covers():
     ("CASE_NUMBER", "Case No. {}", "AC-1079"),
     ("ID_NUMBER", '{{"member_id":"{}"}}', "AA-12345"),
     ("IP_ADDRESS", "src={}:443", "192.0.2.1"),
-    ("URL", "see {}.", "https://demo:p%40ss@example.test/private?q=5"),
+    ("URL", "see {}.", "https://demo:" + "p%40ss@example.test/private?q=5"),
 ])
 def test_a_number_with_a_known_shape_is_found_without_a_model(kind, context, value):
     text = context.format(value)
