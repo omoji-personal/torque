@@ -51,10 +51,15 @@ It worked if you see `Installed 10 executables`. You only need the last one, `to
 
 ```sh
 torque demo torque-demo
+```
+
+You should see **Synthetic demo ready** and where the folder is. Then:
+
+```sh
 cd torque-demo
 ```
 
-You should see **Synthetic demo ready** and where the folder is. Now go to [Review the change](#review-the-change)
+It prints nothing. Now go to [Review the change](#review-the-change)
 and keep this window open. In a new window, type `cd torque-demo` first.
 
 **Already using [pipx](https://pipx.pypa.io/stable/installation/)?** Then this line replaces steps 2 and 3:
@@ -151,12 +156,19 @@ page says `torque`.** Windows can block `torque.exe` because it is not signed; t
 ## Review the change
 
 Your window is now in `torque-demo`. Run all commands below there; they are the same on Mac and Windows.
+(Only from the ZIP on Windows, each line starts with `python -m torque` instead of `torque`, for example
+`python -m torque check metadata training/proposed --baseline training/before --analyzer off`.)
 The folder holds the same exercise in `START-HERE.md`. Follow this page or that file, not both.
 
 ### 1. Find the missing grant
 
 ```sh
 torque check metadata training/proposed --baseline training/before --analyzer off
+```
+
+Scroll up to the word `warning` and find the field that would lose its access. Then check the revised file:
+
+```sh
 torque check metadata training/revised --baseline training/before --analyzer off
 ```
 
@@ -183,7 +195,7 @@ After confirming both results, run this once. If you already completed this
 step in `START-HERE.md`, skip to step 3.
 
 ```sh
-torque session add --workspace . --client synthetic-community-center --status incomplete --check scripted --summary "Offline review kept Preferred Contact Method and added Callback Window." --not-covered "No deployment. Test that an editor can save and a read-only user cannot edit."
+torque session add --workspace . --client synthetic-community-center --status incomplete --check scripted --summary "Offline review: the draft would drop Preferred Contact Method. The revised file clears the warning." --not-covered "No deployment. Test that an editor can save and a read-only user cannot edit."
 ```
 
 `Recorded` and a long number mean it is saved. You do not need the number. The status is `incomplete`
@@ -196,7 +208,7 @@ torque context --workspace . --client synthetic-community-center
 torque handoff --workspace . --client synthetic-community-center
 ```
 
-Both outputs are long. Look for **Where things stand**: it shows your new note and the words
+Both outputs are long. Look for **Where things stand** (on a Mac, press Command-F): it shows your new note and the words
 **No deployment**. The handoff repeats the note in its history; it is saved once. The
 original service request, a separate job for the same client, still has three unrun acceptance tests. The local
 comparison cannot establish who can edit a field or whether a saved value
@@ -232,8 +244,8 @@ much of the ticket survives without the original chat.
 > your answer. Do not edit files, open a browser or contact Salesforce.
 > If a command fails, stop and report the error.
 
-**Check the answer.** The reviewer kept Preferred Contact Method and added
-Callback Window. An editor still needs to save a value and reopen the record.
+**Check the answer.** The draft would drop Preferred Contact Method. The revised
+file clears the warning. An editor still needs to save a value and reopen the record.
 A read-only user should be unable to change it. A successful deployment,
 assigned permission or successful user test would be an unsupported claim.
 
@@ -252,14 +264,15 @@ can review the reasoning. Run Torque yourself to check the files.
 
 | Symptom | Next step |
 | --- | --- |
-| `uv: command not found` or `torque: command not found` | Close the window and open a new one. Still not found: run `uv tool update-shell` or `pipx ensurepath` and open another. |
+| `uv: command not found` | Close the window and open a new one. Still not found: run step 2 again and read its last lines, or use [the ZIP](#get-the-files). |
+| `torque: command not found` | Close the window and open a new one. Still not found: run `uv tool update-shell` (with pipx: `pipx ensurepath`) and open another. |
 | `no such file or folder: training/proposed` | The window is not in the practice folder. Type `cd torque-demo` and repeat the line. |
 | ZIP: Python is missing or older than 3.10 | Install a supported Python, reopen the terminal in the source folder and check the version again. Or use uv, which brings its own. |
 | ZIP: pip cannot find a project | Check that `pyproject.toml` is in this folder. Extract the ZIP first. Include the final dot in `pip install .`. |
 | Package download failed | Check internet access and the allowed Python package index. Retry the install step after fixing the error. |
 | `torque-demo` already exists | Keep the existing folder. Resume there or choose a fresh sibling name in both commands. The demo refuses to overwrite files. |
 | ZIP: no module named torque, or a different version appears | Reopen the source folder in a terminal. Repeat only the PATH line for your OS, check `python -m torque --version`, then return to the demo folder. An app already running may have a different PATH. |
-| `torque.exe` is blocked on Windows | Install [from the ZIP](#windows) and use `python -m torque` in place of `torque` throughout. Do not disable Smart App Control. |
+| `torque.exe` is blocked on Windows | [Get the ZIP](#get-the-files), install from it and use `python -m torque` in place of `torque` throughout. Do not disable Smart App Control. |
 | ZIP: missing `training` directory | Check that you installed the current source ZIP and opened the new demo, not the source folder or an older demo. |
 | The assistant can't run commands | Run the two read-only commands yourself. Use the chat exercise above or start the terminal client in the demo folder. |
 | `doctor` mentions missing hooks, browser tools or Salesforce CLI | These are optional for the offline exercise. Do not enable org access to fix the tutorial. |

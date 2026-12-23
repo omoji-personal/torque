@@ -2346,7 +2346,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Synthetic demo ready: {result['workspace']}")
                 print(f"Start here: {result['start_here']}")
                 print("No Salesforce org, browser, model or paid account was used.")
-                print("Next, in this window:\n"
+                print("Next (skip the first line if you are in that folder already):\n"
                       f"  {ws.command_text(['cd', parsed.path])}\n"
                       f"  {command} check metadata training/proposed --baseline training/before --analyzer off")
         elif parsed.command in ("approval", "launch"):

@@ -85,7 +85,8 @@ def test_a_newcomer_can_follow_one_page_and_paste_one_box_at_a_time():
     assert "**New here?** [Start here" in readme.split("\n## ", 1)[0]
     steps = guide[guide.index("## Get Torque"):guide.index("## Review the change")]
     # An installer that brings its own Python comes first; the ZIP with Python and pip is the second way.
-    order = ["astral.sh/uv/install.sh", "uv tool install https://", "torque demo torque-demo\ncd torque-demo\n",
+    order = ["astral.sh/uv/install.sh", "uv tool install https://", "```sh\ntorque demo torque-demo\n```",
+             "```sh\ncd torque-demo\n```",
              "## From the ZIP, without uv", "python3 --version", "python3 -m venv .venv"]
     assert [steps.index(text) for text in order] == sorted(steps.index(text) for text in order)
     for name, text in (("README.md", readme), ("docs/first-run.md", guide), ("docs/installation.md",
@@ -98,9 +99,16 @@ def test_a_newcomer_can_follow_one_page_and_paste_one_box_at_a_time():
                 assert not (re.search(r"^(python3|py -3) --version\n.", box, re.M)), box
             # A demo without the step into its folder leaves the next command without its files.
             if "torque demo torque-demo" in box and "uvx" not in box:
-                assert "cd torque-demo\n" in box, name
+                assert "cd torque-demo\n" in text[text.index(box):][:400], name
+            # The finding is in the first report; a second one pasted with it pushes it off the screen.
+            assert not ("training/proposed" in box and "training/revised" in box), name
             # uv and pipx give a `torque` command, no `python -m torque`.
             assert name != "README.md" or "python -m torque" not in box
+    # Whoever has no uv cannot run `uv tool update-shell`, and has no ZIP yet either.
+    table = guide[guide.index("## Troubleshooting"):]
+    missing_uv = next(line for line in table.splitlines() if "`uv: command not found`" in line)
+    blocked = next(line for line in table.splitlines() if "`torque.exe` is blocked" in line)
+    assert "update-shell" not in missing_uv and "(#get-the-files)" in missing_uv and "(#get-the-files)" in blocked
 
 
 def test_ci_installs_the_wheel_the_way_the_front_page_says():

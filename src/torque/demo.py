@@ -566,12 +566,17 @@ outside the starter project. Do not deploy the training files.
 
 ```sh
 {command} check metadata training/proposed --baseline training/before --analyzer off
+```
+
+Scroll up to `access.permission-set-removes-grants`. It names
+`Preferred_Contact_Method__c`. Under it stands the lesson about deploying a permission set.
+The revision keeps the old grant and adds the new one:
+
+```sh
 {command} check metadata training/revised --baseline training/before --analyzer off
 ```
 
-Look for `access.permission-set-removes-grants` in the first report. It names
-`Preferred_Contact_Method__c`. Under it stands the lesson about deploying a permission set.
-The revision keeps the old grant and adds the new one. The second report says
+This report says
 `No findings in scope.` near its end. Both reports also repeat lessons and name
 follow-up commands for real work: nothing to do here.
 Neither check tells you which people can edit a field.
@@ -582,11 +587,11 @@ Only after you see those results, record the finding, once. `Recorded` and a lon
 number mean it is saved.
 
 ```sh
-{command} session add --workspace . --client {CLIENT} --status incomplete --check scripted --summary "Offline review kept Preferred Contact Method and added Callback Window." --not-covered "No deployment. Test that an editor can save and a read-only user cannot edit."
+{command} session add --workspace . --client {CLIENT} --status incomplete --check scripted --summary "Offline review: the draft would drop Preferred Contact Method. The revised file clears the warning." --not-covered "No deployment. Test that an editor can save and a read-only user cannot edit."
 ```
 
-The next two commands show the new note and the test that remains open. Look for
-**Where things stand** in both.
+The next two commands show the new note and the test that remains open. Both outputs
+are long: look for **Where things stand** (on a Mac, press Command-F).
 
 ```sh
 {command} context --workspace . --client {CLIENT}

@@ -177,7 +177,7 @@ def test_first_run_review_and_handoff_as_written(tmp_path, monkeypatch, offline,
     assert "Preferred_Contact_Method__c" in outputs[0]
     assert "access.permission-set-removes-grants" not in outputs[1]
     for output in outputs[-2:]:
-        assert "Offline review kept Preferred Contact Method and added Callback Window." in output
+        assert "Offline review: the draft would drop Preferred Contact Method. The revised file clears the warning." in output
         assert "No deployment." in output
     change = get_change(root, result["client"], result["change_id"])
     assert change["assessment"]["not_yet_reported_pass"] == ["AC1", "AC2", "AC3"]
@@ -197,7 +197,7 @@ def test_the_start_page_and_the_next_steps_use_the_command_that_started_the_demo
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("sys.argv", [started_as, "demo", "my demo"])
     assert cli.main(["demo", "my demo"]) == 0
-    steps = capsys.readouterr().out.split("Next, in this window:\n")[1].splitlines()
+    steps = capsys.readouterr().out.split("Next (skip the first line if you are in that folder already):\n")[1].splitlines()
     assert [line.strip() for line in steps[:2]] == [
         ws.command_text(["cd", "my demo"]),
         f"{command} check metadata training/proposed --baseline training/before --analyzer off"]

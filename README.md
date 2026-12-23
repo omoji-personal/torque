@@ -148,7 +148,7 @@ torque demo torque-demo
 cd torque-demo
 ```
 
-**Neither pipx nor uv?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
+**Can't install uv or pipx?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
 extract it and follow the [Mac](docs/first-run.md#mac) or
 [Windows](docs/first-run.md#windows) steps. Use Python 3.10 or newer. You
 need internet access for installation. The local exercise needs no Salesforce
@@ -160,6 +160,9 @@ PowerShell. (Installed from the ZIP on Windows? Type `python -m torque` instead 
 
 ```sh
 torque check metadata training/proposed --baseline training/before --analyzer off
+```
+
+```sh
 torque check metadata training/revised --baseline training/before --analyzer off
 ```
 
