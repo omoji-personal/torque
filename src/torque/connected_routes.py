@@ -195,7 +195,9 @@ TORQUE_VALUE_OPTIONS = frozenset({
     "--target-org", "--value", "--where", "--with-children",
     # torque check (docs/checks.md)
     "--analyzer", "--as-permission-set", "--baseline", "--changed-from", "--fail-on", "--ignore", "--only",
-    "--source-dir"})
+    "--source-dir",
+    # torque mask (docs/masking.md)
+    "--out", "--run"})
 # torque guarded: the lanes that read an org and the consent class each needs (None:
 # metadata), its local views, and everything else, which only the consultant runs.
 GUARDED_READS = {("counts",): "counts", ("fill-rate",): "counts", ("config",): "config_records",

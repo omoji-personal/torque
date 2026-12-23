@@ -93,7 +93,9 @@ It writes nothing at all when
 ## What it does not do
 
 - It does not stop an assistant from opening the original or the list. In a `full` workspace
-  nothing does. [Build-only mode](ai-access.md) keeps a session out of `clients/`.
+  nothing does, and a `connected` session can open its own client's files. Only
+  [build-only mode](ai-access.md) keeps a session out of `clients/`; there the assistant can't
+  run `torque mask` either, so you make the copy and put it where the session may read.
 - It is no legal anonymisation, and no permission from your client. See
   [client adoption and data paths](client-adoption.md).
 - It does not read text inside pictures.
