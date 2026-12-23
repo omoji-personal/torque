@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Install in one line: `pipx install` or `uv tool install` with the address of the released wheel, first in the
+  README, the first-run guide and the installation page. The demo can also be tried with `uvx`, without
+  installing. CI installs its own wheel with pipx on every system and runs the demo from it.
+- More tests for what could have broken unnoticed: owner-only rights on new client and initiative folders,
+  wrong values in an initiative's records, what a check names as outside its scope, and the folder and
+  messages of Salesforce Code Analyzer.
+
 ## 2.0.0a25 - undo that checks itself, access checks that miss less, shorter instructions, a first review to try, 2026-12-22 (not published to a package index)
 
 - The [first-run guide](docs/first-run.md) covers Mac and Windows setup from

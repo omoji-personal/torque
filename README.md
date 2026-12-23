@@ -11,7 +11,7 @@ pick up the work tomorrow, even with a different assistant.
 
 [Start on Mac or Windows](docs/first-run.md) · [Try the offline demo](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
-**Status** · 2.0.0a25, development alpha. Install from source. [What has been tested, and how](docs/validation.md).
+**Status** · 2.0.0a26.dev0, development alpha; the last release is 2.0.0a25. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
 
 ## What would you ask Salesforce to do?
 
@@ -122,7 +122,24 @@ names or error text, use `torque check result RESULT.json --counts-only`.
 
 ## Install and try the offline demo
 
-**New here?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
+**One line, with [pipx](https://pipx.pypa.io/stable/installation/)** (Mac, Windows or Linux, Python 3.10 or
+newer). It installs the last release into a folder of its own and puts the `torque` command on your PATH:
+
+```sh
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+torque demo torque-demo
+```
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/), the first line is:
+
+```sh
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+```
+
+The second line makes the folder `torque-demo` with fictional files. Open its `START-HERE.md`. If the
+terminal does not find `torque`, run `pipx ensurepath` or `uv tool update-shell` and open a new terminal.
+
+**Neither pipx nor uv?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
 extract it and follow the [Mac](docs/first-run.md#mac) or
 [Windows](docs/first-run.md#windows) steps. Use Python 3.10 or newer. You
 need internet access for installation. The local exercise needs no Salesforce

@@ -12,6 +12,27 @@ this exercise without Git, Salesforce, a browser extension or an AI account.
 [Mac](#mac) · [Windows](#windows) · [Review the change](#review-the-change) ·
 [Try an assistant](#try-an-assistant) · [Troubleshooting](#troubleshooting)
 
+## The short way
+
+If you have [pipx](https://pipx.pypa.io/stable/installation/) or
+[uv](https://docs.astral.sh/uv/getting-started/installation/), one line installs the last release. Use one of them:
+
+```sh
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+```
+
+Then make the practice folder and go to [Review the change](#review-the-change). Where this guide says
+`python -m torque`, type `torque`:
+
+```sh
+torque demo torque-demo
+cd torque-demo
+```
+
+If the terminal does not find `torque`, run `pipx ensurepath` or `uv tool update-shell` and open a new one.
+Without pipx and uv, follow the steps below.
+
 ## Get the files
 
 1. [Download the main branch ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip)

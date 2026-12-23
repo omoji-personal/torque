@@ -64,6 +64,25 @@ def test_readme_demonstrates_value_and_limits_before_control_details():
     assert f"tag `v{released()}`" in readme
 
 
+def test_the_one_line_install_names_the_last_release_everywhere():
+    # A release attaches this wheel; an address of a version not yet released would not load.
+    version = released()
+    wheel = (f"https://github.com/omoji-personal/torque/releases/download/v{version}/"
+             f"torque_salesforce-{version}-py3-none-any.whl")
+    for name in ("README.md", "docs/first-run.md", "docs/installation.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert f"pipx install {wheel}\n" in text and f"uv tool install {wheel}\n" in text, name
+        assert set(re.findall(r"https://\S+\.whl", text)) == {wheel}, name
+    # The front page shows it before it asks anyone to download or unpack something.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme.index(f"pipx install {wheel}") < readme.index("Download the current ZIP")
+
+
+def test_ci_installs_the_wheel_the_way_the_front_page_says():
+    steps = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
+    assert "-m pipx install" in steps and "torque demo" in steps
+
+
 def test_validation_measured_results_precede_review_process():
     record = (ROOT / "docs/validation-alpha19.md").read_text(encoding="utf-8")
     assert record.index("3,550 tests") < record.index("five rounds of adversarial review")

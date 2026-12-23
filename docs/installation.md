@@ -10,6 +10,27 @@ package with that name is this unpublished build. Install a checkout of a releas
 tag (or of the commit you reviewed), or a release wheel, checked against its
 checksums when the release publishes them ([verify a release wheel](#verify-a-release-wheel)).
 
+## One line from the last release
+
+[pipx](https://pipx.pypa.io/stable/) and [uv](https://docs.astral.sh/uv/) install the wheel attached to the
+GitHub release into an environment of its own and put `torque` on your PATH. Use one of them:
+
+```sh
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
+```
+
+To try the demo without installing anything, start it from the same address:
+
+```sh
+uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl torque demo torque-demo
+```
+
+The address names one version, so it never changes under you. For a newer release, use the address of its wheel
+from the [releases page](https://github.com/omoji-personal/torque/releases) and add `--force`. To check the
+wheel before you install it, download it and [compare its checksum](#verify-a-release-wheel). To remove Torque,
+run `pipx uninstall torque-salesforce` or `uv tool uninstall torque-salesforce`; your workspaces stay.
+
 ## Isolated checkout installation
 
 From the Torque source directory:
