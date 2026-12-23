@@ -47,7 +47,7 @@ Torque compared the files and named the missing field.
 
 ```text
 warning access.permission-set-removes-grants
-This deploy removes 1 of the 2 grants the baseline has:
+Deploying this file would remove 1 of the 2 grants the baseline has:
 fieldPermissions Demo_Service_Request__c.Preferred_Contact_Method__c.
 ```
 

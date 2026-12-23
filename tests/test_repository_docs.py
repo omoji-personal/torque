@@ -119,3 +119,20 @@ def test_ci_installs_the_wheel_the_way_the_front_page_says():
 def test_validation_measured_results_precede_review_process():
     record = (ROOT / "docs/validation-alpha19.md").read_text(encoding="utf-8")
     assert record.index("3,550 tests") < record.index("five rounds of adversarial review")
+
+
+def test_every_data_file_of_a_package_is_named_for_the_wheel():
+    # setuptools no longer finds them by itself: that printed hundreds of lines of warnings at every
+    # install from source, and a newcomer took them for a broken install.
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "[tool.setuptools]\ninclude-package-data = false\n" in text
+    roots = re.findall(r'"([^"]+)"', text[text.index("where = ["):text.index("exclude = [")])
+    named = dict(re.findall(r'^(\w+) = \[(.*)\]$', text[text.index("[tool.setuptools.package-data]"):].split("\n\n")[0], re.M))
+    for root in roots:
+        for package in (p.parent for p in (ROOT / root).glob("*/__init__.py")):
+            if package.name.startswith(("tests", "vendor")):
+                continue
+            covered = {file for glob in re.findall(r'"([^"]+)"', named.get(package.name, "")) for file in package.glob(glob)}
+            data = {file for file in package.rglob("*") if file.is_file() and file.suffix not in (".py", ".pyc", ".pyo")
+                    and file.name != ".DS_Store"}
+            assert not data - covered, sorted(str(file.relative_to(ROOT)) for file in data - covered)

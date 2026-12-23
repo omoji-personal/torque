@@ -19,7 +19,7 @@ Plan about ten minutes for the whole exercise. Everything goes into your own use
 At work, ask your IT team first if you may not install programs.
 
 **1. Open the window.** Mac: press Command and Space, type `Terminal`, press Return.
-Windows: open the Start menu, type `PowerShell`, press Enter.
+Windows: open the Start menu, type `PowerShell`, press Enter. Linux: open your terminal program.
 
 **2. Get uv.** This free program installs Torque and brings the Python it needs. It does not matter which
 Python your computer has, or if it has one. Mac or Linux:
@@ -96,7 +96,7 @@ They tell only this window, and programs started from it, where to find Torque.
 
 In Finder, select the extracted folder and choose **Services > New Terminal at
 Folder** if available. Or type `cd` and a space in Terminal, drag the folder into the
-window and press Return.
+window and press Return. On Linux, open a terminal in that folder; the lines are the same.
 
 ```sh
 python3 --version
@@ -111,9 +111,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install .
 ```
 
-The first line prints nothing. The second prints several hundred lines with warnings such as
-`Package 'torque.data.rules' is absent`: they are harmless. It worked if you see
-`Successfully installed` with `torque-salesforce`. A notice about a new version of pip is optional.
+The first line prints nothing. The second worked if you see `Successfully installed` with
+`torque-salesforce`. A notice about a new version of pip is optional.
 
 ```sh
 export PATH="$PWD/.venv/bin:$PATH"
@@ -141,7 +140,7 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
 ```
 
-It worked if you see `Successfully installed` with `torque-salesforce`. Warnings before it are harmless.
+It worked if you see `Successfully installed` with `torque-salesforce`.
 
 ```powershell
 $env:Path = "$PWD\.venv\Scripts;$env:Path"
@@ -166,7 +165,8 @@ The folder holds the same exercise in `START-HERE.md`. Follow this page or that 
 torque check metadata training/proposed --baseline training/before --analyzer off
 ```
 
-Scroll up to the word `warning` and find the field that would lose its access. Then check the revised file:
+Near the end, **Look at this first** names the finding. Scroll up to it and find the field that would
+lose its access. Nothing was deployed: the check only reads files. Then check the revised file:
 
 ```sh
 torque check metadata training/revised --baseline training/before --analyzer off
@@ -185,7 +185,8 @@ The check also brings up earlier lessons. The first one,
 lost: the deploy replaces the whole set. Both reports repeat the lessons and name follow-up commands for
 real work. There is nothing to retrieve, rate or edit here.
 
-Read the report even when the command succeeds. In an automated script, add `--fail-on warning` to
+A warning does not count as an error for the computer, so read the report even when the command
+succeeds. In an automated script, add `--fail-on warning` to
 make it stop on a warning. The training files are independent comparison samples. They are not a
 deployable project.
 
@@ -209,8 +210,8 @@ torque handoff --workspace . --client synthetic-community-center
 ```
 
 Both outputs are long. Look for **Where things stand** (on a Mac, press Command-F): it shows your new note and the words
-**No deployment**. The handoff repeats the note in its history; it is saved once. The
-original service request, a separate job for the same client, still has three unrun acceptance tests. The local
+**No deployment**. The handoff repeats the note in its history; it is saved once. `Evidence reference: none supplied` is right:
+the note is your own report. The original service request, a separate job for the same client, still has three unrun acceptance tests. The local
 comparison cannot establish who can edit a field or whether a saved value
 survives reopening a record. The journal records what you reported.
 

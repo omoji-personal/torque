@@ -176,6 +176,11 @@ def test_first_run_review_and_handoff_as_written(tmp_path, monkeypatch, offline,
     assert "access.permission-set-removes-grants" in outputs[0]
     assert "Preferred_Contact_Method__c" in outputs[0]
     assert "access.permission-set-removes-grants" not in outputs[1]
+    # The end of a long report says what to look at, and that nothing was sent anywhere.
+    assert outputs[0].splitlines()[-3] == (
+        "Look at this first: 1 warning, access.permission-set-removes-grants in Demo_Service_Request_Access. "
+        "This check only read files; it deployed nothing.")
+    assert "Look at this first" not in outputs[1] and "No findings in scope." in outputs[1]
     for output in outputs[-2:]:
         assert "Offline review: the draft would drop Preferred Contact Method. The revised file clears the warning." in output
         assert "No deployment." in output

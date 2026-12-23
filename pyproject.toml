@@ -46,6 +46,11 @@ jsc-probes = "jsc_probes.cli:main"
 meeting-processor = "meeting_processor.cli:main"
 jsc-ai-prompt-regression = "jsc_ai_prompt_regression.cli:main"
 
+# Data folders are named one by one under package-data below. Letting setuptools find them as well printed
+# hundreds of lines of warnings at every install from source, as if half of Torque were missing.
+[tool.setuptools]
+include-package-data = false
+
 [tool.setuptools.packages.find]
 where = [
   "src", "packages/jsc_common", "packages/qa_orchestrator", "packages/revert",

@@ -559,8 +559,8 @@ def test_a_permission_set_deploy_that_removes_grants(tmp_path):
     r = now.check(baseline=str(before.root))
     got = {f["component"]["name"]: (f["severity"], f["message"].split(":")[0])
            for f in hits(r, "access.permission-set-removes-grants")}
-    assert got == {"Trimmed": ("warning", "This deploy removes 1 of the 4 grants the baseline has"),
-                   "Halved": ("error", "This deploy removes 3 of the 4 grants the baseline has")}
+    assert got == {"Trimmed": ("warning", "Deploying this file would remove 1 of the 4 grants the baseline has"),
+                   "Halved": ("error", "Deploying this file would remove 3 of the 4 grants the baseline has")}
     assert "fieldPermissions Shift__c.D__c" in hits(r, "access.permission-set-removes-grants", "Trimmed")[0]["message"]
 
     result = tmp_path / "dry-run.json"

@@ -178,7 +178,7 @@ def permission_set_removes_grants(comp: Component, ctx: Context) -> list[Finding
             return []
         shown = ", ".join(gone[:5]) + (f" and {len(gone) - 5} more" if len(gone) > 5 else "")
         return [Finding("access.permission-set-removes-grants", "error" if len(gone) * 2 > len(before) else "warning",
-                        comp, f"This deploy removes {len(gone)} of the {len(before)} grants the baseline has: {shown}. "
+                        comp, f"Deploying this file would remove {len(gone)} of the {len(before)} grants the baseline has: {shown}. "
                         "A permission set deploy replaces the set, so what the file does not list is disabled.",
                         "If the grants should stay, add them back to the file (retrieve the set and merge your change "
                         "into it); if they should go, say so in the change record.", line=comp.line,

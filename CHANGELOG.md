@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `torque check metadata` ends with one line that says what to look at first and that nothing was deployed; its
+  permission set finding now says what deploying the file *would* remove. Installing from source no longer prints
+  hundreds of lines of packaging warnings; the installed files are the same.
 - The first ten minutes, walked by someone who knew nothing: the [first-run guide](docs/first-run.md) now starts with uv,
   which brings its own Python, and shows one box at a time with what you should see. `torque demo` prints the next
   two lines to type, and its `START-HERE.md` uses the command that started it, `torque` or `python -m torque`.

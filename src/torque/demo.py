@@ -568,8 +568,8 @@ outside the starter project. Do not deploy the training files.
 {command} check metadata training/proposed --baseline training/before --analyzer off
 ```
 
-Scroll up to `access.permission-set-removes-grants`. It names
-`Preferred_Contact_Method__c`. Under it stands the lesson about deploying a permission set.
+Near the end, **Look at this first** names the finding. Scroll up to it: it names
+`Preferred_Contact_Method__c`. Nothing was deployed, the check only reads files. Under it stands the lesson about deploying a permission set.
 The revision keeps the old grant and adds the new one:
 
 ```sh
