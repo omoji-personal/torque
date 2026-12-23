@@ -1,12 +1,15 @@
 """Code Analyzer inside `torque check metadata`: present (stubbed), absent, failing; one report per problem."""
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from check_fixtures import e10_project, Tree, start, create_task
+import jsc_loganalyzer
 from jsc_loganalyzer import code_analyzer as adapter
+from torque.checks import metadata
 
 
 def flow_report(t, extra=()):
@@ -20,6 +23,10 @@ def flow_report(t, extra=()):
                            v("flow", "MissingFaultHandler", 11, 2), v("flow", "UnusedResource", 99, 4),
                            {**v("flow", "HardcodedId", 1), "locations": [{"file": "elsewhere/Other.flow-meta.xml",
                                                                          "startLine": 1}]}, *extra]}
+
+
+def hits(r, rule):
+    return [f for f in r["findings"] if f["rule"] == rule]
 
 
 def lines_of(t):
@@ -131,11 +138,58 @@ def test_analyzer_failure_is_reported_not_hidden(tmp_path):
     assert "its rules are not covered" in r["analyzer"]["summary"]
 
 
+def test_an_adapter_that_cannot_be_imported_is_a_failed_run_not_a_crash(tmp_path, monkeypatch):
+    t = e10_project(tmp_path)
+    monkeypatch.delattr(jsc_loganalyzer, "code_analyzer")
+    monkeypatch.setitem(sys.modules, "jsc_loganalyzer.code_analyzer", None)      # the import system's "not there"
+    r = t.check(analyzer_mode="auto")
+    assert r["analyzer"]["status"] == "failed" and "could not be imported" in r["analyzer"]["detail"]
+    assert "its rules are not covered" in r["analyzer"]["summary"]
+    assert hits(r, "flow.no-fault-path")                                          # Torque's own rules still ran
+
+
 def test_nothing_for_the_analyzer(tmp_path):
     t = Tree(tmp_path)
     t.field("Shift__c", "Hours__c")
     r = t.check(analyzer_mode="auto", runner=lambda *a, **k: pytest.fail("must not run"))
     assert r["analyzer"]["status"] == "not-applicable"
+    # The reader is told which of the two it was: nothing to analyze, or switched off.
+    assert "nothing in scope" in r["analyzer"]["summary"] and "--analyzer off" not in r["analyzer"]["summary"]
+    off = t.check(analyzer_mode="off")["analyzer"]["summary"]
+    assert "--analyzer off" in off and "nothing in scope" not in off
+
+
+def test_without_a_project_the_analyzer_runs_in_the_folder_the_files_share(tmp_path):
+    seen = []
+
+    def runner(workspace, output, **kw):
+        seen.append((workspace, kw["cwd"]))
+        return {"violations": []}
+
+    flow = Tree(tmp_path / "made").flow("Thank_You", start())
+    for name in ("one", "two"):
+        copy = tmp_path / "loose" / name / f"{name}.flow-meta.xml"
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(flow.read_bytes())
+    for given, shared in ((tmp_path / "loose" / "one", tmp_path / "loose" / "one"), (tmp_path / "loose",) * 2):
+        metadata.check([str(given)], analyzer_mode="auto", lessons=False, runner=runner)
+        assert seen.pop() == (str(shared), str(shared))
+
+
+def test_a_finding_carries_the_analyzers_message_or_else_its_rule(tmp_path):
+    t = e10_project(tmp_path)
+    where = {"locations": [{"file": str(t.root / "force-app/main/default/flows/Gift_Thank_You_Task.flow-meta.xml"),
+                            "startLine": 1}]}
+
+    def runner(workspace, output, **kw):
+        return {"runDir": str(t.root), "violations": [
+            {"engine": "flow", "rule": "UnusedResource", "message": "The variable\n  Total is never used.", **where},
+            {"engine": "flow", "rule": "UnreachableElement", **where}]}
+
+    r = t.check(analyzer_mode="auto", runner=runner)
+    assert {f["rule"]: f["message"] for f in r["findings"] if f["source"] == "code-analyzer"} == {
+        "code-analyzer:flow:UnusedResource": "The variable Total is never used.",
+        "code-analyzer:flow:UnreachableElement": "UnreachableElement"}
 
 
 def test_ignored_rule_also_drops_its_analyzer_twin(tmp_path):
