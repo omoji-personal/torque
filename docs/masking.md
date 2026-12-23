@@ -15,6 +15,9 @@ readable: 14 initials standing alone ("KS" in a list of shifts), one first name 
 ("the 1st"). Your documents can be harder. Even a perfect copy can point to somebody through what it tells: a rare event, a job, a
 family situation. Torque prints this reminder after every run.
 
+When you read the copy, look first for initials that stand alone, such as "KS": they stay
+readable most often.
+
 ## What it costs
 
 Nothing, unless you want it. Torque itself needs no new package, downloads nothing and
