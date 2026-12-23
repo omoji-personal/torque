@@ -97,6 +97,16 @@ def test_a_wrong_checksum_or_shape_is_not_taken_for_a_value(kind, value):
     assert kind not in [s.type for s in patterns.shapes(value)]
 
 
+@pytest.mark.parametrize("text,address", [
+    ("on 14 March 2026 at\n12 Mock Road, Unit 4", "12 Mock Road, Unit 4"),
+    ("42 W. 3rd\nSt.\nSuite 7", "42 W. 3rd\nSt.\nSuite 7"),
+    ("1234 Mock Hill Road, Apt 8C", "1234 Mock Hill Road, Apt 8C"),
+    ("ref 86722\nThe fax from Dr. Sample", None),
+])
+def test_an_address_starts_at_its_own_house_number(text, address):
+    assert [v for k, v in values(text, patterns.shapes(text)) if k == "ADDRESS"] == ([address] if address else [])
+
+
 def test_own_words_are_found_whole_and_in_any_case():
     text = "🕊 Straße, STRASSE, Straßen, [A+B] A+Buzz"
     assert [text[s.start:s.end] for s in patterns.own_words(text, ["STRASSE", "A+B"])] == [

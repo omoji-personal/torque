@@ -168,7 +168,7 @@ _SUFFIX = (
     r"gardens|gdns|grove|grv|heights|hts|hill|hills|manor|park|ridge|row|view|vista"
 )
 _ADDRESS = re.compile(
-    r"(?<![\w-])\d{1,6}[a-z]?(?:-\d{1,6})?(?:\s+[\w.'’\-]{1,40}){1,7}?"
+    r"(?<![\w-])\d{1,6}[a-z]?(?:-\d{1,6})?(?:\s+(?!(?:\d+|at|by|from|on|the|to|with)\s)[\w.'’\-]{1,40}){1,7}?"
     rf"(?:\s+(?:{_SUFFIX})\b\.?){{1,2}}"
     r"(?:[ \t]+(?:N[EW]?|S[EW]?|E|W)\b\.?)?"
     r"(?:,?\s+(?:(?:apt|unit|suite|ste|floor|fl)(?:\b|(?=\d))\.?\s*#?|#)\s*[\w-]{1,12})?", re.I
