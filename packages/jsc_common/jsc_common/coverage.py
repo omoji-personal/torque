@@ -7,10 +7,10 @@ NAMES = 10      # per reason; a caller with a JSON report lists them all there
 
 
 def closing_line(total: int, left: list[tuple[str, str]], noun: str, where: str, verb: str = "checked",
-                 past: str | None = None) -> str:
+                 past: str | None = None, plural: str | None = None) -> str:
     """`left`: (name, why it was not looked at), named together by reason in the order the reasons come."""
     past = past or verb
-    head = f"Coverage: {total} {noun}{'' if total == 1 else 's'} {where}, "
+    head = f"Coverage: {total} {noun if total == 1 else plural or noun + 's'} {where}, "
     if not total:
         return head + f"so nothing was {verb}."
     if not left:

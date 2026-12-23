@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from jsc_common.coverage import closing_line
 from jsc_probes.apex import analyze_class, generate_probes_for_class, test_class_name
 
 # Apex API version stamped into generated *AdversarialTest.cls-meta.xml files.
@@ -169,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = Path(args.output) if args.output else None
 
     targets: list[Path] = []
+    left: list[tuple[str, str]] = []        # classes that get no draft, with the reason
     if args.target_class:
         target_path = Path(args.target_class)
         # R1 Codex-008: validate file exists before read_text (no traceback)
@@ -188,20 +190,27 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: --target-dir is not a directory: {directory}", file=sys.stderr)
             return 2
         targets = sorted(directory.glob("*.cls"))
+        left += [(path.relative_to(directory).with_suffix("").as_posix(), "in a subfolder, give it its own run")
+                 for path in sorted(directory.rglob("*.cls")) if path.parent != directory]
 
     # R1 Gemini-recursion-risk: filter test classes from BOTH --target-class
     # AND --target-dir to prevent generating AdversarialTest for an AdversarialTest
     try:
         # Test status is syntax, not a name substring; production classes such
         # as TestimonialService remain eligible.
-        selected = []
+        selected, tests, methods, no_draft = [], [], 0, []
         for target in targets:
             analysis = analyze_class(target.read_text(encoding="utf-8"), target.stem)
             if analysis.is_test:
                 print(f"skipped test class: {target}", file=sys.stderr)
-            else:
-                selected.append(target)
-        targets = selected
+                tests.append((target.stem, "a test class"))
+                continue
+            selected.append(target)
+            methods += len(analysis.methods) + len(analysis.diagnostics)
+            no_draft += [(f"{analysis.class_name}.{m.name}({m.params_raw})", m.unsupported_reason)
+                         for m in analysis.methods if m.unsupported_reason]
+            no_draft += [(f"a declaration in {analysis.class_name}", "could not be read") for _ in analysis.diagnostics]
+        targets, left = selected, tests + left
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -219,6 +228,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  generated: {out}")
 
     print(f"\njsc-probes: wrote {len(targets)} editable draft class(es); not compiled or executed. Replace each DRAFT assertion with an explicit business expectation.")
+    print(closing_line(len(targets) + len(left), left, "class", "in this folder" if args.target_dir else "in this run",
+                       "drafted", plural="classes"))
+    print(closing_line(methods, no_draft, "public method", "in the drafted classes", "drafted"))
     return 0
 
 

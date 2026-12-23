@@ -489,3 +489,37 @@ def test_an_org_log_without_events_is_not_a_clean_result(monkeypatch):
     monkeypatch.setattr(cli, "run_tool", _sf(ONE_LOG, body="64.0 APEX_CODE,NONE"))
     code, out, _ = _main(["--target-org", "synthetic", "--json"])
     assert code == 2 and json.loads(out)["score"] is None
+
+
+# The closing line: how many logs there were, how many were analyzed, and what became of the rest.
+def org_logs(monkeypatch, bodies):
+    ids = [f"07L00000000000{n}AAA" for n in range(1, len(bodies) + 1)]
+    listing = json.dumps({"result": {"records": [{"Id": log_id} for log_id in ids]}})
+
+    def fake(command, **_):
+        if command[1] == "data":
+            return subprocess.CompletedProcess(command, 0, listing, "")
+        body = bodies[ids.index(command[-1])]
+        return subprocess.CompletedProcess(command, 0 if body is not None else 1, body or "", "")
+    monkeypatch.setattr(cli, "run_tool", fake)
+    return ids
+
+
+def test_the_closing_line_names_the_logs_that_were_not_analyzed(monkeypatch):
+    ids = org_logs(monkeypatch, [WHOLE, "no events here\n", None, WHOLE])
+    code, out, _ = _main(["--target-org", "synthetic-dev", "--since", "2026-06-13T10:00:00Z"])
+    line = out.strip().splitlines()[-1]
+    assert code == 2
+    assert line == (f"Coverage: 4 logs from synthetic-dev, 2 analyzed. Not analyzed: {ids[1]} (no debug-log events); "
+                    f"{ids[2]} (could not be fetched).")
+    data = json.loads(_main(["--target-org", "synthetic-dev", "--since", "2026-06-13T10:00:00Z", "--json"])[1])
+    assert data["coverage"] == {"logs": 4, "checked": 2, "line": line, "not_checked": [
+        {"name": ids[1], "why": "no debug-log events"}, {"name": ids[2], "why": "could not be fetched"}]}
+
+
+def test_the_closing_line_of_a_whole_run(monkeypatch, run):
+    org_logs(monkeypatch, [WHOLE, WHOLE])
+    out = _main(["--target-org", "synthetic-dev", "--since", "2026-06-13T10:00:00Z"])[1]
+    assert out.strip().splitlines()[-1] == "Coverage: 2 logs from synthetic-dev, all analyzed."
+    assert run(WHOLE)[1].strip().splitlines()[-1] == "Coverage: 1 log in this file, analyzed."
+    assert run(CUT[0])[1].strip().splitlines()[-1] == "Coverage: 1 log in this file, analyzed. Cut off, so only read in part: x.log."

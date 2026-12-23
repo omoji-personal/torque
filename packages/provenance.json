@@ -620,7 +620,7 @@
       "source_path": "packages/debug_log_analyzer/jsc_loganalyzer/cli.py",
       "source_sha256": "9e4f018f0645b45951bb8339c7069fd49c308f1242b3958b8313b6adf5a6856e",
       "source_tracked": true,
-      "destination_sha256": "3785cf4e01c8c9cf5162ae234e0e5b20fa45fd3487f01e1077563715c6e5fbc6",
+      "destination_sha256": "2775278b2631f7e06da690107fa29ce9302d7dd85ac7ced696df4776024731b6",
       "adapted": true
     },
     {
@@ -800,7 +800,7 @@
       "source_path": "packages/browser_tests/jsc_browser_tests/cli.py",
       "source_sha256": "37a5c5d64147c0a56a9927d46dbea5bf9f69970acf722793b986dd6080652753",
       "source_tracked": true,
-      "destination_sha256": "342d71f302336fb3e8a7142ed1c6b6ef9104e463de9b366ec4dfc4b9d1feaddb",
+      "destination_sha256": "63ba6fc79237e6017cbc527637fa224b9b6518b1b6a13af5c5e8cf56c7f5d77d",
       "adapted": true
     },
     {
@@ -836,7 +836,7 @@
       "source_path": "packages/browser_tests/jsc_browser_tests/report.py",
       "source_sha256": "32ddc229bdc0e9eb2c7012f734cafe23f8ea10bdcf7da2c3a225f2c5df5511e2",
       "source_tracked": true,
-      "destination_sha256": "1e0afe1038e9d33edfbc3db7219c56b1e4e7c201d15d1246159276d71fc67d17",
+      "destination_sha256": "712af471f757aea13bc3c414ebe4eb7b1d368febb99f6e3152ac907970c7840b",
       "adapted": true
     },
     {
@@ -890,7 +890,7 @@
       "source_path": "packages/browser_tests/tests/test_report_scorer.py",
       "source_sha256": "df3452cea2535fe79e9fe50539b6045e37362262f693cd487ac2e72eb4364812",
       "source_tracked": true,
-      "destination_sha256": "24df866a5cfc7227043ce365125066b44e8ab1c59749e1658ff73380a1f8cd04",
+      "destination_sha256": "cfcacb28d60a28b417879685250e4df146952e82037f6a539dc749773158086d",
       "adapted": true
     },
     {
@@ -1160,7 +1160,7 @@
       "source_path": "packages/adversarial_probes/jsc_probes/cli.py",
       "source_sha256": "a1b06f634d0a937dcfa1e6125a2df40e4c3ffc7aeb9deaf7da87cae95169a898",
       "source_tracked": true,
-      "destination_sha256": "2189c5484edc110df288ca3ce3404bf09cc7ee7f6894458cb9d61730e953aedf",
+      "destination_sha256": "293ce956b188908c4f91528b58c494345d7b72b326fe9b8442264c9e8747aab1",
       "adapted": true
     },
     {
@@ -1462,7 +1462,7 @@
     {
       "path": "packages/jsc_common/jsc_common/coverage.py",
       "origin": "authored for Torque continuation public product work",
-      "destination_sha256": "3319d466b51d744cfef6521f8dbcd3d7bdb7d321ba0aa831dd9553ca02cc3e7a"
+      "destination_sha256": "fe53ecc620c00370faaefb2172d6e544dd14c3ea967323ded509da2665016950"
     },
     {
       "path": "packages/jsc_common/tests/test_coverage.py",

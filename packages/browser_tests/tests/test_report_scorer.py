@@ -49,6 +49,16 @@ def test_render_md_has_grid_and_score():
     assert "| e2e_conflict_check | - | " in md, "a cell without a variation still has its row"
     assert "Score: 100" in md
 
+def test_the_report_names_the_browser_tests_that_did_not_run():
+    cells = [_cell("PASS"), _cell("FAIL"), _cell("SKIP", flow="needs_a_queue"), _cell("NOT_APPLICABLE", flow="intake"),
+             _cell("INCOMPLETE", flow="approval")]
+    cells[4].variation = "second_edit"
+    score = {"score": 0, "p0": 1, "p1": 0, "p2": 0, "counted": 2}
+    assert render_md(cells, score).rstrip().splitlines()[-1] == (
+        "Coverage: 5 browser tests in this run, 2 ran. Not run: needs_a_queue / admin (the org lacks what it needs); "
+        "intake / admin (not meant for this profile); approval / second_edit / admin (did not finish).")
+    assert render_md(cells[:2], score).rstrip().endswith("Coverage: 2 browser tests in this run, all ran.")
+
 def test_manifest_round_trips_and_audit_is_bounded():
     c = _cell("PASS")
     c.side_effects = {"rows": [{"Id": "001TEST"}]}

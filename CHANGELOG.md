@@ -5,6 +5,10 @@
 - Install in one line: `pipx install` or `uv tool install` with the address of the released wheel, first in the
   README, the first-run guide and the installation page. The demo can also be tried with `uvx`, without
   installing. CI installs its own wheel with pipx on every system and runs the demo from it.
+- `torque logs`, `torque probes` and the browser test report now end with the same closing line as the metadata and
+  deploy checks: how many items there were, how many were looked at, and the names of the rest with the reason.
+  `logs` names each log it could not fetch or judge (with `--json` under `coverage`). `probes` names test classes,
+  classes in subfolders and public methods that got no draft; the last two were left out without a word.
 - More tests for what could have broken unnoticed: owner-only rights on new client and initiative folders,
   wrong values in an initiative's records, what a check names as outside its scope, and the folder and
   messages of Salesforce Code Analyzer.
