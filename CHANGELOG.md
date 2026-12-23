@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pilot, `torque workspace upgrade W --overlay [--dry-run]`: an upgrade without the per-file merge, beside today's. Shipped files are build output, kept pristine in `.torque/build/`; an unmodified one is replaced; an edited one is copied to `overlay/` (one report line) and applied back at its host path, so a local rule keeps its effect on every host. A file Torque no longer ships is removed when unchanged and kept in the overlay when edited; an edited Torque block in `AGENTS.md` is kept and copied to `overlay/floor/`. Every run saves the previous bytes of what it writes; `--overlay-rollback` restores them and removes what the run created. Hooks are reported, not written. See `docs/workspace-upgrades.md#overlay-upgrade-pilot`.
 - Install in one line: `pipx install` or `uv tool install` with the address of the released wheel, first in the
   README, the first-run guide and the installation page. The demo can also be tried with `uvx`, without
   installing. CI installs its own wheel with pipx on every system and runs the demo from it.

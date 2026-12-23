@@ -206,6 +206,12 @@ def build_parser() -> argparse.ArgumentParser:
                               "records the packaged text it was compared with; writes only the manifest")
     upgrade.add_argument("--no-hook", action="store_true",
                          help="in a build-only workspace, do not add a missing gate hook")
+    upgrade.add_argument("--overlay", action="store_true",
+                         help="pilot: no per-file merge; shipped files are replaced, a local edit is copied to "
+                              "overlay/ and stays in force at its path (docs/workspace-upgrades.md)")
+    upgrade.add_argument("--dry-run", action="store_true", help="with --overlay: show the plan without writing")
+    upgrade.add_argument("--overlay-rollback", action="store_true",
+                         help="put back everything the last --overlay run wrote")
     upgrade.add_argument("--json", action="store_true")
     ai_access = work_sub.add_parser("ai-access", help="set build-only or connected mode; the owner runs this, "
                                                       "not an AI session")
@@ -974,6 +980,10 @@ def _upgrade(args: argparse.Namespace) -> int:
     """`torque workspace upgrade`: a short summary by default, the whole report with --json."""
     from . import permissions
     from . import template_updates as updates
+    if args.overlay or args.overlay_rollback:
+        return _overlay_upgrade(args)
+    if args.dry_run:
+        raise ws.WorkspaceError("--dry-run goes with --overlay; today's upgrade previews with --check")
     if args.diff:
         print(updates.template_diff(Path(args.path), args.diff), end="")
         return 0
@@ -1011,6 +1021,43 @@ def _upgrade(args: argparse.Namespace) -> int:
     else:
         print(_upgrade_summary(report, args.path, mode))
     return 3 if any(row["status"] == "failed" for row in report.get("hooks", [])) else 0
+
+
+def _overlay_upgrade(args: argparse.Namespace) -> int:
+    """`torque workspace upgrade --overlay [--dry-run]` and `--overlay-rollback` (src/torque/overlay.py). Gate
+    hooks are only reported here, so a rollback restores everything the run wrote."""
+    from . import overlay
+    from . import permissions
+    if args.overlay and args.overlay_rollback:
+        raise ws.WorkspaceError("choose --overlay or --overlay-rollback, not both")
+    if args.diff or args.accept:
+        raise ws.WorkspaceError("--diff and --accept belong to today's upgrade; with --overlay, compare "
+                                "overlay/PATH with .torque/build/PATH")
+    if args.overlay_rollback:
+        report = overlay.rollback(Path(args.path))
+        if args.json:
+            _print_json(report)
+        else:
+            print(overlay.rollback_summary(report))
+        return 3 if report["conflicts"] else 0
+    report = overlay.upgrade(Path(args.path), dry_run=args.dry_run or args.check)
+    root, _config = ws.load_workspace(args.path)
+    if not args.no_hook:
+        report["hooks"] = permissions.wire_gate_hooks(root, antigravity=report["mode"] == "build-only", check=True,
+                                                      add=report["mode"] == "build-only")
+    if args.json:
+        _print_json(report)
+    else:
+        print(overlay.summary(report, args.path))
+        rows = report.get("hooks", [])
+        hooks = _hook_lines(rows, report["mode"], args.path)
+        if hooks:
+            print("\n".join(hooks))
+        if any(row["status"] == "to_convert" or (row["status"] == "missing" and report["mode"] == "build-only")
+               for row in rows):
+            print("The overlay upgrade does not write hooks; " + ws.command_text(
+                ["torque", "workspace", "upgrade", args.path]) + " does.")
+    return 3 if report["failed"] else 0
 
 
 def _upgrade_summary(report: dict, path: str, mode: str) -> str:
