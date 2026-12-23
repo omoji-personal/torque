@@ -13,10 +13,14 @@ import re
 from typing import Mapping
 
 GEMINI_MODELS_ENV = "TORQUE_GEMINI_MODELS"
-# Tried in this order: the next one when a model is retired or out of capacity. Google retired some of these names in
-# 2026 (ai.google.dev/gemini-api/docs/deprecations), so set the variable to a current model. The default changes only
-# after newer models were measured on the same screenshots and prompts.
-DEFAULT_GEMINI_MODELS: tuple[str, ...] = ("gemini-3-pro-preview", "gemini-3-flash-preview", "gemini-2.5-pro")
+# On 23 December 2026 both models answered all six made-up tasks correctly.
+# Each also answered one of those tasks correctly through the Gemini program.
+# Not tried: real screenshots, Windows, harder tasks. The old names were switched off or are previews.
+DEFAULT_GEMINI_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-4-neon")
+GEMINI_TRUST_MESSAGE = (
+    "The Gemini program does not trust this folder. Open `gemini` there once and trust it, "
+    "or set GEMINI_CLI_TRUST_WORKSPACE=true for this run."
+)
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 

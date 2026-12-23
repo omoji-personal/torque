@@ -35,7 +35,7 @@
       "source_path": "packages/qa_orchestrator/qa-router.yaml",
       "source_sha256": "d9f1c7a56817580d7692405aaf4d64bf79b94576bf0d2d88a6abf402688119bd",
       "source_tracked": true,
-      "destination_sha256": "4679528b203e4cb24302237352e5e9797b56c38db56b077f851d4a0c64b82d81",
+      "destination_sha256": "a5691cf492880e7b97be91fd977eacd709e047083fca82852e11ccbb7a956366",
       "adapted": true
     },
     {
@@ -98,7 +98,7 @@
       "source_path": "packages/qa_orchestrator/jsc_qa/dispatcher.py",
       "source_sha256": "d37863fc4bb6f32935244976631e9a0fe509c3660d67df4968f5b13e87e8c20d",
       "source_tracked": true,
-      "destination_sha256": "f6cf4c0d68ff1fcd46a8ff68fcf48acc67c9cd2fa8226a79071f78014ff91f94",
+      "destination_sha256": "bf46df6ba4c0c76caa7250bf2868069627d2167b52f71490815cc04bedc5e196",
       "adapted": true
     },
     {
@@ -764,7 +764,7 @@
       "source_path": "packages/browser_tests/jsc_browser_tests/vision.py",
       "source_sha256": "60fa4ccb2379b4827eaaa92ea8e6b41ca01e2abbdf2a5f7925c278f31dbfb394",
       "source_tracked": true,
-      "destination_sha256": "6b9e568b6e6f410ec6ee053306c4eb78efcd9b52ec4e03963ea12bc94503a045",
+      "destination_sha256": "4eebe7f2fc8f1c74f38790b120fa53116828c0462576abee595062ae6b09c0e2",
       "adapted": true
     },
     {
@@ -1169,7 +1169,7 @@
       "source_path": "packages/ai_prompt_regression/jsc_ai_prompt_regression/harness.py",
       "source_sha256": "a5794b54bb021fd20706ccbcef50515fd95e43ea549803025ac0181bed2d5dec",
       "source_tracked": true,
-      "destination_sha256": "900787a2674e6d5b6eacc2316fb9438acf10b3b4a71dc6eca165a78ca063670e",
+      "destination_sha256": "dbff81fbb77c741f050620514374d69d038687e928b7bd7b2596d89cce394975",
       "adapted": true
     },
     {
@@ -1472,12 +1472,22 @@
     {
       "path": "packages/jsc_common/jsc_common/models.py",
       "origin": "authored for Torque continuation public product work",
-      "destination_sha256": "fb8f3459e0bba513d67700c027073bf720ec2b30e39e1e4db579df5d13613cdd"
+      "destination_sha256": "45d0f44c8631e3b41c990bd9db10587e439437c18f57274f9fda2b76c251c256"
     },
     {
       "path": "packages/jsc_common/tests/test_models.py",
       "origin": "authored for Torque continuation public product work",
-      "destination_sha256": "20f00046d02edb2d2c59e6c93de8ec1b932849d3a3e611e9cd8a3333923f2ef4"
+      "destination_sha256": "760121851879a8ea5bea538199c9eed9403925bb23e62d09c20ebb2af3a76707"
+    },
+    {
+      "path": "packages/browser_tests/tests/test_vision_trust.py",
+      "origin": "authored for Torque continuation public product work",
+      "destination_sha256": "ce8e3924956dc5f0e0045a281d812e61a839e5e574094273110adb645bc3bcf3"
+    },
+    {
+      "path": "packages/ai_prompt_regression/tests/test_replay_trust.py",
+      "origin": "authored for Torque continuation public product work",
+      "destination_sha256": "3023553d23fe77c4559986f8b5f2f3342085697d786236e9c346a078b2d3b166"
     }
   ],
   "manifest_version": 2,

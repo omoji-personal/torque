@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The optional screenshot check and prompt replay now try `gemini-4-hydrogen` then `gemini-4-neon` and explain how to trust the folder if Gemini refuses it.
 - New and optional: `torque mask copy` writes a copy of a text with names, numbers and other personal details
   replaced, on your own computer, and `torque mask restore` puts them back into an answer. Two free language
   models find the details; without them it writes nothing. The screen shows only counts, and every run says that

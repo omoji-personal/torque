@@ -6,7 +6,7 @@ from jsc_common import models
 
 def test_the_default_applies_without_the_variable():
     assert models.gemini_models({}) == models.DEFAULT_GEMINI_MODELS
-    assert models.DEFAULT_GEMINI_MODELS and all(name.startswith("gemini-") for name in models.DEFAULT_GEMINI_MODELS)
+    assert models.DEFAULT_GEMINI_MODELS == ("gemini-4-hydrogen", "gemini-4-neon")
 
 
 def test_the_variable_replaces_the_default_in_its_order():
