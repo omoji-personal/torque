@@ -158,6 +158,12 @@ def test_a_value_that_only_resembles_a_field_name_is_still_masked(value, kind):
     assert values(text, find(text, [("one", lambda t: [hit(t, value, kind)])])) == [(kind, value)]
 
 
+def test_initials_from_the_own_words_are_masked_wherever_they_stand_alone():
+    text = "truck 2|noor example|4|KS\nKSA export"
+    assert values(text, find(text, [stand_in(("noor example", "PERSON"))], ["KS"])) == [
+        ("PERSON", "noor example"), ("WORD", "KS")]
+
+
 def test_an_own_word_is_masked_even_when_it_is_a_field_name():
     assert values("the Owner", find("the Owner", [stand_in(("x", "PERSON"))], ["owner"])) == [("WORD", "Owner")]
 

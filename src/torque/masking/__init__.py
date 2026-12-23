@@ -5,5 +5,5 @@ private list keeps what each placeholder stands for. The models and their packag
 installed only by someone who wants this part; without them nothing is written."""
 
 # The result of the last exam: made-up documents that nobody had tuned on.
-MEASURED = ("In a test with 240 made-up documents, 4 of 3,767 details stayed readable and 10 in part. "
+MEASURED = ("In a test with 240 made-up documents, 16 of 3,072 details stayed readable, most of them initials. "
             "A person has to read the copy before it goes to an AI.")

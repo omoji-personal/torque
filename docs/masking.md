@@ -10,7 +10,9 @@ Write to ari@example.test.           ->     Write to EMAIL_001.
 ```
 
 **A person has to read the copy before it goes to an AI.** In a test with 240 made-up
-documents, 4 of 3,767 details stayed readable and 10 in part. Your documents can be harder.
+documents written by somebody who did not know how the masking works, 16 of 3,072 details
+stayed readable: 14 initials standing alone ("KS" in a list of shifts), one first name and
+one day ("the 1st"). Your documents can be harder.
 Even a perfect copy can point to somebody through what it tells: a rare event, a job, a
 family situation. Torque prints this reminder after every run.
 
@@ -77,8 +79,12 @@ The result is a private file next to the list. Open it yourself; the assistant d
 People, organisations, places, addresses, phone numbers, emails, dates, dates of birth,
 social security numbers, case, member and account numbers, bank and card numbers, Salesforce
 record IDs, user names, passwords, web and network addresses. Field names, times and version
-numbers stay readable, so that a log or an error message still makes sense. It hides about a
-tenth of the ordinary text too: a word too many costs less than a name too few.
+numbers stay readable, so that a log or an error message still makes sense. In the same test
+it hid about a seventh of the ordinary text too: a word too many costs less than a name too few.
+
+It often misses initials that stand alone, and it can miss a first name that is also a word
+(Joy, Hope) when nothing around it says that a person is meant. Put such initials and names
+into `words.txt`.
 
 ## When it refuses
 
