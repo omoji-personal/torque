@@ -135,7 +135,8 @@ _ZIP = re.compile(r"(?<![\w-])[0-9]{5}(?:-[0-9]{4})?(?![\w-])")
 _CARD = re.compile(r"(?<!\w)[0-9](?:[ -]?[0-9]){12,18}(?!\w)")
 _SF = re.compile(r"(?<![a-zA-Z0-9])[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?(?![a-zA-Z0-9])")
 _SF_CUE = re.compile(r"""(?:\b(?:sf|salesforce|record)[ _-]?(?:id)?\b["'\s:=#-]*|/)$""", re.I)
-_FIELD = r"""["' \t]*+(?:(?:no\b\.?|number\b|num\b|id\b))?["' \t:=#-]*+"""
+# Each run is taken whole, the lookahead stops a shorter try; "*+" would say the same, but only from Python 3.11 on.
+_FIELD = r"""["' \t]*(?!["' \t])(?:(?:no\b\.?|number\b|num\b|id\b))?["' \t:=#-]*(?!["' \t:=#-])"""
 _ACCOUNT = re.compile(
     r"\b(?:bank[ _-]*)?(?:account|acct|a/c|checking|savings)(?:[_-]?(?:number|num|id|no))?\b\.?"
     + _FIELD + r"(?P<value>\d(?:[ -]?\d){5,19})(?!\w)", re.I
