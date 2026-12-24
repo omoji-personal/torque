@@ -9,6 +9,7 @@
   busy computer they stopped, with nothing changed, although the org was there.
 - When the Salesforce CLI gives no usable answer about the org, undo and the commands that change something say so,
   say that nothing was changed, and that the same line can be run again. It read like a wrong alias or a lost sign-in.
+  Resuming or cancelling a deploy says instead that the earlier deploy may still be running.
 - `torque recover preview` names `torque recover run`, the command the guides use, where it still said
   `jsc revert exec`, and reminds you of `--workspace` and `--client`.
 - The [comparison page](docs/competitive-landscape.md) was read against every maker's own pages again. Gearset, Copado,

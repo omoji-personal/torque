@@ -108,12 +108,17 @@ def resolve_org(target_org: str, timeout_seconds: int = ANSWER_SECONDS) -> OrgIn
     )
 
 
-def unresolved(target_org: str) -> str:
-    """What to say when resolve_org() gave None. Every caller stops there, before it sends a change."""
+def unresolved(target_org: str, earlier_deploy: str = "") -> str:
+    """What to say when resolve_org() gave None. Every caller stops there, before it sends a change.
+
+    `earlier_deploy` is the job a command is about, when it resumes or cancels one that may still be running.
+    """
+    changed = (f"This command changed nothing; the deploy you started earlier ({earlier_deploy}) may still be running."
+               if earlier_deploy else "Nothing was changed.")
     # The Organization query prints no credential (`sf org display` printed the access token before
     # Salesforce CLI 2.136.8).
-    return (f"error: cannot confirm which org {target_org!r} is: the Salesforce CLI gave no usable answer. Nothing was "
-            "changed. If the connection dropped, run the same line again. If it keeps failing, check the sign-in: "
+    return (f"error: cannot confirm which org {target_org!r} is: the Salesforce CLI gave no usable answer. "
+            f"{changed} If the connection dropped, run the same line again. If it keeps failing, check the sign-in: "
             '`sf data query --query "SELECT Id, Name, IsSandbox, OrganizationType FROM Organization" '
             f"--target-org {target_org}`")
 

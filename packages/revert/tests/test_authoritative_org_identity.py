@@ -190,3 +190,15 @@ def test_a_busy_computer_gets_time_to_answer(monkeypatch):
     assert od.resolve_org("client-test") is not None
     org_classify.is_production_target("client-test", policy="cli_live_first", env={})
     assert len(limits) == 4 and min(limits) >= 60
+
+
+@pytest.mark.parametrize("name", ["deploy_resume", "deploy_abort"])
+def test_a_command_about_an_earlier_deploy_does_not_say_that_nothing_was_changed(monkeypatch, capsys, name):
+    """That deploy may still be running, so "Nothing was changed" could be read as if it had not happened."""
+    import importlib
+    wrapper = importlib.import_module(f"jsc_revert.wrappers.{name}")
+    monkeypatch.setattr(od, "resolve_org", lambda *a, **kw: None)
+    assert wrapper.run(SimpleNamespace(target_org="client-test", job_id="0Af000000000001AAA", wait=33)) != 0
+    said = capsys.readouterr().err
+    assert "Nothing was changed" not in said and "This command changed nothing" in said
+    assert "0Af000000000001AAA" in said and "may still be running" in said and "run the same line again" in said

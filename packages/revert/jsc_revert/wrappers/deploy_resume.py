@@ -24,7 +24,7 @@ def run(args: argparse.Namespace) -> int:
         target_org=args.target_org,
         wrapper_command=wrapper_command,
     )
-    rc = ctx.resolve_org()
+    rc = ctx.resolve_org(earlier_deploy=job_id)
     if rc: return rc
     rc = ctx.acquire_org_lock()
     if rc: return rc

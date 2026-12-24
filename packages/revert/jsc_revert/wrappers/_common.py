@@ -265,11 +265,11 @@ class WrapperContext:
         self._lease_mutex = threading.Lock()
         self._borrowed_lease = False
 
-    def resolve_org(self) -> int:
+    def resolve_org(self, earlier_deploy: str = "") -> int:
         """Resolve target org. Returns 0 on success, error code otherwise."""
         self.org = org_detect.resolve_org(self.target_org)
         if self.org is None:
-            print(org_detect.unresolved(self.target_org), file=sys.stderr)
+            print(org_detect.unresolved(self.target_org, earlier_deploy), file=sys.stderr)
             release_after_resolution_failure(self.target_org)
             return EXIT_TOKEN_INVALID
         rc, _ = connected_approval(self.target_org, self.org.org_id_18,
