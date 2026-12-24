@@ -11,6 +11,9 @@
   say that nothing was changed, and that the same line can be run again. It read like a wrong alias or a lost sign-in.
 - `torque recover preview` names `torque recover run`, the command the guides use, where it still said
   `jsc revert exec`, and reminds you of `--workspace` and `--client`.
+- The [comparison page](docs/competitive-landscape.md) was read against every maker's own pages again. Gearset, Copado,
+  Elements.cloud and Salto now work with your own coding assistant, and three tools for the same kind of work as
+  Torque are new on it: SF Compound Engineering, mtdt and sf-preflight.
 - The [test record](docs/validation.md) has the first run of undo and of the checks after a deploy in a real org.
 
 ## 2.0.0a26 - an easier start, one-line install, a copy without personal details, an upgrade without a merge, 2026-12-24 (not published to a package index)
