@@ -23,6 +23,9 @@ uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.
 pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a25/torque_salesforce-2.0.0a25-py3-none-any.whl
 ```
 
+If a new terminal does not find `torque`, run `uv tool update-shell` or `pipx ensurepath` once and open another.
+With uv from winget on Windows this is always needed.
+
 To try the demo without installing anything, start it from the same address:
 
 ```sh

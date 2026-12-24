@@ -47,6 +47,15 @@ uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.
 
 It worked if you see `Installed 10 executables`. You only need the last one, `torque`.
 
+**Only on Windows**, run one more line, so that PowerShell finds `torque`. It also answers uv's warning
+that a folder is not on your PATH:
+
+```powershell
+uv tool update-shell
+```
+
+Then **close the window and open a new one**. On a Mac and on Linux, step 2 has done this already.
+
 **4. Make the practice folder and go into it.**
 
 ```sh
@@ -266,8 +275,8 @@ can review the reasoning. Run Torque yourself to check the files.
 | Symptom | Next step |
 | --- | --- |
 | `uv: command not found` | Close the window and open a new one. Still not found: run step 2 again and read its last lines, or use [the ZIP](#get-the-files). |
-| `torque: command not found` | Close the window and open a new one. Still not found: run `uv tool update-shell` (with pipx: `pipx ensurepath`) and open another. |
-| `no such file or folder: training/proposed` | The window is not in the practice folder. Type `cd torque-demo` and repeat the line. |
+| `torque: command not found`, on Windows `torque` is not recognized | Close the window and open a new one. Still not found: run `uv tool update-shell` (with pipx: `pipx ensurepath`) and open another. From the ZIP, only the window you installed in knows `torque`: open a terminal in the extracted folder, repeat the line from the Mac steps that starts with `export PATH`, then type `cd ../torque-demo`. |
+| `no such file or folder: training/proposed` | The window is not in the practice folder. Type `cd torque-demo` and repeat the line. From the ZIP, that folder is next to the extracted one: `cd ../torque-demo`, on Windows `cd ..\torque-demo`. |
 | ZIP: Python is missing or older than 3.10 | Install a supported Python, reopen the terminal in the source folder and check the version again. Or use uv, which brings its own. |
 | ZIP: pip cannot find a project | Check that `pyproject.toml` is in this folder. Extract the ZIP first. Include the final dot in `pip install .`. |
 | Package download failed | Check internet access and the allowed Python package index. Retry the install step after fixing the error. |

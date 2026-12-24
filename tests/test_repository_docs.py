@@ -109,6 +109,15 @@ def test_a_newcomer_can_follow_one_page_and_paste_one_box_at_a_time():
     missing_uv = next(line for line in table.splitlines() if "`uv: command not found`" in line)
     blocked = next(line for line in table.splitlines() if "`torque.exe` is blocked" in line)
     assert "update-shell" not in missing_uv and "(#get-the-files)" in missing_uv and "(#get-the-files)" in blocked
+    # On Windows winget brings uv without putting the folder of its programs on the PATH (the script for Mac and
+    # Linux does), so the line that does it comes before the first use of `torque`, not in the help further down.
+    windows = steps[steps.index("uv tool install https://"):steps.index("torque demo torque-demo")]
+    assert "```powershell\nuv tool update-shell\n```" in windows and "open a new one" in windows
+    # From the ZIP there is no uv or pipx, only the first window knows `torque`, and the demo lies beside the source.
+    not_found = next(line for line in table.splitlines() if line.startswith("| `torque: command not found`"))
+    no_files = next(line for line in table.splitlines() if "`no such file or folder: training/proposed`" in line)
+    assert "ZIP" in not_found and "export PATH" in not_found and "cd ../torque-demo" in not_found
+    assert "cd ../torque-demo" in no_files and r"cd ..\torque-demo" in no_files
 
 
 def test_ci_installs_the_wheel_the_way_the_front_page_says():
@@ -133,6 +142,8 @@ def test_every_data_file_of_a_package_is_named_for_the_wheel():
             if package.name.startswith(("tests", "vendor")):
                 continue
             covered = {file for glob in re.findall(r'"([^"]+)"', named.get(package.name, "")) for file in package.glob(glob)}
-            data = {file for file in package.rglob("*") if file.is_file() and file.suffix not in (".py", ".pyc", ".pyo")
+            # A script in a folder without __init__.py is data too: setuptools would leave it out without a word.
+            data = {file for file in package.rglob("*") if file.is_file() and file.suffix not in (".pyc", ".pyo")
+                    and not (file.suffix == ".py" and (file.parent / "__init__.py").exists())
                     and file.name != ".DS_Store"}
             assert not data - covered, sorted(str(file.relative_to(ROOT)) for file in data - covered)

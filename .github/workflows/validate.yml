@@ -58,6 +58,17 @@ jobs:
           python -m uv tool install dist/*.whl
           work/uv-bin/torque demo ../uv-demo
           test -f ../uv-demo/START-HERE.md
+      # winget brings uv without its program folder on the PATH. The guide's extra line for Windows has to add it:
+      # read the PATH again the way a new window does, and look for torque there only.
+      - name: Find torque in a new Windows window after the guide's extra line
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          python -m uv tool install (Get-Item dist/*.whl).FullName
+          python -m uv tool update-shell
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          torque --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       # The checksums go into the candidate artifact and this log, for the release notes.
       - name: Record the candidate checksums
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
