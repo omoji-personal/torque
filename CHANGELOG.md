@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.0.0a26 - an easier start, one-line install, a copy without personal details, an upgrade without a merge, 2026-12-24 (not published to a package index)
 
 - `torque check metadata` ends with one line that says what to look at first and that nothing was deployed; its
   permission set finding now says what deploying the file *would* remove. Installing from source no longer prints
   hundreds of lines of packaging warnings; the installed files are the same.
-- The first ten minutes, walked by someone who knew nothing: the [first-run guide](docs/first-run.md) now starts with uv,
-  which brings its own Python, and shows one box at a time with what you should see. `torque demo` prints the next
+- The first ten minutes, walked by an AI assistant in the role of someone new: the [first-run guide](docs/first-run.md)
+  now starts with uv, which brings its own Python, and shows one box at a time with what you should see. `torque demo` prints the next
   two lines to type, and its `START-HERE.md` uses the command that started it, `torque` or `python -m torque`.
 - The optional screenshot check and prompt replay now try `gemini-4-hydrogen` then `gemini-4-neon` and explain how to trust the folder if Gemini refuses it.
 - New and optional: `torque mask copy` writes a copy of a text with names, numbers and other personal details
