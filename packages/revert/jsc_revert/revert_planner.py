@@ -19,7 +19,7 @@ def preview(snapshot_id: str, target_org: str) -> int:
     """Print revert plan for snapshot WITHOUT executing. Returns 0 / 1."""
     org = org_detect.resolve_org(target_org)
     if org is None:
-        print(f"error: cannot resolve org {target_org!r}", file=sys.stderr)
+        print(org_detect.unresolved(target_org), file=sys.stderr)
         return 1
     try:
         snap_dir, m = mf.load_by_id(org.org_id_short, org.alias, snapshot_id)

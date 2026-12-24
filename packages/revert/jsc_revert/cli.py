@@ -38,12 +38,7 @@ from . import org_detect
 def cmd_revert_token_grant(args: argparse.Namespace) -> int:
     org = org_detect.resolve_org(args.org)
     if org is None:
-        # The Organization query prints no credential (`sf org display` printed the access
-        # token before Salesforce CLI 2.136.8).
-        print(f"error: cannot resolve org alias {args.org!r}. Run `sf data query --query "
-              f"\"SELECT Id, Name, IsSandbox, OrganizationType FROM Organization\" --target-org {args.org}` "
-              f"to verify auth.",
-              file=sys.stderr)
+        print(org_detect.unresolved(args.org), file=sys.stderr)
         return 1
 
     try:
@@ -198,7 +193,7 @@ def cmd_revert_show(args: argparse.Namespace) -> int:
     from . import manifest
     org = org_detect.resolve_org(args.org)
     if org is None:
-        print(f"error: cannot resolve org alias {args.org!r}", file=sys.stderr)
+        print(org_detect.unresolved(args.org), file=sys.stderr)
         return 1
     snaps = manifest.list_snapshots(org.org_id_short, org.alias, limit=args.limit)
     if not snaps:
@@ -235,7 +230,7 @@ def cmd_revert_discard(args: argparse.Namespace) -> int:
     from . import manifest
     org = org_detect.resolve_org(args.org)
     if org is None:
-        print(f"error: cannot resolve org alias {args.org!r}", file=sys.stderr)
+        print(org_detect.unresolved(args.org), file=sys.stderr)
         return 1
     try:
         snap_dir, m = manifest.load_by_id(org.org_id_short, org.alias, args.snapshot_id)

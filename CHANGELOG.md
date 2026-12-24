@@ -5,6 +5,10 @@
 - When the line drops while `torque deploy` waits, the warning now names the job and the command that asks the org
   about it (`torque revert post-deploy poll`), and says not to deploy again to find out. This happened in a real
   org on 24 December 2026: the deploy had gone through, and that command recorded it.
+- Undo and the commands that change something wait up to 60 seconds for each answer that confirms the org, not 10. On a
+  busy computer they stopped, with nothing changed, although the org was there.
+- When the Salesforce CLI gives no usable answer about the org, undo and the commands that change something say so,
+  say that nothing was changed, and that the same line can be run again. It read like a wrong alias or a lost sign-in.
 - `torque recover preview` names `torque recover run`, the command the guides use, where it still said
   `jsc revert exec`, and reminds you of `--workspace` and `--client`.
 - The [test record](docs/validation.md) has the first run of undo and of the checks after a deploy in a real org.

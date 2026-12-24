@@ -13,7 +13,7 @@ pick up the work tomorrow, even with a different assistant.
 
 [Install and demo in short](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
-**Status** · 2.0.0a26, development alpha. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
+**Status** · 2.0.0a27.dev0, development alpha; the last release is 2.0.0a26. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
 
 ## What would you ask Salesforce to do?
 
