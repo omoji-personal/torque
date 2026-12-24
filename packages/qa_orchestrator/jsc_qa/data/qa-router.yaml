@@ -49,7 +49,7 @@ surfaces:
     status: production
     invocation: TORQUE_PARITY_SCRIPT with explicit TORQUE_BASELINE_ORG
   Vision:
-    description: Gemini-3 vision analysis of screenshots captured by Funct-Pl / Multi-Prof
+    description: Gemini vision analysis of screenshots captured by Funct-Pl / Multi-Prof
       runs
     status: production
     invocation: Optional configured screenshot analysis; client/provider scope required

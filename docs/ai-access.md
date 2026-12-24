@@ -65,7 +65,8 @@ later release narrows the check.
   no client-org authorizations.
 - **Nothing is redacted.** Build-only mode redacts nothing: it blocks paths and commands, and
   removing client details (names, IDs, values) from text pasted into the session is the user's
-  job. Redact alerts and notes before pasting them.
+  job. Redact alerts and notes before pasting them; the optional [`torque mask`](masking.md) helps
+  with that, and a person still reads the result.
 
 ## What build-only blocks
 

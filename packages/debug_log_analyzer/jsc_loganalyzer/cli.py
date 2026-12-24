@@ -13,6 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from jsc_common.coverage import closing_line
 from jsc_loganalyzer.parsers import coverage, run_all_parsers
 from jsc_loganalyzer.score import Result, score_findings
 
@@ -60,11 +61,16 @@ class LogFetchError(RuntimeError):
 
 
 class UnreadLogs(LogFetchError):
-    """Some listed logs could not be fetched; `bodies` holds the ones that were."""
+    """Some listed logs could not be fetched; `bodies` holds the ones that were, `names` the Ids of the others."""
 
-    def __init__(self, bodies: list[str], unread: int, listed: int, why: str):
+    def __init__(self, bodies: list[str], unread: int, listed: int, why: str, names: list[str] | None = None):
         super().__init__(f"{unread} of {listed} log(s) could not be fetched ({why})")
-        self.bodies, self.unread = bodies, unread
+        self.bodies, self.unread, self.names = bodies, unread, names or []
+
+
+class LogText(str):
+    """The body of a log that knows its Id, for the closing line."""
+    log_id = ""
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -180,9 +186,13 @@ def fetch_recent_logs(target_org: str, since_iso: str | None, limit: int) -> lis
         elif not body_proc.stdout.strip():
             problems.append("empty body")
         else:
-            bodies.append(body_proc.stdout)
+            body = LogText(body_proc.stdout)
+            body.log_id = log_id
+            bodies.append(body)
     if len(bodies) < len(log_ids):
-        raise UnreadLogs(bodies, len(log_ids) - len(bodies), len(log_ids), ", ".join(dict.fromkeys(problems)))
+        fetched = {body.log_id for body in bodies}
+        raise UnreadLogs(bodies, len(log_ids) - len(bodies), len(log_ids), ", ".join(dict.fromkeys(problems)),
+                         [log_id for log_id in log_ids if log_id not in fetched])
     return bodies
 
 
@@ -195,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     if since_iso is None and args.since_deploy:
         since_iso = _default_since_iso()
 
-    unread, problem = 0, ""
+    unread, problem, unread_names = 0, "", []
     if args.log_file:
         try:
             log_texts = [_read(args.log_file)]
@@ -211,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
                 log_texts = [single] if single else []
         except UnreadLogs as exc:
             # Analyze what was read, then report the run as incomplete.
-            log_texts, unread, problem = exc.bodies, exc.unread, str(exc)
+            log_texts, unread, problem, unread_names = exc.bodies, exc.unread, str(exc), exc.names
         except LogFetchError as exc:
             if args.json:
                 print(json.dumps({"error": f"could not fetch log: {exc}", "score": 0, "findings": []}))
@@ -233,7 +243,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     # A text without log events is no evidence: it gets no score.
-    covered = [(text, cut) for text, (judged, cut) in ((text, coverage(text)) for text in log_texts) if judged]
+    names = [Path(args.log_file).name if args.log_file else getattr(text, "log_id", "") or f"log {n}"
+             for n, text in enumerate(log_texts, start=1)]
+    looked_at = [(name, text, *coverage(text)) for name, text in zip(names, log_texts)]
+    covered = [(text, cut) for _, text, judged, cut in looked_at if judged]
+    left = [(name, "no debug-log events") for name, _, judged, _ in looked_at if not judged]
+    left += [(name, "could not be fetched") for name in unread_names]
+    in_part = [name for name, _, judged, cut in looked_at if judged and cut]
+    total = len(covered) + len(left)
+    closing = closing_line(total, left, "log", "in this file" if args.log_file else f"from {args.target_org}", "analyzed")
+    if in_part:
+        closing += f" Cut off, so only read in part: {', '.join(in_part)}."
     without_events, cut_off = len(log_texts) - len(covered), sum(cut for _, cut in covered)
     if log_texts and not covered:
         source = args.log_file or f"{len(log_texts)} log(s) from {args.target_org}"
@@ -255,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         payload = {**result.to_dict(), "logs_analyzed": len(log_texts), "analysis_scope": "provided_file" if args.log_file else ("recent_available_logs" if since_iso else "latest_available_log")}
+        payload["coverage"] = {"logs": total, "checked": len(covered), "line": closing,
+                               "not_checked": [{"name": name, "why": why} for name, why in left]}
         if without_events:
             payload["logs_without_events"] = without_events
         if cut_off:
@@ -273,8 +295,6 @@ def main(argv: list[str] | None = None) -> int:
             if cut_off:
                 print(f"  {cut_off} of {len(log_texts)} log(s) cut off: the missing part is not in the score. Lower "
                       "the log levels and reproduce it for a whole log.")
-            if without_events:
-                print(f"  {without_events} more log(s) had no events and were not analyzed.")
             print()
         if findings and not args.quiet:
             for f in findings[:20]:
@@ -284,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    context: {f.context[:120]}")
             if len(findings) > 20:
                 print(f"  ... and {len(findings) - 20} more")
+        print(closing)
         if unread:
             print(f"ERROR: could not fetch log(s) from target org: {problem}", file=sys.stderr)
 

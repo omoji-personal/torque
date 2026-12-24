@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import auth, runner
+from . import auth, report, runner
 from .suite import run_suite
 from .diagnostics import artifact_child, redact, exception_detail
 
@@ -171,6 +171,7 @@ def _run_flow_with_profiles(
         return code
     print(f"\nSummary: {len(results)} matrix cells, "
           f"{sum(r.overall_status == 'FAIL' for r in results)} FAIL; exit code {code}")
+    print(redact(report.coverage_line(results)))
     return code
 
 

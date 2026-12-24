@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torque-salesforce"
-version = "2.0.0a25"
+version = "2.0.0a26"
 description = "A private, local workspace for Salesforce consulting context and handoffs"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,6 +31,7 @@ Documentation = "https://github.com/omoji-personal/torque#readme"
 [project.optional-dependencies]
 browser = ["playwright>=1.45"]
 meeting = ["Pillow>=10"]
+mask = ["gliner>=0.2.30,<0.2.31", "gliner2>=2.2,<2.3", "onnxruntime>=1.20,<2", "torch>=2.6,<2.16", "transformers>=5.0,<5.23"]
 dev = ["pytest>=8", "pytest-xdist>=3.6", "build>=1.2", "Pillow>=10", "distlib>=0.3.9; sys_platform == 'win32'"]
 
 [project.scripts]
@@ -44,6 +45,11 @@ jsc-loganalyzer = "jsc_loganalyzer.cli:main"
 jsc-probes = "jsc_probes.cli:main"
 meeting-processor = "meeting_processor.cli:main"
 jsc-ai-prompt-regression = "jsc_ai_prompt_regression.cli:main"
+
+# Data folders are named one by one under package-data below. Letting setuptools find them as well printed
+# hundreds of lines of warnings at every install from source, as if half of Torque were missing.
+[tool.setuptools]
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = [

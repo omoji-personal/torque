@@ -35,7 +35,7 @@
       "source_path": "packages/qa_orchestrator/qa-router.yaml",
       "source_sha256": "d9f1c7a56817580d7692405aaf4d64bf79b94576bf0d2d88a6abf402688119bd",
       "source_tracked": true,
-      "destination_sha256": "4679528b203e4cb24302237352e5e9797b56c38db56b077f851d4a0c64b82d81",
+      "destination_sha256": "a5691cf492880e7b97be91fd977eacd709e047083fca82852e11ccbb7a956366",
       "adapted": true
     },
     {
@@ -98,7 +98,7 @@
       "source_path": "packages/qa_orchestrator/jsc_qa/dispatcher.py",
       "source_sha256": "d37863fc4bb6f32935244976631e9a0fe509c3660d67df4968f5b13e87e8c20d",
       "source_tracked": true,
-      "destination_sha256": "f6cf4c0d68ff1fcd46a8ff68fcf48acc67c9cd2fa8226a79071f78014ff91f94",
+      "destination_sha256": "bf46df6ba4c0c76caa7250bf2868069627d2167b52f71490815cc04bedc5e196",
       "adapted": true
     },
     {
@@ -620,7 +620,7 @@
       "source_path": "packages/debug_log_analyzer/jsc_loganalyzer/cli.py",
       "source_sha256": "9e4f018f0645b45951bb8339c7069fd49c308f1242b3958b8313b6adf5a6856e",
       "source_tracked": true,
-      "destination_sha256": "3785cf4e01c8c9cf5162ae234e0e5b20fa45fd3487f01e1077563715c6e5fbc6",
+      "destination_sha256": "2775278b2631f7e06da690107fa29ce9302d7dd85ac7ced696df4776024731b6",
       "adapted": true
     },
     {
@@ -764,7 +764,7 @@
       "source_path": "packages/browser_tests/jsc_browser_tests/vision.py",
       "source_sha256": "60fa4ccb2379b4827eaaa92ea8e6b41ca01e2abbdf2a5f7925c278f31dbfb394",
       "source_tracked": true,
-      "destination_sha256": "6b9e568b6e6f410ec6ee053306c4eb78efcd9b52ec4e03963ea12bc94503a045",
+      "destination_sha256": "4eebe7f2fc8f1c74f38790b120fa53116828c0462576abee595062ae6b09c0e2",
       "adapted": true
     },
     {
@@ -800,7 +800,7 @@
       "source_path": "packages/browser_tests/jsc_browser_tests/cli.py",
       "source_sha256": "37a5c5d64147c0a56a9927d46dbea5bf9f69970acf722793b986dd6080652753",
       "source_tracked": true,
-      "destination_sha256": "342d71f302336fb3e8a7142ed1c6b6ef9104e463de9b366ec4dfc4b9d1feaddb",
+      "destination_sha256": "63ba6fc79237e6017cbc527637fa224b9b6518b1b6a13af5c5e8cf56c7f5d77d",
       "adapted": true
     },
     {
@@ -836,7 +836,7 @@
       "source_path": "packages/browser_tests/jsc_browser_tests/report.py",
       "source_sha256": "32ddc229bdc0e9eb2c7012f734cafe23f8ea10bdcf7da2c3a225f2c5df5511e2",
       "source_tracked": true,
-      "destination_sha256": "1e0afe1038e9d33edfbc3db7219c56b1e4e7c201d15d1246159276d71fc67d17",
+      "destination_sha256": "712af471f757aea13bc3c414ebe4eb7b1d368febb99f6e3152ac907970c7840b",
       "adapted": true
     },
     {
@@ -890,7 +890,7 @@
       "source_path": "packages/browser_tests/tests/test_report_scorer.py",
       "source_sha256": "df3452cea2535fe79e9fe50539b6045e37362262f693cd487ac2e72eb4364812",
       "source_tracked": true,
-      "destination_sha256": "24df866a5cfc7227043ce365125066b44e8ab1c59749e1658ff73380a1f8cd04",
+      "destination_sha256": "cfcacb28d60a28b417879685250e4df146952e82037f6a539dc749773158086d",
       "adapted": true
     },
     {
@@ -1160,7 +1160,7 @@
       "source_path": "packages/adversarial_probes/jsc_probes/cli.py",
       "source_sha256": "a1b06f634d0a937dcfa1e6125a2df40e4c3ffc7aeb9deaf7da87cae95169a898",
       "source_tracked": true,
-      "destination_sha256": "2189c5484edc110df288ca3ce3404bf09cc7ee7f6894458cb9d61730e953aedf",
+      "destination_sha256": "293ce956b188908c4f91528b58c494345d7b72b326fe9b8442264c9e8747aab1",
       "adapted": true
     },
     {
@@ -1169,7 +1169,7 @@
       "source_path": "packages/ai_prompt_regression/jsc_ai_prompt_regression/harness.py",
       "source_sha256": "a5794b54bb021fd20706ccbcef50515fd95e43ea549803025ac0181bed2d5dec",
       "source_tracked": true,
-      "destination_sha256": "900787a2674e6d5b6eacc2316fb9438acf10b3b4a71dc6eca165a78ca063670e",
+      "destination_sha256": "dbff81fbb77c741f050620514374d69d038687e928b7bd7b2596d89cce394975",
       "adapted": true
     },
     {
@@ -1462,7 +1462,7 @@
     {
       "path": "packages/jsc_common/jsc_common/coverage.py",
       "origin": "authored for Torque continuation public product work",
-      "destination_sha256": "3319d466b51d744cfef6521f8dbcd3d7bdb7d321ba0aa831dd9553ca02cc3e7a"
+      "destination_sha256": "fe53ecc620c00370faaefb2172d6e544dd14c3ea967323ded509da2665016950"
     },
     {
       "path": "packages/jsc_common/tests/test_coverage.py",
@@ -1472,12 +1472,22 @@
     {
       "path": "packages/jsc_common/jsc_common/models.py",
       "origin": "authored for Torque continuation public product work",
-      "destination_sha256": "fb8f3459e0bba513d67700c027073bf720ec2b30e39e1e4db579df5d13613cdd"
+      "destination_sha256": "45d0f44c8631e3b41c990bd9db10587e439437c18f57274f9fda2b76c251c256"
     },
     {
       "path": "packages/jsc_common/tests/test_models.py",
       "origin": "authored for Torque continuation public product work",
-      "destination_sha256": "20f00046d02edb2d2c59e6c93de8ec1b932849d3a3e611e9cd8a3333923f2ef4"
+      "destination_sha256": "760121851879a8ea5bea538199c9eed9403925bb23e62d09c20ebb2af3a76707"
+    },
+    {
+      "path": "packages/browser_tests/tests/test_vision_trust.py",
+      "origin": "authored for Torque continuation public product work",
+      "destination_sha256": "ce8e3924956dc5f0e0045a281d812e61a839e5e574094273110adb645bc3bcf3"
+    },
+    {
+      "path": "packages/ai_prompt_regression/tests/test_replay_trust.py",
+      "origin": "authored for Torque continuation public product work",
+      "destination_sha256": "3023553d23fe77c4559986f8b5f2f3342085697d786236e9c346a078b2d3b166"
     }
   ],
   "manifest_version": 2,

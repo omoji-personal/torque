@@ -40,6 +40,20 @@ def _label(f: dict, mode: str) -> str:
     return ""
 
 
+def _look_first(findings: list[dict]) -> list[str]:
+    """One line near the end of a long report, where a terminal shows it: what to look at. The command ends
+    without an error code for a warning (`--fail-on` changes that), so a reader could take the end for a pass."""
+    new = [f for f in findings if f["severity"] in ("error", "warning") and f["inherited"] is not True]
+    if not new:
+        return []
+    counts = [f"{n} {word}{'' if n == 1 else 's'}" for word in ("error", "warning")
+              if (n := sum(f["severity"] == word for f in new))]
+    named = list(dict.fromkeys(f"{f['rule']} in {f['component']['name']}" for f in new))
+    more = f" and {len(named) - 3} more" if len(named) > 3 else ""
+    return [f"Look at this first: {' and '.join(counts)}, {', '.join(named[:3])}{more}. "
+            "This check only read files; it deployed nothing."]
+
+
 def metadata_text(report: dict) -> str:
     lines = [scope_line(report)]
     s = report["scope"]
@@ -64,7 +78,7 @@ def metadata_text(report: dict) -> str:
         lines.append(f"          Do: {f['action']}")
     if report.get("lessons"):
         lines += ["", "From earlier work (lessons):", report["lessons"]]
-    lines += ["", report["analyzer"]["summary"]]
+    lines += ["", report["analyzer"]["summary"], *_look_first(report["findings"])]
     t = report["totals"]
     inherited = f", {t['inherited']} inherited" if t["inherited"] else ""
     if not report["findings"]:

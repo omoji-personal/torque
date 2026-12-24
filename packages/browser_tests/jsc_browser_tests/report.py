@@ -1,6 +1,18 @@
 """report.py — scorer + exit codes + (later) HTML/markdown render."""
 from __future__ import annotations
 
+from jsc_common.coverage import closing_line
+
+NOT_RUN = {"SKIP": "the org lacks what it needs", "NOT_APPLICABLE": "not meant for this profile"}
+
+
+def coverage_line(cells) -> str:
+    """How many browser tests the run held, how many ran to the end, and the names of the rest."""
+    left = [(" / ".join(filter(None, (c.flow_name, getattr(c, "variation", ""), c.profile))),
+             NOT_RUN.get(c.overall_status, "did not finish"))
+            for c in cells if c.overall_status not in ("PASS", "FAIL", "WARN")]
+    return closing_line(len(cells), left, "browser test", "in this run", "run", past="ran")
+
 
 def score_run(cells: list) -> dict:
     """Score per spec §7.3: P1=-5, P2=-1, any P0 forces 0; NOT_APPLICABLE + SKIP excluded.
@@ -79,6 +91,8 @@ def render_md(cells, score) -> str:
         f"- SKIPPED (capability absent): {len(skipped)}",
         f"- NOT_APPLICABLE (profile not declared): {len(na)}",
         f"- teardown warnings: {len(warned)}",
+        "",
+        coverage_line(cells),
     ]
     return "\n".join(lines) + "\n"
 

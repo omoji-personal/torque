@@ -201,6 +201,42 @@ file Torque never recorded, and a folder (`--accept .agents`) to keep every diff
 managed file in it, for example copies a local script generates. The two skill copies are
 tracked independently, so changing one does not change the other.
 
+## Upgrade without a merge (optional)
+
+A second way beside the merge above, for a workspace with many local edits. The usual upgrade stays as it is and
+still works after this one. This one asks for no merge and switches no local file off:
+
+```sh
+torque workspace upgrade /path/to/private-workspace --overlay --dry-run
+torque workspace upgrade /path/to/private-workspace --overlay
+torque workspace upgrade /path/to/private-workspace --overlay-rollback
+```
+
+One rule decides what every managed path P holds afterwards: `overlay/P` when the overlay has it, else the packaged
+text when Torque ships P, else the local file already there, untouched. The overlay (`overlay/`) and the pristine
+packaged copy (`.torque/build/`) mirror the host folders without the leading dot, so `.claude/rules/x.md` is
+`overlay/claude/rules/x.md`, and no host reads either folder as one of its own.
+
+| Local file | What `--overlay` does |
+| --- | --- |
+| Packaged, unmodified (matches its record or the previous build copy) | Replaced with the packaged text |
+| Packaged, edited, or a local file at a packaged path with no record | Copied to `overlay/` and kept at its path, one report line; still loaded by every host |
+| In the overlay | Applied at its path; an edit made at the path since the last run is captured into the overlay |
+| Its overlay file deleted since the last run | Takes the packaged text again |
+| A local file Torque does not ship | Left where it is |
+| No longer packaged | Removed when unmodified; copied to `overlay/` and kept when edited |
+| The Torque block in `AGENTS.md`, edited | Kept and copied to `overlay/floor/AGENTS-floor.md`; delete that file to take the packaged block |
+| Mode rules, `.claude/rules/production-approval.md`, gate hooks | Left to `workspace ai-access` and today's upgrade |
+
+The packaged text of an edited file is in `.torque/build/` beside it; the report says whether it changed since the
+edit. To take it, delete the file in `overlay/` and run the upgrade again. The manifest is kept in step, so today's
+merge sees a kept file as `customized`, not a conflict. Each run first saves the previous bytes of every file it
+writes in `.torque/overlay-runs/RUN/`; `--overlay-rollback` puts them back while each file still holds what the run
+wrote, names any file changed since, and removes the folders and the snapshot the run created.
+
+Without a manifest an unmodified older default cannot be told from an edit, so it is kept in the overlay and shadows
+the new packaged text (reason `no record`); delete those overlay files to take the packaged text.
+
 ## Interrupted or simultaneous updates
 
 Files are published atomically one at a time, followed by an atomic manifest

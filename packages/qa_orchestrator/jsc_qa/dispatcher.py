@@ -1733,6 +1733,8 @@ def dispatch_vision(target_org: str, change_description: str) -> DispatchResult:
     for result in results[:5]:
         detail_lines.append(f"- {Path(result.screenshot_path).name}: {result.status} "
                             f"({len(result.findings)} findings, model={result.model or 'n/a'})")
+    # A refused folder stops every run the same way: say once what to do about it.
+    detail_lines += {r.detail: None for r in results if r.status == "NOT_TRUSTED"}
     detail_lines.append("Screenshot review does not establish browser execution or user-role acceptance; consult the recorded browser outcomes.")
     return DispatchResult(
         "Vision", status, "\n".join(detail_lines),
@@ -1870,6 +1872,8 @@ def _dispatch_ai_prompt_active(target_org: str, change_description: str) -> Disp
         )
     if len(results) > 5:
         detail_lines.append(f"  …and {len(results) - 5} more")
+
+    detail_lines += {r.detail: None for r in results if r.status == "NOT_TRUSTED"}
 
     # R1 gemini-R1-P2-04: invocation_command must be runnable shell form
     invocation = f"torque ai-regression replay-all {fixtures_root}"

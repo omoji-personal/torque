@@ -1,5 +1,7 @@
 """Initiatives: the same tracking as clients, never the client-only powers."""
 import json
+import os
+import stat
 
 import pytest
 
@@ -28,6 +30,44 @@ def test_add_initiative_creates_binding_state_and_folders(root):
     assert (folder / "context.md").is_file()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no mode bits")
+@pytest.mark.parametrize("add", [ws.add_client, eng.add_initiative])
+def test_only_the_owner_can_open_what_a_new_engagement_creates(tmp_path, add):
+    root = ws.init_workspace(tmp_path / "firm", "Synthetic firm")
+    staging = root / ".torque" / "client-staging"
+    assert not staging.exists()
+    (root / "clients").rmdir()                            # git-ignored, so a fresh clone has none: add_client makes it
+    before = os.umask(0)                                  # so the rights seen are the ones Torque asks for
+    try:
+        folder = add(root, "Plan")
+    finally:
+        os.umask(before)
+    rights = {p.relative_to(root).as_posix(): oct(stat.S_IMODE(p.stat().st_mode))
+              for p in (staging, folder.parent, folder, *folder.rglob("*"))}
+    files = {name for name in rights if (root / name).is_file()}
+    assert files and rights == {name: "0o600" if name in files else "0o700" for name in rights}
+
+
+@pytest.mark.parametrize("owner", ["", "   ", "lead\nextra", "lead\rextra", "lead\0"])
+def test_an_owner_that_is_blank_or_not_one_line_is_refused(root, owner):
+    with pytest.raises(ws.WorkspaceError, match="owner"):
+        eng.add_initiative(root, "Plan", owner=owner)
+    assert eng.list_engagements(root, "initiative") == []
+
+
+@pytest.mark.parametrize("name, damage", [
+    ("state/engagement.json", {"schema": "torque.engagement/2"}), ("state/engagement.json", {"state": "shipped"}),
+    ("state/engagement.json", {"name": " "}), ("state/engagement.json", {"name": 7}),
+    ("state/engagement.json", {"history": {}}),
+    ("binding.json", {"schema": "torque.binding/2"}), ("binding.json", {"kind": "client"}),
+    ("binding.json", {"slug": "other"}), ("binding.json", {"repositories": None})])
+def test_one_wrong_value_in_a_record_is_enough_to_refuse_it(root, name, damage):
+    path = eng.add_initiative(root, "Plan") / name
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **damage}), encoding="utf-8")
+    with pytest.raises(ws.WorkspaceError, match="invalid initiative"):
+        eng.load_initiative(root, "Plan")
+
+
 def test_duplicate_initiative_is_refused(root):
     eng.add_initiative(root, "Plan")
     with pytest.raises(ws.WorkspaceError, match="already exists"):
@@ -38,6 +78,13 @@ def test_list_engagements_covers_both_kinds(root):
     eng.add_initiative(root, "Plan")
     rows = eng.list_engagements(root)
     assert {(r["kind"], r["slug"]) for r in rows} == {("client", "alpha"), ("initiative", "plan")}
+    assert [r["slug"] for r in eng.list_engagements(root, "initiative")] == ["plan"]
+
+
+def test_a_folder_or_file_without_a_binding_is_not_listed(root):
+    eng.add_initiative(root, "Plan")
+    (root / "initiatives" / "draft-notes").mkdir()
+    (root / "initiatives" / ".DS_Store").write_bytes(b"")
     assert [r["slug"] for r in eng.list_engagements(root, "initiative")] == ["plan"]
 
 
@@ -76,6 +123,13 @@ def test_existing_workspace_gains_the_private_rule_on_first_initiative(tmp_path)
     root = ws.init_workspace(repo, "Synthetic firm")
     eng.add_initiative(root, "Plan")
     assert "/initiatives/" in (root / ".gitignore").read_text().splitlines()
+
+
+def test_a_gitignore_that_ignores_everything_is_left_as_it_is(root):
+    ignore = root / ".gitignore"
+    ignore.write_text("# all of it is private\n*\n", encoding="utf-8")
+    eng.add_initiative(root, "Plan")
+    assert ignore.read_text(encoding="utf-8") == "# all of it is private\n*\n"
 
 
 def test_initiative_add_respects_maintenance(root):

@@ -264,3 +264,41 @@ def test_deliberate_nested_scope_exclusion_is_informational_only():
     output = generate_probes_for_class(value, "Example")
     assert "testDraftNeedsReview" not in output
     assert output.count("System.assert(false, 'DRAFT:") == 1
+
+
+def coverage_of(*arguments):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = main([str(argument) for argument in arguments])
+    return code, [line for line in out.getvalue().splitlines() if line.startswith("Coverage: ")]
+
+
+def test_the_run_ends_with_what_got_no_draft(tmp_path):
+    # What the drafts leave out was only a comment inside a generated file, or not said at all.
+    src = tmp_path / "classes"
+    (src / "legacy").mkdir(parents=True)
+    (src / "Example.cls").write_text(source(
+        "public class Inner {} public static void good(String x){} public static void odd(Inner value){}"))
+    (src / "ExampleTest.cls").write_text("@isTest private class ExampleTest { @isTest static void t(){} }")
+    (src / "legacy" / "Old.cls").write_text("public class Old { public void f(){} }")
+    code, lines = coverage_of("--target-dir", src, "--output", tmp_path / "drafts")
+    assert code == 0 and len(lines) == 2
+    assert lines[0] == ("Coverage: 3 classes in this folder, 1 drafted. Not drafted: ExampleTest (a test class); "
+                        "legacy/Old (in a subfolder, give it its own run).")
+    assert lines[1].startswith("Coverage: 2 public methods in the drafted classes, 1 drafted. Not drafted: Example.odd(Inner value) (")
+
+
+def test_a_declaration_that_cannot_be_read_is_not_silence(tmp_path):
+    target = tmp_path / "Example.cls"
+    target.write_text(source("public static void good(){} public static void bad(String x) extra {}"))
+    code, lines = coverage_of("--target-class", target, "--output", tmp_path / "drafts")
+    assert code == 0 and len(lines) == 2 and lines[0] == "Coverage: 1 class in this run, drafted."
+    assert "1 drafted. Not drafted: a declaration in Example (could not be read)." in lines[1]
+
+
+def test_a_full_run_says_all(tmp_path):
+    target = tmp_path / "Example.cls"
+    target.write_text(source("public static void one(){} public static void two(){}"))
+    assert coverage_of("--target-class", target, "--output", tmp_path / "drafts")[1] == [
+        "Coverage: 1 class in this run, drafted.",
+        "Coverage: 2 public methods in the drafted classes, all drafted."]

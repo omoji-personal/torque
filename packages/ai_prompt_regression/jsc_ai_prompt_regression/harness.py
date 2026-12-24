@@ -11,7 +11,7 @@ Fixture layout (one per regression target):
 Replay flow:
   1. Read spec.json + prompt.txt + input.txt
   2. Substitute {{INPUT}} into the prompt
-  3. Dispatch via gemini CLI (Pro → Flash fallback) with workspace cwd
+  3. Run the Gemini CLI in the workspace using the configured model order
   4. safe_parse_json the response
   5. validate_against_spec — emit ValidationResult + ReplayResult
 
@@ -23,7 +23,7 @@ catches schema drift offline).
 
 from __future__ import annotations
 from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
-from jsc_common.models import DEFAULT_GEMINI_MODELS, after_others, gemini_models
+from jsc_common.models import DEFAULT_GEMINI_MODELS, GEMINI_TRUST_MESSAGE, after_others, gemini_models
 
 import hashlib
 import json
@@ -93,7 +93,7 @@ class Fixture:
 @dataclass
 class ReplayResult:
     fixture_name: str
-    status: str  # 'PASS' | 'FAIL' | 'PARSE_FAIL' | 'GEMINI_UNAVAILABLE' | 'MODELS_EXHAUSTED' | 'FIXTURE_INVALID'
+    status: str  # 'PASS' | 'FAIL' | 'PARSE_FAIL' | 'GEMINI_UNAVAILABLE' | 'NOT_TRUSTED' | 'MODELS_EXHAUSTED' | 'FIXTURE_INVALID'
     model: str = ""
     duration_seconds: float = 0.0
     raw_response: str = ""
@@ -188,6 +188,7 @@ def _invoke_gemini(
         'NOT_FOUND' (gemini binary missing)
         'ARGV_TOO_LONG' (OSError E2BIG before exec — caught structurally)
         'PROMPT_TOO_LARGE' (gemini stderr matches "Prompt size exceeds")
+        'NOT_TRUSTED' (the Gemini program refuses the workspace folder)
         'AUTH_FAILED' (gemini stderr matches auth-failure signatures)
         'CAPACITY' (gemini stderr matches capacity-exhausted signatures)
 
@@ -223,7 +224,9 @@ def _invoke_gemini(
 
         err_class = ""
         stderr_low = (p.stderr or "").lower()
-        if p.returncode != 0:
+        if p.returncode == 55 or "not running in a trusted directory" in stderr_low:
+            err_class = "NOT_TRUSTED"
+        elif p.returncode != 0:
             if "prompt size exceeds" in stderr_low or "context length" in stderr_low:
                 err_class = "PROMPT_TOO_LARGE"
             elif "auth" in stderr_low or "unauthorized" in stderr_low or "401" in stderr_low or "403" in stderr_low:
@@ -291,6 +294,14 @@ def replay_fixture(
         used_model = model
         raw_stdout = stdout
         last_err_class = err_class
+        if err_class == "NOT_TRUSTED":
+            return ReplayResult(
+                fixture_name=fixture.name,
+                status=err_class,
+                model=model,
+                duration_seconds=time.monotonic() - started,
+                detail=GEMINI_TRUST_MESSAGE,
+            )
         if rc == 0 and stdout.strip():
             payload, parse_err = safe_parse_json(stdout)
             if payload is None:

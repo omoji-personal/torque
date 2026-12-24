@@ -36,6 +36,8 @@ is walked step by step. An offline test shows what Torque does with an answer, n
 - A sandbox or a production org.
 - The repairs of undo, approvals and the checks after a deploy in [alpha 25](validation-alpha25.md): they ran
   offline, against a stand-in for the Salesforce CLI.
+- `torque mask` with real documents, and its two language models on Windows and Linux
+  ([alpha 26](validation-alpha26.md)).
 - A page opened as another user (Login As), and what that user can see and edit. The attempts in
   [alpha 5](validation-alpha5.md) were blocked by the org's settings.
 - Connected mode under Antigravity, and the separate approver account, in a live session.
@@ -51,4 +53,5 @@ Alpha [2](validation-alpha2.md), [4](validation-alpha4.md), [5](validation-alpha
 [11](validation-alpha11.md), [12](validation-alpha12.md), [13](validation-alpha13.md), [14](validation-alpha14.md),
 [15](validation-alpha15.md), [16](validation-alpha16.md), [17](validation-alpha17.md), [18](validation-alpha18.md),
 [19](validation-alpha19.md), [20](validation-alpha20.md), [21](validation-alpha21.md), [22](validation-alpha22.md),
-[23](validation-alpha23.md), [24](validation-alpha24.md), [25](validation-alpha25.md).
+[23](validation-alpha23.md), [24](validation-alpha24.md), [25](validation-alpha25.md),
+[26](validation-alpha26.md).

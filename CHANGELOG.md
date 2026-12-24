@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.0.0a26 - an easier start, one-line install, a copy without personal details, an upgrade without a merge, 2026-12-24 (not published to a package index)
+
+- `torque check metadata` ends with one line that says what to look at first and that nothing was deployed; its
+  permission set finding now says what deploying the file *would* remove. Installing from source no longer prints
+  hundreds of lines of packaging warnings; the installed files are the same.
+- The first ten minutes, walked by an AI assistant in the role of someone new: the [first-run guide](docs/first-run.md)
+  now starts with uv, which brings its own Python, and shows one box at a time with what you should see. `torque demo` prints the next
+  two lines to type, and its `START-HERE.md` uses the command that started it, `torque` or `python -m torque`.
+- The optional screenshot check and prompt replay now try `gemini-4-hydrogen` then `gemini-4-neon` and explain how to trust the folder if Gemini refuses it.
+- New and optional: `torque mask copy` writes a copy of a text with names, numbers and other personal details
+  replaced, on your own computer, and `torque mask restore` puts them back into an answer. Two free language
+  models find the details; without them it writes nothing. The screen shows only counts, and every run says that
+  a person has to read the copy before an AI does. Nobody else gets a new package or a download
+  ([guide](docs/masking.md)).
+- New and optional, `torque workspace upgrade W --overlay [--dry-run]`: an upgrade without the per-file merge, beside the usual one, which stays. Shipped files are build output, kept pristine in `.torque/build/`; an unmodified one is replaced; an edited one is copied to `overlay/` (one report line) and applied back at its host path, so a local rule keeps its effect on every host. A file Torque no longer ships is removed when unchanged and kept in the overlay when edited; an edited Torque block in `AGENTS.md` is kept and copied to `overlay/floor/`. Every run saves the previous bytes of what it writes; `--overlay-rollback` restores them and removes what the run created. Hooks are reported, not written. See `docs/workspace-upgrades.md#upgrade-without-a-merge-optional`.
+- Install in one line: `pipx install` or `uv tool install` with the address of the released wheel, first in the
+  README, the first-run guide and the installation page. The demo can also be tried with `uvx`, without
+  installing. CI installs its own wheel with pipx on every system and runs the demo from it.
+- `torque logs`, `torque probes` and the browser test report now end with the same closing line as the metadata and
+  deploy checks: how many items there were, how many were looked at, and the names of the rest with the reason.
+  `logs` names each log it could not fetch or judge (with `--json` under `coverage`). `probes` names test classes,
+  classes in subfolders and public methods that got no draft; the last two were left out without a word.
+- The [comparison page](docs/competitive-landscape.md) says what Torque adds to Salesforce's own free skills and
+  plugin, and names Salesforce's rule that AI agents register (customers have until 8 March 2027).
+- More tests for what could have broken unnoticed: owner-only rights on new client and initiative folders,
+  wrong values in an initiative's records, what a check names as outside its scope, and the folder and
+  messages of Salesforce Code Analyzer.
+
 ## 2.0.0a25 - undo that checks itself, access checks that miss less, shorter instructions, a first review to try, 2026-12-22 (not published to a package index)
 
 - The [first-run guide](docs/first-run.md) covers Mac and Windows setup from

@@ -1,4 +1,4 @@
-"""Vision dispatcher — Gemini-3 vision analysis of browser-tester screenshots.
+"""Vision dispatcher for Gemini analysis of browser-tester screenshots.
 
 Used by `qa_orchestrator.dispatch_vision` to surface UI-failure findings
 the headless Playwright runner can't catch via DOM-only checks: error
@@ -32,7 +32,7 @@ Architectural constraints (discovered the hard way during v7.15.0 design):
 
 from __future__ import annotations
 from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
-from jsc_common.models import DEFAULT_GEMINI_MODELS, after_others, gemini_models
+from jsc_common.models import DEFAULT_GEMINI_MODELS, GEMINI_TRUST_MESSAGE, after_others, gemini_models
 
 import hashlib
 import json
@@ -72,7 +72,7 @@ class VisionFinding:
 @dataclass
 class VisionAnalysisResult:
     screenshot_path: str
-    status: str  # 'OK' | 'WARN' | 'ERROR' | 'GEMINI_UNAVAILABLE' | 'MODELS_EXHAUSTED' | 'PARSE_FAIL' | 'STAGING_FAIL'
+    status: str  # 'OK' | 'WARN' | 'ERROR' | 'GEMINI_UNAVAILABLE' | 'NOT_TRUSTED' | 'MODELS_EXHAUSTED' | 'PARSE_FAIL' | 'STAGING_FAIL'
     findings: list[VisionFinding] = field(default_factory=list)
     model: str = ""
     duration_seconds: float = 0.0
@@ -256,7 +256,7 @@ def _invoke_gemini(
 
     error_class is one of:
         '' (success or generic non-zero)
-        'TIMEOUT', 'NOT_FOUND', 'AUTH_FAILED', 'CAPACITY'
+        'TIMEOUT', 'NOT_FOUND', 'NOT_TRUSTED', 'AUTH_FAILED', 'CAPACITY'
 
     Closes R1 codex-R1-P2-02: distinguish auth/capacity/timeout from each
     other instead of conflating all non-zero exits as MODELS_EXHAUSTED.
@@ -275,7 +275,9 @@ def _invoke_gemini(
         )
         err_class = ""
         stderr_low = (p.stderr or "").lower()
-        if p.returncode != 0:
+        if p.returncode == 55 or "not running in a trusted directory" in stderr_low:
+            err_class = "NOT_TRUSTED"
+        elif p.returncode != 0:
             if "auth" in stderr_low or "unauthorized" in stderr_low or "401" in stderr_low or "403" in stderr_low:
                 err_class = "AUTH_FAILED"
             elif "model_capacity_exhausted" in stderr_low or "capacity" in stderr_low or "rate limit" in stderr_low or "quota" in stderr_low or "500" in stderr_low or "503" in stderr_low:
@@ -414,6 +416,14 @@ def _analyze_staged(src, staged, flow_name, profile, step_name, models, timeout_
         used_model = model
         raw_stdout = stdout
         last_err_class = err_class
+        if err_class == "NOT_TRUSTED":
+            return VisionAnalysisResult(
+                screenshot_path=str(src),
+                status=err_class,
+                model=model,
+                duration_seconds=time.monotonic() - started,
+                detail=GEMINI_TRUST_MESSAGE,
+            )
         if rc == 0 and stdout.strip():
             status, findings, parse_detail = _parse_response(stdout)
             duration = time.monotonic() - started

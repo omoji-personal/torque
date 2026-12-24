@@ -59,7 +59,8 @@ the action.
 
 Text: a first line with the scope and counts; findings grouped by component, most severe first, each with
 rule id, file, line, the problem and `Do:` the action; lessons from earlier work when the lessons package
-offers them; one line on Code Analyzer; a line with totals and what was not checked; a last line that
+offers them; one line on Code Analyzer; for errors and warnings the change did not inherit, a line
+"Look at this first" that names them; a line with totals and what was not checked; a last line that
 counts the change ([below](#not-checked)).
 
 `--json` prints the same as one object, schema version 1: [`check-metadata.schema.json`](check-metadata.schema.json).

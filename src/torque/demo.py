@@ -489,7 +489,7 @@ def _evidence(client: Path) -> dict:
     }
 
 
-def create_demo(destination: Path) -> dict:
+def create_demo(destination: Path, command: str = "torque") -> dict:
     """Create a NEW private demo directory; roll back our new directory on failure.
 
     Existing files/directories (including empty ones and symlinks) are refused.
@@ -547,10 +547,14 @@ Everything here is synthetic. No org is configured. The demo has no enforcement
 hooks. Stay in this folder and use only the local commands below. You need no
 Salesforce account or AI assistant. Nothing has been deployed or tested live.
 
-Use the terminal from setup. Check `python -m torque --version` here first.
-If it fails, replace `python` with the path to the Python that installed
-Torque. If you installed with pipx, replace `python -m torque` with `torque`.
-See [setup for Mac and Windows](https://github.com/omoji-personal/torque/blob/main/docs/first-run.md).
+Use the window from setup and check that you are in this folder: the line below
+shows a version, and the folder in front of your cursor is this one.
+
+```sh
+{command} --version
+```
+
+If it is not found, see [troubleshooting](https://github.com/omoji-personal/torque/blob/main/docs/first-run.md#troubleshooting).
 
 ## 1. Review one change
 
@@ -561,40 +565,56 @@ These files are only for comparison. Callback Window is an illustrative field na
 outside the starter project. Do not deploy the training files.
 
 ```sh
-python -m torque check metadata training/proposed --baseline training/before --analyzer off
-python -m torque check metadata training/revised --baseline training/before --analyzer off
+{command} check metadata training/proposed --baseline training/before --analyzer off
 ```
 
-Look for `access.permission-set-removes-grants` in the first report. It names
-`Preferred_Contact_Method__c`. Read the lesson about deploying a permission set.
-The revision keeps the old grant and adds the new one. The second report should
-have no findings. Neither check tells you which people can edit a field.
+Near the end, **Look at this first** names the finding. Scroll up to it: it names
+`Preferred_Contact_Method__c`. Nothing was deployed, the check only reads files. Under it stands the lesson about deploying a permission set.
+The revision keeps the old grant and adds the new one:
+
+```sh
+{command} check metadata training/revised --baseline training/before --analyzer off
+```
+
+This report says
+`No findings in scope.` near its end. Both reports also repeat lessons and name
+follow-up commands for real work: nothing to do here.
+Neither check tells you which people can edit a field.
 
 ## 2. Leave a handoff
 
-Only after you see those results, record the finding. The next two commands
-should show the new note and the test that remains open.
+Only after you see those results, record the finding, once. `Recorded` and a long
+number mean it is saved.
 
 ```sh
-python -m torque session add --workspace . --client {CLIENT} --status incomplete --check scripted --summary "Offline review kept Preferred Contact Method and added Callback Window." --not-covered "No deployment. Test that an editor can save and a read-only user cannot edit."
-python -m torque context --workspace . --client {CLIENT}
-python -m torque handoff --workspace . --client {CLIENT}
+{command} session add --workspace . --client {CLIENT} --status incomplete --check scripted --summary "Offline review: the draft would drop Preferred Contact Method. The revised file clears the warning." --not-covered "No deployment. Test that an editor can save and a read-only user cannot edit."
 ```
 
-The saved handoff under `artifacts` is the starting snapshot. Run `torque handoff`
-to see later notes. The three live criteria should still be open.
+The next two commands show the new note and the test that remains open. Both outputs
+are long: look for **Where things stand** (on a Mac, press Command-F).
+
+```sh
+{command} context --workspace . --client {CLIENT}
+{command} handoff --workspace . --client {CLIENT}
+```
+
+The saved handoff under `artifacts` is the starting snapshot and stays as it is. The
+last command above always shows the newest notes. The three live criteria should still
+be open. They belong to the original request below, not to the permission review.
+
+That is the whole first exercise. Everything from here on is optional.
 
 ## 3. Try a fresh session
 
-Optional. Open this folder in Codex, Claude Code or Antigravity CLI (`agy`).
+Open this folder in Codex, Claude Code or Antigravity CLI (`agy`).
 Confirm the Torque version in that terminal first. An assistant can send what
 it reads to its provider. Use only this fictional example.
 
-> Read START-HERE.md. Run only the local context and handoff commands in
+> Read START-HERE.md. Run only the context and handoff commands in
 > step 2 for {CLIENT}. Do not edit files, connect to Salesforce
-> or open a browser. Which permission was at risk? What was checked? Name one
-> positive and one negative user test that remain open. If the commands fail,
-> stop and show the error.
+> or open a browser. Which permission was at risk? What was checked? Which test
+> is still open for an editor, and which for a read-only user? If the commands
+> fail, stop and show the error.
 
 Check the answer. It should distinguish a local file check from a person
 saving a value and from a read-only user being prevented from editing it.
@@ -607,16 +627,19 @@ The following paths are inside `clients/{CLIENT}/`.
 2. Review `context/solution.md` and the Salesforce starter in `project/`.
 3. Compare `artifacts/sample-requests.json` with `artifacts/qa-plan.md` and
    `artifacts/evidence.json`. Local observations and unrun acceptance checks differ.
-4. Read `artifacts/handoff.md`, then record your own next decision in the journal.
+4. Read `artifacts/handoff.md`, then record your own next decision: use the
+   `session add` line from step 2 again with your own two texts in quotes.
 
-Explore a workflow and the original change record from this directory:
+Explore a workflow and the original change record. Stay in the same folder. `workflows show`
+only prints instructions for an assistant. It runs nothing, and you do not need to
+follow them here:
 
 ```sh
-python -m torque workflows show discovery
-python -m torque workflows show prep-changeset
-python -m torque workflows show qa
-python -m torque session list --workspace . --client {CLIENT}
-python -m torque change show {change['id']} --workspace . --client {CLIENT}
+{command} workflows show discovery
+{command} workflows show prep-changeset
+{command} workflows show qa
+{command} session list --workspace . --client {CLIENT}
+{command} change show {change['id']} --workspace . --client {CLIENT}
 ```
 
 For a real engagement, create a separate client and select its org explicitly.

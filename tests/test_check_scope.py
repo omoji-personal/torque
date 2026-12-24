@@ -47,6 +47,7 @@ def test_changed_from_checks_only_created_and_changed(tmp_path):
     assert not hits(r, "access.field-without-grant", "Shift__c.Edited__c")
     s = r["scope"]
     assert s["mode"] == "changed-from" and s["in_scope"] == 2 and s["unchanged_not_checked"] == 2
+    assert s["outside_the_change"] == 1                            # Outside__c only, not what the deploy left unchanged
     assert s["not_found"] == [{"type": "CustomField", "name": "Shift__c.Gone__c", "state": "Created"}]
     assert s["types_without_rules"] == {"CustomTab": 1} and s["deleted"] == [{"type": "Flow", "name": "Retired_Flow"}]
     assert hits(r, "doc.description-missing", "Shift__c.Edited__c")[0]["inherited"] is None
@@ -134,6 +135,18 @@ def test_explicit_files_are_the_scope_and_the_project_is_context(tmp_path):
     assert {f["component"]["name"] for f in r["findings"]} == {"Shift__c.Hours__c"}
     grant = hits(r, "access.field-without-grant")[0]
     assert "Shift_User under the checked folder grants it but is not in this change" in grant["action"]
+
+
+def test_a_permission_set_given_with_the_field_counts_as_its_grant(tmp_path):
+    t = Tree(tmp_path)
+    field = t.field("Shift__c", "Hours__c")
+    grants = t.permset("Shift_User", fields=["Shift__c.Hours__c"])
+    other = t.permset("Shift_Guest")
+    given = lambda *files: hits(metadata.check([str(f) for f in files], analyzer_mode="off", lessons=False),
+                                "access.field-without-grant")
+    assert given(field, grants) == []
+    [missing] = given(field, other)                                # and one without the grant is named as the place for it
+    assert "Permission sets in this change: Shift_Guest" in missing["action"]
 
 
 def test_a_file_and_a_folder_are_both_in_scope(tmp_path):
@@ -247,6 +260,17 @@ def test_a_baseline_names_only_the_ones_that_changed(tmp_path):
     after.add(f"{DEFAULT}/tabs/New.tab-meta.xml", TAB.format(""))
     assert same.check(baseline=str(before.root))["scope"]["types_without_rules"] == {}
     assert after.check(baseline=str(before.root))["scope"]["types_without_rules"] == {"CustomTab": 2}
+
+
+def test_what_only_the_baseline_has_is_named_with_and_without_rules(tmp_path):
+    before, after = Tree(tmp_path / "before"), Tree(tmp_path / "after")
+    for t in (before, after):
+        t.field("Shift__c", "Hours__c")
+    before.field("Shift__c", "Gone__c")
+    before.add(f"{DEFAULT}/tabs/Shift__c.tab-meta.xml", TAB.format(""))
+    [line] = [x for x in after.check(baseline=str(before.root))["not_checked"] if "only the baseline has" in x]
+    assert line.startswith("2 component(s)")
+    assert "CustomField:Shift__c.Gone__c" in line and "CustomTab:Shift__c" in line
 
 
 def test_a_baseline_in_another_folder_layout_changes_nothing(tmp_path):

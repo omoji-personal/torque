@@ -9,9 +9,11 @@ Salesforce workflows to follow, checks the proposed files for common mistakes
 and keeps a local record of decisions and tests. You can close the chat and
 pick up the work tomorrow, even with a different assistant.
 
-[Start on Mac or Windows](docs/first-run.md) · [Try the offline demo](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
+**New here?** [Start here, step by step](docs/first-run.md): no Salesforce login, no AI account, only made-up files.
 
-**Status** · 2.0.0a25, development alpha. Install from source. [What has been tested, and how](docs/validation.md).
+[Install and demo in short](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
+
+**Status** · 2.0.0a26, development alpha. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
 
 ## What would you ask Salesforce to do?
 
@@ -45,7 +47,7 @@ Torque compared the files and named the missing field.
 
 ```text
 warning access.permission-set-removes-grants
-This deploy removes 1 of the 2 grants the baseline has:
+Deploying this file would remove 1 of the 2 grants the baseline has:
 fieldPermissions Demo_Service_Request__c.Preferred_Contact_Method__c.
 ```
 
@@ -66,6 +68,7 @@ review. The local example above recreates the risk with different files.
 | Tool | What it helps you do | What Torque adds on this ticket |
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/memory) or [Codex](https://developers.openai.com/codex/guides/agents-md/) | Give the assistant project instructions. | Start with Salesforce guidance, retrieve the permission set lesson and resume the recorded decision in a new session. |
+| [Salesforce's skills and plugin](https://github.com/forcedotcom/sf-skills) | Build with current platform knowledge, free. The plugin stops a risky deploy. | Name the grant this file would remove. Keep the decision, the open test and the handoff for this client. [Which one for what](docs/competitive-landscape.md#what-torque-adds-to-salesforces-free-skills). |
 | [Git](https://git-scm.com/docs/git-diff) | Inspect the exact XML lines that changed. | Name the grant that the proposed file would remove and explain why it matters. |
 | [Gearset](https://docs.gearset.com/en/articles/1381749-how-to-deploy-a-new-custom-field-with-its-field-level-security-settings) | Compare and deploy fields and permissions together. | Review a local copy before packaging. Record whether the removal was intentional and which user still needs to test. |
 | [Salesforce CLI](https://developer.salesforce.com/docs/platform/salesforce-cli-reference/guide/cli_reference_project_deploy_report.html) | Check the deployment job by ID. | Read its saved result and compare supported components with the target org. Keep user acceptance open until someone tests it. |
@@ -122,19 +125,45 @@ names or error text, use `torque check result RESULT.json --counts-only`.
 
 ## Install and try the offline demo
 
-**New here?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
+**New to this?** The [step-by-step guide](docs/first-run.md) explains every line and what you should see.
+In short, with [uv](https://docs.astral.sh/uv/getting-started/installation/) (Mac, Windows or Linux; it brings the
+Python it needs):
+
+```sh
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a26/torque_salesforce-2.0.0a26-py3-none-any.whl
+```
+
+Or with [pipx](https://pipx.pypa.io/stable/installation/) and Python 3.10 or newer:
+
+```sh
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a26/torque_salesforce-2.0.0a26-py3-none-any.whl
+```
+
+Both install the last release into a folder of its own. If the terminal does not find `torque` afterwards, run
+`uv tool update-shell` or `pipx ensurepath` and open a new one. Then make a practice folder with fictional files
+and go into it:
+
+```sh
+torque demo torque-demo
+cd torque-demo
+```
+
+**Can't install uv or pipx?** [Download the current ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip),
 extract it and follow the [Mac](docs/first-run.md#mac) or
 [Windows](docs/first-run.md#windows) steps. Use Python 3.10 or newer. You
 need internet access for installation. The local exercise needs no Salesforce
 login, AI subscription or Git setup.
 
 The [first review](docs/first-run.md#review-the-change) gives you three files.
-Try the two checks below from the demo folder after setup. They work in both
-Terminal and PowerShell.
+Try the two checks below from the demo folder. They work in both Terminal and
+PowerShell. (Installed from the ZIP on Windows? Type `python -m torque` instead of `torque`.)
 
 ```sh
-python -m torque check metadata training/proposed --baseline training/before --analyzer off
-python -m torque check metadata training/revised --baseline training/before --analyzer off
+torque check metadata training/proposed --baseline training/before --analyzer off
+```
+
+```sh
+torque check metadata training/revised --baseline training/before --analyzer off
 ```
 
 The first report names the lost grant. The second keeps both field grants and
@@ -148,7 +177,7 @@ original service request and four more scenarios, see [the demo guide](docs/demo
 
 ### Install a pinned release instead
 
-The release tag `v2.0.0a25` includes the demo with the training folders above.
+The release tag `v2.0.0a26` includes the demo with the training folders above.
 For a fixed starting point, compare the printed
 commit with the revision you expect. See [installation](docs/installation.md)
 for [Windows steps](docs/installation.md#windows) and wheel verification.
@@ -156,7 +185,7 @@ for [Windows steps](docs/installation.md#windows) and wheel verification.
 ```sh
 git clone https://github.com/omoji-personal/torque.git
 cd torque
-git checkout --detach v2.0.0a25
+git checkout --detach v2.0.0a26
 git rev-parse HEAD
 python3 -m venv .venv
 .venv/bin/python -m pip install .
@@ -240,6 +269,7 @@ removing the flag resumes admission. The workflow updater remains available. See
 | QA, debug logs, browser flows and probes | `torque qa`, `logs`, `browser`, `probes`; coverage and limits depend on the configured adapter |
 | Sign a browser in without a password | `torque browser login` sends a browser tab (or a scripted browser) through the Salesforce front door with the CLI's existing authorization; the sign-in address never reaches the session, and the agent then checks the page's user. One live host-tab run so far: see [browser sign-in](docs/browser-sign-in.md) |
 | Lessons from earlier work | `torque session add --learned`, `torque lesson for`, a lessons block in `torque context` and before `torque deploy` and `torque data`; `torque lesson review` and `promote`; see [lessons](docs/lessons.md) |
+| Hide personal details from an AI (optional) | `torque mask copy` writes a copy of a text with names and numbers replaced, on your own computer; `torque mask restore` puts them back into the answer. Needs an extra install and two free language models; a person still reads every copy ([guide](docs/masking.md)) |
 | Meeting preparation and prompt contracts | Optional `torque meeting` and `ai-regression`; live model-provider behavior remains experimental |
 
 ## Optional workspace controls
@@ -321,6 +351,7 @@ previews workflow updates; applying them preserves local customizations.
 - [Windows and Antigravity](docs/validation-alpha20.md) and [guarded reads in Claude Code](docs/validation-alpha21.md)
 - [Field access and deployment checks](docs/validation-alpha22.md), [host hooks](docs/validation-alpha23.md) and [workflow generation](docs/validation-alpha24.md)
 - [Undo, access checks and shorter instructions](docs/validation-alpha25.md)
+- [First ten minutes, personal details and the upgrade without a merge](docs/validation-alpha26.md)
 
 ## Product direction
 
