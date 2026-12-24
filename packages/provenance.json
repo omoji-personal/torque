@@ -224,7 +224,7 @@
       "source_path": "packages/revert/tests/test_cli_integration.py",
       "source_sha256": "419a301f761db178871c794d498b5f8c43d5ec1810c078c9cce9d53d1f905300",
       "source_tracked": true,
-      "destination_sha256": "3bd063eb22ac3db928618ccddc17e09a69520fc538fad94263edb3f1e773f96a",
+      "destination_sha256": "6bd0e478aada8b7640f1530e4b07aec3068c65a6123ce194aefa9999b2df7f7e",
       "adapted": true
     },
     {
