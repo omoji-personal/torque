@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- When the line drops while `torque deploy` waits, the warning now names the job and the command that asks the org
+  about it (`torque revert post-deploy poll`), and says not to deploy again to find out. This happened in a real
+  org on 24 December 2026: the deploy had gone through, and that command recorded it.
+- `torque recover preview` names `torque recover run`, the command the guides use, where it still said
+  `jsc revert exec`, and reminds you of `--workspace` and `--client`.
+- The [test record](docs/validation.md) has the first run of undo and of the checks after a deploy in a real org.
+
 ## 2.0.0a26 - an easier start, one-line install, a copy without personal details, an upgrade without a merge, 2026-12-24 (not published to a package index)
 
 - `torque check metadata` ends with one line that says what to look at first and that nothing was deployed; its

@@ -305,7 +305,7 @@
       "source_path": "packages/revert/jsc_revert/revert_planner.py",
       "source_sha256": "24ef5f21c20fbafe1fe36f68c1839a15298d1a80491bd98c02aecdede3c3f449",
       "source_tracked": true,
-      "destination_sha256": "b52f8eb14edbceceaffc02b57cacdddc22ca6e972b55766b3d680b78783d8f63",
+      "destination_sha256": "371d0ee9e0c58387d51bab51b999f362f1c1f1ea44193699939bd15a2c28d189",
       "adapted": true
     },
     {
@@ -377,7 +377,7 @@
       "source_path": "packages/revert/jsc_revert/revert_capabilities.py",
       "source_sha256": "54a0081d9b2c3b49322abf6516195394a6578c043608969417a971b03b19721a",
       "source_tracked": true,
-      "destination_sha256": "3cb9854b67bea8cb45c3c243550443ec078ddb916cfef288a6d93ed2688fc641",
+      "destination_sha256": "0d80eb4e4d1bc833d2331de029d4cfa5dc44d9c44ef532ba7e82fb533f7f7d32",
       "adapted": true
     },
     {
@@ -422,7 +422,7 @@
       "source_path": "packages/revert/jsc_revert/wrappers/deploy.py",
       "source_sha256": "47bade899a92565ce12a2af9eaaefac4de44b3123d7e2bbb4b140ac31460ced9",
       "source_tracked": true,
-      "destination_sha256": "6d1ff311b50ef2f81bb05cd426ec812d1b7162c3691c9e85b4b78f74303ffcf9",
+      "destination_sha256": "b663e269a6eb5d50f93045704f44e9552fbba54047050a5d1575662a1556a666",
       "adapted": true
     },
     {
@@ -1457,7 +1457,7 @@
     {
       "path": "packages/revert/tests/test_undo_says_what_is_left.py",
       "origin": "authored for Torque continuation public product work",
-      "destination_sha256": "92697cf17d85c97911fcddecbb9b27e2b04656d307fa09c4d9e28a8c557c4035"
+      "destination_sha256": "a1c486da8f222f00eba3fb4201cc728e60799d88b6c7440659147a9cf4b6618d"
     },
     {
       "path": "packages/jsc_common/jsc_common/coverage.py",

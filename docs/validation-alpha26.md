@@ -33,7 +33,29 @@ Not verified in this release:
 - Real documents with `torque mask`. They can be harder than made-up ones; a person has to read each copy.
 - The new Gemini models with real screenshots.
 - `--overlay` on a real workspace with many local edits.
-- Undo, the checks after a deploy and the sign-in after Logout As in a real org.
+- Undo and the checks after a deploy in a real org: done after the release, see below.
+- The sign-in after Logout As in a real org.
 - Everything alpha 25 lists as not verified, except the list of Gemini models, which is current again.
 
 No package-index release and no demo readiness is claimed.
+
+## Added after the release, 24 December 2026
+
+This version then ran in a Salesforce Developer Edition org with made-up data: one object with two fields and a tab,
+one permission set and one record, all made for this. A script ran the same 20 steps from start to end and compared the
+org with its starting point.
+
+| What | Result |
+|---|---|
+| Undo of a changed field label, a permission set that had lost a right, and a tab's picture | The old state was back each time |
+| Undo after someone else had changed the same label, or edited the same field of the record | It stopped, wrote nothing and left the other person's value |
+| Undo after someone else had edited another field of the record | Our field came back, theirs stayed |
+| Undo of a value with double quotes (`6" pipe, 4" wide`) | The value came back unchanged |
+| The check before the deploy | It named the right the file would remove |
+| The check after the deploy | It saw the missing right, and named a field that was never sent as not in the org while it still compared the rest |
+| A deploy whose answer was lost, because the line dropped while Torque waited | Torque said the outcome was unknown. `torque revert post-deploy poll` read the same job in the org and recorded it as complete |
+| Object, fields, tab, rights and record at the end | The same as at the start |
+
+Everything was done as one administrator; "someone else" was the same user working past Torque with the Salesforce
+CLI. Not covered: an org that tracks source changes, flows, Apex, bulk loads, deleting, a second user, a sandbox or a
+production org, and the sign-in after Logout As.

@@ -96,7 +96,7 @@ def test_a_checkbox_is_still_restored_automatically():
 
 
 def test_the_preview_points_to_the_command_that_checks_first(world, capsys, monkeypatch):
-    """The restore line alone overrides the CLI's own conflict stop; only `revert exec` looks for later changes."""
+    """The restore line alone overrides the CLI's own conflict stop; only `torque recover run` looks for later changes."""
     snap = {**snapshot({"Name": "Old"}), "operation_type": "deploy_metadata"}
     monkeypatch.setattr(rc, "effective_capabilities", lambda m: {"automatic_revertible": True})
     monkeypatch.setattr(rp, "build_revert_command", lambda m, d: ["jsc", "deploy", "--ignore-conflicts"])
@@ -104,8 +104,10 @@ def test_the_preview_points_to_the_command_that_checks_first(world, capsys, monk
     world.preview(snap)
     out = capsys.readouterr().out
     from jsc_revert.cli import build_parser
-    shown = next(line for line in out.splitlines() if "To undo: jsc " in line).split("jsc ", 1)[1].split()
-    args = build_parser().parse_args(shown)
+    # The guides teach `torque`; `jsc` is the older name of this part.
+    shown = next(line for line in out.splitlines() if "To undo: torque recover run " in line).split("recover run ", 1)[1]
+    assert "--workspace" in shown and "--client" in shown and "jsc revert" not in out
+    args = build_parser().parse_args(["revert", "exec", *shown.split("  ")[0].split()])
     assert (args.snapshot_id, args.org, args.func.__name__) == ("synthetic-snapshot", "synthetic", "cmd_revert")
     assert "Do not run" in out
 
