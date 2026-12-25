@@ -16,11 +16,11 @@ checksums when the release publishes them ([verify a release wheel](#verify-a-re
 GitHub release into an environment of its own and put `torque` on your PATH. Use one of them:
 
 ```sh
-uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a26/torque_salesforce-2.0.0a26-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a27/torque_salesforce-2.0.0a27-py3-none-any.whl
 ```
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a26/torque_salesforce-2.0.0a26-py3-none-any.whl
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a27/torque_salesforce-2.0.0a27-py3-none-any.whl
 ```
 
 If a new terminal does not find `torque`, run `uv tool update-shell` or `pipx ensurepath` once and open another.
@@ -29,7 +29,7 @@ With uv from winget on Windows this is always needed.
 To try the demo without installing anything, start it from the same address:
 
 ```sh
-uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a26/torque_salesforce-2.0.0a26-py3-none-any.whl torque demo torque-demo
+uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a27/torque_salesforce-2.0.0a27-py3-none-any.whl torque demo torque-demo
 ```
 
 The address names one version, so it never changes under you. For a newer release, use the address of its wheel
@@ -51,7 +51,7 @@ python3 -m venv .venv
 
 Python 3.10+ is required. The core dependency is PyYAML. macOS, Linux, and Windows
 are all exercised by the CI matrix (`.github/workflows/validate.yml`); see the
-[alpha 26 validation record](validation-alpha26.md) for the latest tagged run,
+[alpha 27 validation record](validation-alpha27.md) for the latest tagged run,
 and the [alpha 20 record](validation-alpha20.md) for earlier Windows limitations.
 The demo path must be new and outside the checkout.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0a27 - what to do when the line drops during a deploy, fewer stops on a busy computer, a corrected comparison page, 2026-12-25 (not published to a package index)
 
 - When the line drops while `torque deploy` waits, the warning now names the job and the command that asks the org
   about it (`torque revert post-deploy poll`), and says not to deploy again to find out. This happened in a real
