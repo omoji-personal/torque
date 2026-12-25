@@ -13,20 +13,21 @@ Torque can pursue an excellent public product by making the daily Salesforce con
 Start with Salesforce's own [skills and plugin](https://github.com/forcedotcom/sf-skills) for building. They are free
 and updated almost every week. The plugin (2.11.0) installs in Claude Code and, in beta, in Codex. In both it brings
 hooks: a safety stop before a production deploy and a check of Apex before a deploy. In Claude Code it also stops raw
-data writes until the matching skill has run; in Codex [that part only advises](https://github.com/forcedotcom/sf-skills/blob/main/plugins/builder/salesforce-development/docs/configuration.md).
+data writes, unless you change the setting, until the matching skill has run; in Codex [that part only advises](https://github.com/forcedotcom/sf-skills/blob/main/plugins/builder/salesforce-development/docs/configuration.md).
 Torque's own gate runs in Claude Code and Antigravity, not in Codex.
 
 One example shows the difference. The [permission set skill](https://github.com/forcedotcom/sf-skills/blob/main/skills/platform-permission-set-generate/SKILL.md)
-now tells the assistant to read the current definition first, because a save replaces all of it. That is advice, and
-it depends on the assistant following it. `torque check metadata` compares the two files and names the access that
-would be lost, whoever or whatever wrote them.
+tells the assistant to read the current definition first, because a save replaces all of it, to drop nothing
+unasked, to show the result, and to check it after saving. That is good advice, and it depends on the assistant
+following it. `torque check metadata` compares the file with a copy from before the change, counts the permissions it
+would take away and names up to five per permission set, whoever or whatever wrote it.
 
 | You need | Use |
 | --- | --- |
 | Current platform knowledge, code and metadata generation, a guided build | Salesforce's skills and plugin |
-| A named list of the access, fields or settings a proposed file would drop, before the deploy | Torque |
-| A comparison of what a deploy left in the org with the files you sent | Torque |
-| Decisions, open tests and a handoff per client that the next person or another assistant can pick up | Torque |
+| A warning before the deploy, with names, when a file would take permissions out of a permission set or labelled sections off a page | Torque |
+| A comparison of what a deploy left in the org with the files you sent, for the types it supports | Torque |
+| Decisions, open tests and a handoff per client, for the next person or another assistant | Torque |
 
 They do different jobs. Using both side by side was not tested with plugin 2.11.0.
 
@@ -36,25 +37,32 @@ Software that acts as an AI agent in Salesforce has to register. From when depen
 
 | Who | Register by |
 | --- | --- |
-| Customers who buy or renew on or after 8 December 2026, for personal agents (each works for one person) | 8 March 2027 |
-| The same customers, for enterprise agents (they work for the organization) | 90 days after Salesforce gives notice that they can be registered |
-| All other customers whose agents use Salesforce's APIs | their next renewal, or earlier if they want |
+| Customers who buy new subscriptions or renew on or after 8 December 2026, for personal agents (each works for one person) | 8 March 2027 |
+| The same customers, for enterprise agents (they work for the organization) | 90 days after Salesforce's notice, by email or in the release notes, that this is possible |
+| All other customers whose agents use Salesforce's APIs | their next renewal, when they also move their connections; earlier if they want |
 | Anyone who uses the Salesforce MCP Server or the Metadata Grounding MCP Server | required for using it, whatever the contract date |
 
 This is what Salesforce's [product terms](https://help.salesforce.com/s/articleView?id=000365440&language=en_US&type=1)
 and its [help article on agent actions](https://help.salesforce.com/s/articleView?id=005360285&language=en_US&type=1)
-say. The two differ on hosted MCP servers released before 8 December 2026: the terms give their customers until 8 December
-2027 to move to a newer one, the article already asks for registration. [Salesforce's announcement of 2 December](https://www.salesforce.com/news/stories/agents-pricing-packaging-update/)
-does not mention buying or renewing at all. It says that every agent registers and identifies itself, whichever way it
-connects, and gives everyone until 8 March 2027 for the personal agents they already use.
+say. [Salesforce's announcement of 2 December](https://www.salesforce.com/news/stories/agents-pricing-packaging-update/)
+says that every agent registers and identifies itself on every request, whichever way it connects. It names 8 March 2027
+too, but not the condition about buying or renewing. The product terms say which customers that date applies to.
 
-According to the announcement, eligible editions include a monthly allowance for personal agents, nothing is counted or charged yet, and
-Salesforce gives at least 30 days' written notice before that starts. Building and testing in sandboxes, scratch orgs and
-Developer Edition orgs stays free.
+For older MCP servers hosted by Salesforce the pages do not agree. The terms exempt customers on servers released before
+8 December 2026 and give them until 8 December 2027 to move. The article says that generally available servers released
+before December 2026 need registration and are retired in December 2027. A
+[notice of 23 December](https://help.salesforce.com/s/articleView?id=005471176&language=en_US&type=1) says that
+existing connections through an External Client App with the `mcp_api` scope work until 8 December 2027. Plan to register
+and switch before then.
+
+Salesforce does not count agent actions yet and gives at least 30 days' written notice before it starts. From then on
+personal agents share a monthly allowance in the [editions that include one](https://help.salesforce.com/s/articleView?id=platform.aif_billing.htm&language=en_US&type=5),
+and enterprise agents use paid Flex Credits from their first action. Agent actions in sandboxes, scratch orgs and
+Developer Edition orgs are not counted.
 
 Salesforce's help names [Claude Code and Codex](https://help.salesforce.com/s/articleView?id=platform.headless_toolkit_app_third_party_agents.htm&language=en_US&type=5)
-among its examples of outside agents, and calls software an agent when a language model
-[decides which API requests to make](https://help.salesforce.com/s/articleView?id=platform.headless_toolkit_app_meter_third_party_agents.htm&language=en_US&type=5).
+among its examples of outside agents. It calls software an agent when a language model works toward a goal and
+[decides which API requests to make or which MCP tools to use](https://help.salesforce.com/s/articleView?id=platform.headless_toolkit_app_meter_third_party_agents.htm&language=en_US&type=5).
 Neither page mentions an assistant that runs the Salesforce CLI under your own login. Do not take that as an exemption.
 Torque does not register anything and does not present itself to Salesforce as an agent. Salesforce also writes that its
 terms do not allow an agent to be presented as an ordinary integration to avoid registering. Ask your Salesforce contact
@@ -156,9 +164,9 @@ there may be more.
 
 | Tool | What its own pages say | Overlap and implication for Torque |
 |---|---|---|
-| [SF Compound Engineering](https://github.com/divingsbysangam/salesforce-compound-engineering-plugin) | A free plugin for Claude Code, Cursor, Codex and others, version 4.1.2 (November 23, 2026). It plans, builds, reviews, keeps what a job taught, and writes a [handoff](https://github.com/divingsbysangam/salesforce-compound-engineering-plugin/blob/main/skills/sf-work/references/handoff/references/create.md) that can cover decisions, rejected alternatives, current state, open work and the checks that were run; in a temporary folder unless you name another place. | The closest to Torque's handoff and lessons. None of these ideas is Torque's alone. Torque's own form is one folder per client, in which the record of decisions, open work and checks, as they were reported, grows from session to session. |
-| [mtdt](https://github.com/mtdt-io/mcp) | A hosted service with free and paid plans. Its MCP server, [part of the Pro and Team plans](https://mtdt.io/product/ai-and-mcp), lets Claude Code, Codex, Cursor and others compare, check, validate and deploy metadata, with work items. A deployment can take a [snapshot of the target first and roll back to it](https://docs.mtdt.io/blog/salesforce-deployment-rollback/), and [one record can be restored field by field](https://mtdt.io/product/backup-and-restore) from a backup in PostgreSQL. | Undo is not Torque's alone, neither for a metadata deploy nor for a single record. Torque runs on your computer without a service account. It can take back only changes made through it, and only those whose earlier state it saved: deploys of named components and supported record changes. It is not a backup. |
-| [sf-preflight](https://github.com/visparashar/sf-preflight) | Free. It compares a change to fields, flows, Apex, rules or permissions with the base branch in Git, finds what the change would touch, including access taken away and the parts that need it, and proposes rollbacks as a pull request; [it deploys nothing](https://github.com/visparashar/sf-preflight/blob/main/docs/AI_AGENTS.md). Version 0.14.0 (October 17, 2026). | Finding access that a change takes away is not Torque's alone, and sf-preflight also names what depends on it. Torque compares with a copy retrieved from the org before the change. Not tried together. |
+| [SF Compound Engineering](https://github.com/divingsbysangam/salesforce-compound-engineering-plugin) | A free plugin for Claude Code, Cursor, Codex and others, version 4.1.2 (November 23, 2026). It plans, builds, reviews, keeps what a job taught, and writes a [handoff](https://github.com/divingsbysangam/salesforce-compound-engineering-plugin/blob/main/skills/sf-work/references/handoff/references/create.md) that can cover decisions, rejected alternatives, current state, open work and the checks that were run; in a temporary folder unless you name another place. | Like Torque it writes handoffs and keeps lessons, so neither idea is Torque's alone. Torque's own form is one folder per client, in which the record of decisions, open work and checks, as they were reported, grows from session to session. |
+| [mtdt](https://github.com/mtdt-io/mcp) | A hosted service with free and paid plans. Its MCP server, [part of the Pro and Team plans](https://mtdt.io/product/ai-and-mcp), lets Claude Code, Codex, Cursor and others compare, check, validate and deploy metadata, with work items. A deployment can take a [snapshot of the target first and roll back to it](https://docs.mtdt.io/blog/salesforce-deployment-rollback/), and [one record can be restored field by field](https://mtdt.io/product/backup-and-restore) from a backup in PostgreSQL. | Undo is not Torque's alone, neither for a metadata deploy nor for a single record. Torque runs on your computer without a service account. It can take back only changes made through it, and only when it saved what that needs, for example the state before and after a deploy of named components, the earlier values of an updated record, or the ID of a record it created. It is not a backup. |
+| [sf-preflight](https://github.com/visparashar/sf-preflight) | Free. It compares a change to fields, flows, Apex, rules or permissions with the base branch in Git, finds what the change would touch, including access taken away and the parts that need it, and [plans a partial rollback](https://github.com/visparashar/sf-preflight/blob/v0.14.0/docs/INCIDENTS.md) that it can apply to your local files; you send the pull request, [it deploys nothing](https://github.com/visparashar/sf-preflight/blob/main/docs/AI_AGENTS.md). Version 0.14.0 (October 17, 2026). | Finding access that a change takes away is not Torque's alone, and sf-preflight also names what depends on it. Torque compares with a folder you supply, usually retrieved from the org before the change. Not tried together. |
 
 The differentiator to evaluate is the assembled experience: a consultant carries
 business requirements, choices, actual observations and next actions across clients,
