@@ -85,7 +85,7 @@ def execute_revert(
     """Execute a revert. Returns wrapper exit code or EXIT_* sentinel."""
     org = org_detect.resolve_org(target_org)
     if org is None:
-        print(f"error: cannot resolve org {target_org!r}", file=sys.stderr)
+        print(org_detect.unresolved(target_org), file=sys.stderr)
         from .wrappers._common import release_after_resolution_failure
         release_after_resolution_failure(target_org)
         return EXIT_ORG_RESOLUTION_FAILED

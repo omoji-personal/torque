@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.0.0a27 - what to do when the line drops during a deploy, fewer stops on a busy computer, a corrected comparison page, 2026-12-25 (not published to a package index)
+
+- When the line drops while `torque deploy` waits, the warning now names the job and the command that asks the org
+  about it (`torque revert post-deploy poll`), and says not to deploy again to find out. This happened in a real
+  org on 24 December 2026: the deploy had gone through, and that command recorded it.
+- Undo and the commands that change something wait up to 60 seconds for each answer that confirms the org, not 10. On a
+  busy computer they stopped, with nothing changed, although the org was there.
+- When the Salesforce CLI gives no usable answer about the org, undo and the commands that change something say so,
+  say that nothing was changed, and that the same line can be run again. It read like a wrong alias or a lost sign-in.
+  Resuming or cancelling a deploy says instead that the earlier deploy may still be running.
+- `torque recover preview` names `torque recover run`, the command the guides use, where it still said
+  `jsc revert exec`, and reminds you of `--workspace` and `--client`.
+- The [comparison page](docs/competitive-landscape.md) was read against every maker's own pages again. Gearset, Copado,
+  Elements.cloud and Salto now work with your own coding assistant, and three tools for the same kind of work as
+  Torque are new on it: SF Compound Engineering, mtdt and sf-preflight.
+- Corrected on that page: Salesforce's rule that AI agents register depends on when a customer buys or renews. The text
+  in 2.0.0a26 gave 8 March 2027 without saying which customers that date applies to. The page also says now that
+  Salesforce's plugin stops raw data writes in Claude Code only, says more exactly what Torque's own check and undo
+  cover, and is fairer to Gearset, SF Compound Engineering, mtdt and sf-preflight.
+- The [test record](docs/validation.md) has the first run of undo and of the checks after a deploy in a real org.
+
 ## 2.0.0a26 - an easier start, one-line install, a copy without personal details, an upgrade without a merge, 2026-12-24 (not published to a package index)
 
 - `torque check metadata` ends with one line that says what to look at first and that nothing was deployed; its

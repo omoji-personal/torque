@@ -163,3 +163,42 @@ def test_base_edition_authority_does_not_establish_developer(monkeypatch):
     info=od.resolve_org("client-test",3)
     assert info.organization_type=="Base Edition"
     assert info.is_sandbox is False and info.is_production is True
+
+
+def test_an_org_that_does_not_answer_is_named_as_that(monkeypatch, capsys):
+    """A dropped connection looked like a wrong alias or a lost sign-in, and nothing said that no change was sent."""
+    from jsc_revert import cli
+    from jsc_revert.wrappers import data_update
+    monkeypatch.setattr(od, "resolve_org", lambda *a, **kw: None)
+    update = SimpleNamespace(target_org="client-test", sobject="Synthetic__c", record_id="a00000000000001AAA", values="Name=x")
+    show = SimpleNamespace(org="client-test", limit=1)
+    for run, args in ((data_update.run, update), (cli.cmd_revert_show, show)):
+        assert run(args) != 0
+        said = capsys.readouterr().err
+        assert "'client-test'" in said and "no usable answer" in said and "Nothing was changed" in said
+        assert "run the same line again" in said and "FROM Organization" in said and "org display" not in said
+
+
+def test_a_busy_computer_gets_time_to_answer(monkeypatch):
+    """Answers took up to 11 seconds on a busy Mac on 24 December 2026, and the limit was 10: the command stopped."""
+    from jsc_common import org_classify
+    limits = []
+    def run(argv, **kwargs):
+        limits.append(kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout=json.dumps(envelope({"id": ID18}) if "display" in argv else authority()))
+    monkeypatch.setattr(subprocess, "run", run)
+    assert od.resolve_org("client-test") is not None
+    org_classify.is_production_target("client-test", policy="cli_live_first", env={})
+    assert len(limits) == 4 and min(limits) >= 60
+
+
+@pytest.mark.parametrize("name", ["deploy_resume", "deploy_abort"])
+def test_a_command_about_an_earlier_deploy_does_not_say_that_nothing_was_changed(monkeypatch, capsys, name):
+    """That deploy may still be running, so "Nothing was changed" could be read as if it had not happened."""
+    import importlib
+    wrapper = importlib.import_module(f"jsc_revert.wrappers.{name}")
+    monkeypatch.setattr(od, "resolve_org", lambda *a, **kw: None)
+    assert wrapper.run(SimpleNamespace(target_org="client-test", job_id="0Af000000000001AAA", wait=33)) != 0
+    said = capsys.readouterr().err
+    assert "Nothing was changed" not in said and "This command changed nothing" in said
+    assert "0Af000000000001AAA" in said and "may still be running" in said and "run the same line again" in said

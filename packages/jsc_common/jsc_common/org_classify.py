@@ -31,7 +31,7 @@ def is_production_target(alias: str, *, policy: str, env=os.environ,
             verdict = None  # Retained offline seam; unknown still cannot grant a bypass.
         else:
             from jsc_revert.org_detect import resolve_org
-            info = resolve_org(alias, timeout_seconds=10)
+            info = resolve_org(alias)
             verdict = None if info is None else info.is_production
     except Exception:
         verdict = None

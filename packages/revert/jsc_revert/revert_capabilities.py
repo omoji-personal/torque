@@ -155,7 +155,7 @@ def _forensic_recovery_path(operation_type: str) -> str:
             "metadata-before bytes. v7.17.0 planner does not implement "
             "revert-of-revert (the 'Other ops' fallthrough returns None for "
             "operation_type='revert'). Manual recovery: load the revert "
-            "snapshot's manifest, find parent_snapshot_id, and `jsc deploy "
+            "snapshot's manifest, find parent_snapshot_id, and `torque deploy "
             "--source-dir <parent>/metadata-before` directly."
         ),
         "data_record_delete": (
@@ -169,7 +169,7 @@ def _forensic_recovery_path(operation_type: str) -> str:
             "Quick-deploy promotion captured only the validation job's expected component "
             "list (payload.expected_components) — not metadata-before bytes. Manual revert: "
             "(a) review expected_components for the impacted metadata types; (b) retrieve "
-            "the prior production state from an earlier snapshot or git tag; (c) `jsc deploy` "
+            "the prior production state from an earlier snapshot or git tag; (c) `torque deploy` "
             "that earlier state. Before promotion, run `sf project retrieve start "
             "--metadata <Type:Name> --target-org <alias> --target-metadata-dir <baseline> --unzip --json` "
             "for every validated component and verify the saved files. This is a manual "
@@ -351,7 +351,7 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
             "automatic_revertible": REVERTIBLE_FALSE,
             "manual_recovery_path": (
                 "No before-state was captured for this deploy, so there is "
-                "nothing to redeploy and `jsc revert exec` will refuse. "
+                "nothing to redeploy and `torque recover run` will refuse. "
                 + why
                 + " Recover manually: identify the changed components from "
                 "payload.selectors and the deploy result, retrieve their current "
@@ -426,7 +426,7 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
         return {
             "automatic_revertible": REVERTIBLE_BEST_EFFORT,
             "manual_recovery_path": (
-                "Best-effort automatic revert: `jsc data undelete` runs anonymous "
+                "Best-effort automatic revert: `torque data undelete` runs anonymous "
                 "Apex `undelete [SELECT Id FROM <obj> WHERE Id = :rid ALL ROWS]` to "
                 "restore the soft-deleted record from the Recycle Bin. If the "
                 "undelete fails (record purged from the Recycle Bin, or the 15-day "

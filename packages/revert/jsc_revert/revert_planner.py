@@ -19,7 +19,7 @@ def preview(snapshot_id: str, target_org: str) -> int:
     """Print revert plan for snapshot WITHOUT executing. Returns 0 / 1."""
     org = org_detect.resolve_org(target_org)
     if org is None:
-        print(f"error: cannot resolve org {target_org!r}", file=sys.stderr)
+        print(org_detect.unresolved(target_org), file=sys.stderr)
         return 1
     try:
         snap_dir, m = mf.load_by_id(org.org_id_short, org.alias, snapshot_id)
@@ -67,7 +67,7 @@ def preview(snapshot_id: str, target_org: str) -> int:
 
     if rc.get("automatic_revertible") is False:
         print(f"\n  ⚠️  This operation is NOT automatically revertible.")
-        print(f"     Use the manual recovery guidance above. `jsc revert exec` will refuse.")
+        print(f"     Use the manual recovery guidance above. `torque recover run` will refuse.")
         return 0
 
     # Build the revert command
@@ -76,22 +76,22 @@ def preview(snapshot_id: str, target_org: str) -> int:
         print(f"\n  No revert plan defined for operation_type {m['operation_type']}.")
         return 0
 
-    print(f"\n  To undo: jsc revert exec {snapshot_id} --org {target_org}")
+    print(f"\n  To undo: torque recover run {snapshot_id} --org {target_org}  (and the --workspace and --client you used here)")
     print(f"  It runs: {' '.join(revert_cmd)}")
     if m["operation_type"] == "deploy_metadata":
-        print("  Do not run that second line yourself: only `revert exec` first looks for changes made since the deploy.")
+        print("  Do not run that second line yourself: only `torque recover run` first looks for changes made since the deploy.")
 
     from .revert_executor import NOTHING_TO_UNDO, still_filled
     blank = still_filled(m)
     if blank:
         print(f"  Not undone: {', '.join(blank)}, blank before the change. Clear by hand in Salesforce.")
     if m.get("snapshot_status") in NOTHING_TO_UNDO:
-        print(f"  This snapshot is marked {m['snapshot_status']}: `revert exec` will refuse without --force.")
+        print(f"  This snapshot is marked {m['snapshot_status']}: `torque recover run` will refuse without --force.")
     if m["operation_type"] == "data_record_update":
         may_force, problem = stale_detector.record_changes(m, target_org)
         if problem:
             print(f"  {problem[0].upper()}{problem[1:]}.")
-            print(f"  `revert exec` will refuse{' without --force' if may_force else ''}.")
+            print(f"  `torque recover run` will refuse{' without --force' if may_force else ''}.")
 
     # Drift check for metadata operations
     if m["operation_type"] == "deploy_metadata":

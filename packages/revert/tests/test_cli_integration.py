@@ -84,7 +84,7 @@ def main() -> int:
     # ── F-CLI-6: revert show against unresolvable org → exit 1 + diagnostic ─
     code, out, err = _run_cli(["revert", "show", "--org", "no-such-org-xyz-deadbeef"])
     check("F-CLI-6 revert show with unresolvable org exits 1", code == 1)
-    check("F-CLI-6b error mentions cannot resolve", "cannot resolve" in err.lower())
+    check("F-CLI-6b error says the org gave no answer and nothing was changed", "no usable answer" in err and "Nothing was changed" in err)
 
     # ── F-CLI-7: e2e mint via intent_marker → cli show → cli revoke ──────
     # This verifies cli + intent_marker integrate (using temp client workspace so we don't

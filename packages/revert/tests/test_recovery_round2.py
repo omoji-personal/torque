@@ -78,7 +78,10 @@ def test_real_pending_shapes_queue_exact_job(context, monkeypatch, capsys, async
     assert len(calls) == (1 if async_mode else 2)
     entries = post_deploy_polling._load_entries(next(context.rglob('queue.jsonl')))
     assert entries[0]['job_id'] == JOB and JOB in post_deploy_polling.report_command(entries[0])
-    assert 'may still be running' in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert 'may still be running' in said
+    # The line names the job and the command that asks about it, so nobody deploys a second time to find out.
+    assert JOB in said and 'torque revert post-deploy poll --target-org synthetic-org' in said
     # Poll the real queued snapshot through report and preserve unknown readiness.
     monkeypatch.setattr(post_deploy_polling, '_iso_now', lambda **kw: '2099-01-01T00:00:00Z')
     monkeypatch.setattr(tool_launch, 'run', lambda *a, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(SUCCESS), stderr=''))

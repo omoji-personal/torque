@@ -227,7 +227,9 @@ def run(args: argparse.Namespace) -> int:
                 print("Deployment succeeded, but post-deployment capture failed; do not retry the write.", file=sys.stderr)
         if snapshot_status == 'pending_finalize_required' or (not deploy_id and exit_code == -1):
             print('warning: deploy outcome is unknown; the server-side deploy may still be running. '
-                  'Inspect deployment status in the org before retrying.', file=sys.stderr)
+                  + (f'Do not deploy again to find out. Ask the org about this job ({deploy_id}): torque revert '
+                     f'post-deploy poll --target-org {args.target_org}  (and the --workspace and --client you used here)'
+                     if deploy_id else 'Inspect deployment status in the org before retrying.'), file=sys.stderr)
         ctx.set_revert_capabilities()
         ctx.save()
         deploy_stage.cleanup(ctx.manifest)

@@ -37,6 +37,8 @@ class OrgInfo(NamedTuple):
 
 NON_PROD_EDITIONS = {"Developer Edition"}
 _ORG_ID = re.compile(r"00D[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?\Z")
+# One Salesforce CLI answer usually takes a second; on a busy computer it can take more than ten.
+ANSWER_SECONDS = 60
 _ORG_QUERY = "SELECT Id, IsSandbox, OrganizationType FROM Organization"
 
 
@@ -59,7 +61,7 @@ def _valid_id(value) -> bool:
     return isinstance(value, str) and bool(_ORG_ID.fullmatch(value))
 
 
-def resolve_org(target_org: str, timeout_seconds: int = 10) -> OrgInfo | None:
+def resolve_org(target_org: str, timeout_seconds: int = ANSWER_SECONDS) -> OrgInfo | None:
     """Resolve the explicit target; unavailable or conflicting authority is unknown.
 
     Org display supplies the instance URL and authenticated org ID. The bounded
@@ -104,6 +106,21 @@ def resolve_org(target_org: str, timeout_seconds: int = 10) -> OrgInfo | None:
         organization_type=edition, identity_source="Organization query",
         username=display.get('username') if isinstance(display.get('username'), str) else '',
     )
+
+
+def unresolved(target_org: str, earlier_deploy: str = "") -> str:
+    """What to say when resolve_org() gave None. Every caller stops there, before it sends a change.
+
+    `earlier_deploy` is the job a command is about, when it resumes or cancels one that may still be running.
+    """
+    changed = (f"This command changed nothing; the deploy you started earlier ({earlier_deploy}) may still be running."
+               if earlier_deploy else "Nothing was changed.")
+    # The Organization query prints no credential (`sf org display` printed the access token before
+    # Salesforce CLI 2.136.8).
+    return (f"error: cannot confirm which org {target_org!r} is: the Salesforce CLI gave no usable answer. "
+            f"{changed} If the connection dropped, run the same line again. If it keeps failing, check the sign-in: "
+            '`sf data query --query "SELECT Id, Name, IsSandbox, OrganizationType FROM Organization" '
+            f"--target-org {target_org}`")
 
 
 def classify_org_type(alias: str, instance_url: str = "", login_url: str = "", *,
