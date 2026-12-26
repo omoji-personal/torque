@@ -299,6 +299,9 @@ def test_folder_variants_resolve_each_absolute_path_only_once(w, monkeypatch):
         return realpath(path, *args, **kwargs)
 
     monkeypatch.setattr(os.path, "realpath", trace)
+    # This counts lookups, not seconds: about 10,700, too many for the time limit on a slow Windows disk.
+    # The time limit has its own tests in test_gate_alpha13.py.
+    monkeypatch.setattr(gate, "GATE_TIME_BUDGET", 300.0)
     assert judge(w, command, "project") == (True, "")
     assert visits and len(visits) == len(set(visits))
 

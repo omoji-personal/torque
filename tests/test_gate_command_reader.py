@@ -496,9 +496,12 @@ def test_reader_through_both_hook_adapters(w, monkeypatch, capsys, command, allo
     monkeypatch.setattr(sys, "stdin", io.StringIO(event))
     assert gate.main() == expected
     capsys.readouterr()
-    call = {"name": "run_command", "args": {"CommandLine": command, "Cwd": str(w)}}
-    payload = json.dumps({"toolCall": call, "workspacePaths": [w.as_posix()], "conversationId": "c1", "stepIdx": 1})
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload.encode()), encoding="utf-8"))
-    assert agy.main() == 0
-    # Antigravity still asks for its own permission when Torque lets a shell call through.
-    assert json.loads(capsys.readouterr().out)["decision"] == ("ask" if allowed else "deny")
+    # Antigravity runs PowerShell on Windows, where a backtick continues a line: both shells, on every system.
+    for shell, line in (("Bash", command), ("PowerShell", command.replace("\\\n", "`\n"))):
+        monkeypatch.setattr(agy, "SHELL_TOOL", shell)
+        call = {"name": "run_command", "args": {"CommandLine": line, "Cwd": str(w)}}
+        payload = json.dumps({"toolCall": call, "workspacePaths": [w.as_posix()], "conversationId": "c1", "stepIdx": 1})
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload.encode()), encoding="utf-8"))
+        assert agy.main() == 0
+        # Antigravity still asks for its own permission when Torque lets a shell call through.
+        assert json.loads(capsys.readouterr().out)["decision"] == ("ask" if allowed else "deny"), shell
