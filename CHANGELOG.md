@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.0.0a28 - build-only mode reads a command to the end or stops it, 2026-12-26 (not published to a package index)
+
+- **If you use build-only or connected mode, update.** In every published version up to 2.0.0a27, the check of
+  build-only mode could miss an org command, a change or a deletion included, when it was handed to another program as
+  text or its options were written in an unusual way. Torque then said nothing. The command ran if your AI program
+  allowed it and the Salesforce CLI on that computer was signed in to the org. We found this in our own review and
+  know of no case where it happened. Connected mode refused these org changes or asked first, with the few exceptions
+  named below.
+- **Connected mode asks about one more thing.** A web request that can change data (`curl`, `wget`, HTTPie) now gets a
+  question when the command does not show the address it goes to, for example because it is in a variable. Until now it
+  ran without one, and could change an org if the session held an access token. The
+  [guide](docs/ai-access.md#what-it-cannot-stop) says what the gate still cannot see. A token in the session's
+  environment is the real key: start the session without one.
+- **Check which version your workspace runs.** The workspace's hook names the Python it runs with, so a new version
+  installed in another place does not change it. `torque doctor` and `torque workspace upgrade` now say when the hook
+  still runs another version, and `torque workspace upgrade PATH --move-hook` points it at the one you are using
+  ([guide](docs/workspace-upgrades.md#when-the-gate-still-runs-an-older-torque)).
+- Build-only mode now reads a command handed over as text as the command it is, for every shell, for programs it does
+  not know, in code given to an interpreter and in a line for `crontab`. An option counts the same however it is
+  written. This also closes ways to read or write `clients/` and Torque's own files that the check missed.
+- What it cannot read completely, it stops: a program whose name is only known when the line runs, a download sent
+  into a shell, a deletion or a move with an unknown target, a web request that can change data at an address the
+  command does not show. Deleting or moving the whole workspace is stopped too. The guide shows
+  [how to write such a line](docs/ai-access.md#when-a-harmless-command-is-stopped).
+- It also stops CumulusCI and other command-line tools that reach an org on their own, and a web request with `curl`
+  and similar programs to a Salesforce address.
+- Ordinary work passes as before, and some of it that was stopped by mistake now passes: long commands, commit
+  messages and searches that mention an org command, and cleaning up named folders under `project/`.
+- Connected mode refuses two more kinds of command that it let through without a question until now: a deploy that only
+  looked like a trial run, and a REST call that only looked like a read.
+- Build-only mode is still a best-effort check, not a sandbox ([what it cannot stop](docs/ai-access.md#what-it-cannot-stop)).
+  It reads the command that starts a file, not the file. The safest place for it is an account that holds no sign-in
+  to a client's org.
+
 ## 2.0.0a27 - what to do when the line drops during a deploy, fewer stops on a busy computer, a corrected comparison page, 2026-12-25 (not published to a package index)
 
 - When the line drops while `torque deploy` waits, the warning now names the job and the command that asks the org

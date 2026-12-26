@@ -206,6 +206,8 @@ def build_parser() -> argparse.ArgumentParser:
                               "records the packaged text it was compared with; writes only the manifest")
     upgrade.add_argument("--no-hook", action="store_true",
                          help="in a build-only workspace, do not add a missing gate hook")
+    upgrade.add_argument("--move-hook", action="store_true",
+                         help="point the gate hook at this installation when it still runs another one's Torque")
     upgrade.add_argument("--overlay", action="store_true",
                          help="optional: no per-file merge; shipped files are replaced, a local edit is copied to "
                               "overlay/ and stays in force at its path (docs/workspace-upgrades.md)")
@@ -1018,10 +1020,17 @@ def _upgrade(args: argparse.Namespace) -> int:
         # In full mode the hook is the owner's choice (init and `ai-access full` add it): a missing one is
         # reported, and Torque's own shell-form entry is converted to exec form.
         report["hooks"] = permissions.wire_gate_hooks(root, check=args.check, add=False)
+    if args.move_hook and not args.check and mode != "connected":
+        report["hooks_moved"] = permissions.move_gate_hooks(root)
+    report["other_gates"] = permissions.other_gates(root)
     if args.json:
         _print_json(report)
     else:
         print(_upgrade_summary(report, args.path, mode))
+        for path in report.get("hooks_moved", []):
+            print(f"The gate in {path} now runs this Torque, {__version__}.")
+        for line in _other_gate_lines(root, mode):
+            print(line)
     return 3 if any(row["status"] == "failed" for row in report.get("hooks", [])) else 0
 
 
@@ -1051,6 +1060,8 @@ def _overlay_upgrade(args: argparse.Namespace) -> int:
         _print_json(report)
     else:
         print(overlay.summary(report, args.path))
+        for line in _other_gate_lines(root, report["mode"]):
+            print(line)
         rows = report.get("hooks", [])
         hooks = _hook_lines(rows, report["mode"], args.path)
         if hooks:
@@ -1148,6 +1159,23 @@ def _floor_line(row: dict, check: bool) -> str:
         "changed_during_update": "Not changed: AGENTS.md changed while the upgrade ran; run it again.",
     }
     return lines.get(row["status"], f"AGENTS.md: {row['status']}.")
+
+
+def _other_gate_lines(root, mode: str) -> list[str]:
+    """One line for each gate hook that still runs another version of Torque, with the way to change it."""
+    from . import permissions
+    lines = []
+    for row in permissions.other_gates(root):
+        text = (f"The gate for {row['host']} still runs Torque {row['version']} ({row['python']}), not this "
+                f"{__version__}. ")
+        if mode == "connected":
+            text += "The owner points it here with `torque approval permissions --write --with-hooks`."
+        elif row["movable"]:
+            text += "Point it here with " + ws.command_text(["torque", "workspace", "upgrade", str(root), "--move-hook"]) + "."
+        else:
+            text += f"You wrote that entry in {row['path']}, so change its interpreter yourself: {sys.executable}"
+        lines.append(text)
+    return lines
 
 
 def _hook_lines(rows: list[dict], mode: str, path: str = ".") -> list[str]:
@@ -1831,6 +1859,8 @@ def _doctor(args: argparse.Namespace) -> int:
     wire = ws.command_text(["torque", "workspace", "ai-access", access["mode"] if access else "full",
                             "--path", str(args.workspace or ".")])
     claude_entry = json.dumps(access["hook"]["recommended_entry"], ensure_ascii=False) if access else ""
+    if access:
+        report["next_actions"] += _other_gate_lines(Path(access["governing_workspace"]), access["mode"])
     if access and access["mode"] == "build-only":
         hook = access["hook"]
         if not hook["verified"]:
@@ -2320,7 +2350,7 @@ def main(argv: list[str] | None = None) -> int:
                                  **({"approval": parsed.approval} if parsed.approval else {}), "hooks": hooks})
                 else:
                     print(shown)
-                    for line in [*_hook_lines(hooks, parsed.mode), *verified]:
+                    for line in [*_hook_lines(hooks, parsed.mode), *verified, *_other_gate_lines(root, parsed.mode)]:
                         print(line)
                 return 3 if any(row["status"] == "failed" for row in hooks) else 0
             elif parsed.action == "guarded-reads":

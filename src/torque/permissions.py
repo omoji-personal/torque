@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
+from . import __version__
 from . import workspace as ws
 from .connected_routes import EXTENSIBLE_COMMANDS
 
@@ -535,6 +537,79 @@ def _wire(root: Path, relative: str, host: str, entry: dict, check: bool, add: b
     except OSError as exc:
         return {**row, "status": "failed", "reason": f"{relative} could not be written ({exc})"}
     return {**row, "status": status}
+
+
+def torque_version_of(python: str) -> str | None:
+    """The version of the Torque an interpreter holds, asked of it the way the hook starts it (-I);
+    None when it does not answer."""
+    try:
+        done = subprocess.run([python, "-I", "-c", "import torque; print(torque.__version__)"], capture_output=True,
+                              text=True, timeout=60)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+def _gate_items(root: Path):
+    """(host, file, its data, hook entry, interpreter, whether Torque wrote it) for every gate entry of the workspace."""
+    from . import gate_antigravity as agy
+    for host, relative in (("Claude Code", ".claude/settings.json"), ("Antigravity", ".agents/hooks.json")):
+        try:
+            data = ws._read_json(root.joinpath(*relative.split("/")))
+        except (ws.WorkspaceError, OSError):
+            continue
+        specs = [data.get("hooks")] if host == "Claude Code" else list(data.values())
+        for item in (item for spec in specs if isinstance(spec, dict) for entries in spec.values()
+                     if isinstance(entries, list) for entry in entries if isinstance(entry, dict)
+                     for item in entry.get("hooks") or [] if isinstance(item, dict)):
+            if host == "Claude Code":
+                call, python = gate_hook_call(item), torque_hook_python(item)
+                if call is not None:
+                    yield host, relative, data, item, python or (call[0] if isinstance(call, tuple) else None), python is not None
+            elif str(item.get("command") or "").endswith(f" -I -m {agy.HOOK_MODULE}"):
+                python = item["command"][:-len(f" -I -m {agy.HOOK_MODULE}")].strip('"')
+                yield host, relative, data, item, python, item["command"] == agy.hook_command(python)
+
+
+def other_gates(root) -> list[dict]:
+    """The gate hooks of this workspace that run another version of Torque than this one: an update
+    installed in another place leaves them as they are. One row per host and interpreter: host,
+    path, python, version, and whether Torque wrote the entry (`movable`)."""
+    here = sys.executable.replace("\\", "/")
+    rows, known = [], {here: __version__}
+    for host, relative, _data, _item, python, own in _gate_items(Path(root)):
+        if not python:
+            continue
+        if python not in known:
+            known[python] = torque_version_of(python)
+        row = {"host": host, "path": relative, "python": python, "version": known[python], "movable": own}
+        if known[python] not in (None, __version__) and row not in rows:
+            rows.append(row)
+    return rows
+
+
+def move_gate_hooks(root) -> list[str]:
+    """Point the gate entries Torque wrote at the interpreter that runs this; returns the files changed.
+    An entry the owner wrote, and everything else in those files, stays."""
+    from . import gate_antigravity as agy
+    changed: dict[str, dict] = {}
+    for _host, relative, data, item, _python, own in _gate_items(Path(root)):
+        wanted = dict(item)
+        if own and relative == ".claude/settings.json":
+            event = next((name for name, entries in data["hooks"].items() if isinstance(entries, list)
+                          and any(item is held for entry in entries if isinstance(entry, dict)
+                                  for held in entry.get("hooks") or [])), "PreToolUse")
+            wanted = _rewritten(item, gate_hook_item(sys.executable, event))
+        elif own:
+            wanted["command"] = agy.hook_command(sys.executable)
+        if wanted != item:
+            item.clear()
+            item.update(wanted)
+            changed[relative] = data
+    for relative, data in changed.items():
+        path = ws._inside(Path(root), Path(root).joinpath(*relative.split("/")))
+        ws._atomic_replace_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", keep_mode=True)
+    return list(changed)
 
 
 def _owner_presence(presence, confirm) -> None:

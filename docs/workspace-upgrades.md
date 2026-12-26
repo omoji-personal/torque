@@ -86,6 +86,22 @@ a missing hook; `torque workspace ai-access full --path PATH` adds it
 wrote in shell form is converted to exec form for the same interpreter; an entry you wrote
 yourself is left as it is.
 
+### When the gate still runs an older Torque
+
+The gate hook names the Python it runs with. If you install a new version in another place, the
+workspace's hook goes on running the old one, whatever `torque --version` says. `torque workspace
+upgrade`, its `--check`, `torque workspace ai-access` and `torque doctor` say so and name both
+versions. Point the hook at the version you are using now with:
+
+```sh
+torque workspace upgrade /path/to/workspace --move-hook
+```
+
+It changes only the interpreter in entries Torque wrote. If you wrote the entry yourself, the message gives you
+the interpreter to put in. In a connected workspace the owner does it, with
+`torque approval permissions --write --with-hooks`. If you installed the new version over the old
+one, as `uv tool` and `pipx` do, there is nothing to move.
+
 The `.torque/templates.json` manifest records the last installed or adopted
 packaged SHA-256 hash and Torque version for each managed file. A local edit
 keeps its prior baseline; the updater never records the edit as a new packaged
