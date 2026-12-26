@@ -21,7 +21,8 @@ import sys
 import threading
 import time
 import urllib.parse
-from functools import lru_cache
+from collections.abc import Iterator, Sequence
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
@@ -87,6 +88,7 @@ TORQUE_HARMLESS_MODULES = {"torque.gate"}
 # A group of CPython single-letter flags that take no argument, ending in -m,
 # with the module either joined (-mtorque, -Imtorque) or as the next token.
 _PY_M_FLAG_RE = re.compile(r"^-[bBdEhiIOPqsSuvx]*m(.*)$")
+_PY_VALUE_GROUP_RE = re.compile(r"^-[bBdEhiIOPqsSuvx]+[WX]$")
 _PY_ARG_FLAGS = {"-W", "-X", "--check-hash-based-pycs"}
 # MCP tool names ("mcp__<server>__<tool>") that indicate Salesforce org access.
 _MCP_SF_SUBSTRINGS = ("salesforce", "sfdx", "sf_", "_sf", "soql", "sosl", "sobject", "apex")
@@ -145,7 +147,8 @@ SAFE_TOOLS = {"TodoWrite", "TodoRead", "TaskCreate", "TaskUpdate", "TaskList", "
 MCP_LIKE_TOOLS = {"ReadMcpResourceTool"}
 # Argument names that hold a command string, in a host tool or an MCP tool (at any depth).
 COMMAND_KEYS = ("command", "cmd", "script")
-SHELL_HEADS = {"bash", "sh", "zsh"}
+SHELL_HEADS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "rbash", "rzsh", "rksh", "mksh", "lksh", "pdksh", "oksh",
+               "yash", "fish", "csh", "tcsh"}
 # Tools that read (and by default enumerate) an entire directory tree.
 ALWAYS_RECURSIVE_HEADS = {"rg", "ag", "ack", "find", "fd", "tree"}
 GREP_HEADS = {"grep", "egrep", "fgrep"}
@@ -159,6 +162,7 @@ SETTINGS_RE = re.compile(r"(^|[/\\])(\.claude[/\\]settings[^/\\]*\.json|\.agents
 # Copy and archive tools that read a whole directory tree when given a recursive flag
 # (tar always does).
 RECURSIVE_COPY_HEADS = {"cp", "scp", "rsync", "zip"}
+TAR_HEADS = {"tar", "bsdtar", "gtar", "gnutar"}
 # Short options that take a value, per copy tool: in a cluster (-rA2, -9r, -rtDIR)
 # the first of them takes the rest, so letters after it are not options. Digits
 # (zip's compression level) are allowed anywhere in a cluster.
@@ -166,12 +170,11 @@ _COPY_VALUE_LETTERS = {"cp": "tS", "scp": "cFiJloPSD", "rsync": "efBMT", "zip": 
 _GLOB_CHARS = frozenset("*?[")
 _HOME_TOKEN_RE = re.compile(r"\$\{HOME\}|\$HOME")
 CASEFOLD_PLATFORMS = ("darwin", "win32")
-_SPLIT_RE = re.compile(r"&&|\|\||;|\||\n|&|\(|\)|\{|\}|`")
 _SPLIT_KEEP_RE = re.compile(r"(&&|\|\||;|\||\n|&|\(|\)|\{|\}|`)")
 _GROUPING_CHARS = frozenset("(){}`")
 # A shell redirection operator attached to its target: <file, 0<file, >file,
 # 2>>file, &>file, <>file, <<<word.
-_REDIRECT_RE = re.compile(r"^(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)(?P<rest>.*)$")
+_REDIRECT_RE = re.compile(r"^(?:\d+|&)?(?P<op><<<|<<-?|<>|<&|>&|>>|>\||<|>)(?P<rest>.*)$")
 # NAME=value (a shell assignment, including after export/declare/local).
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Brace expansion: prefix{a,b}suffix within one shell word. The group is matched
@@ -186,9 +189,20 @@ _BRACE_WORD_STOP = frozenset(" \t\n\r\f\v{}'\"")
 # the watchdog cannot interrupt it, and some shapes take time that grows with the
 # square of the length.
 MAX_INPUT_CHARS = 20_000
-# Brace expansion can multiply a command's length ({a,b,c,...} after a long prefix);
-# past this many characters the expanded command is blocked too.
+# Count work before expanding or descending further. Document data is bounded
+# by length, while shell words count once per folder. Time is the last fallback.
 MAX_EXPANDED_CHARS = 4 * MAX_INPUT_CHARS
+MAX_COMMAND_DEPTH = 6
+MAX_COMMAND_TEXTS = 64
+MAX_COMMAND_SEGMENTS = 768
+MAX_SHELL_WORDS = 3072
+MAX_SHELL_OPERATORS = 2048
+MAX_COMMAND_WORDS = 15_360
+MAX_SEGMENT_WORDS = 256
+MAX_RESOLVED_PATHS = 15_360
+MAX_OVERLAPPING_ARGUMENTS = 320_000
+PLAIN_LINE = ("Write one plain line with the program and paths spelled out, "
+              "without substitutions or a shell inside a shell.")
 _PWD_BRACED_RE = re.compile(r"\$\{PWD\}")
 _PWD_TOKEN_RE = re.compile(r"\$PWD(?![A-Za-z0-9_])")
 _GLOB_LIMIT = 2000
@@ -212,10 +226,19 @@ _PARAM_RE = re.compile(r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-]|$)")
 _BRACED_PARAM_RE = re.compile(r"\$\{[^{}]*\}")
 _UNBRACED_PARAM_RE = re.compile(r"\$(?!PWD(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*")
 _MAX_CWDS = 32
+# Short options taking a value, and which options name output files.
+_OUTPUT_OPTIONS = {
+    "sort": ("koStT", ("-o", "--output")),
+    "curl": ("AbcCdDeEFHKoPmQrtTuwxXyYz", ("-o", "--output", "-D", "--dump-header", "-c", "--cookie-jar")),
+    "wget": ("aeilotOTUP", ("-O", "--output-document", "-o", "--output-file", "-a", "--append-output")),
+}
 # Commands that write, create or replace files, for the checks that only apply
 # to a write (a planted torque package, the hook interpreter's binaries).
-_WRITE_VERBS = DESTRUCTIVE_VERBS | {"ln", "tee", "install", "chmod", "chown", "touch", "dd", "patch",
-                                    "mkdir", "rsync", "scp", "tar", "bsdtar", "gtar", "gnutar", "unzip", "ditto", "sed", "perl"}
+_AWK_HEADS = {"awk", "gawk", "mawk", "nawk"}
+_FILTERS = _AWK_HEADS | {"sed", "gsed"}
+_WRITE_VERBS = DESTRUCTIVE_VERBS | TAR_HEADS | set(_OUTPUT_OPTIONS) | _FILTERS | {
+    "ln", "tee", "install", "chmod", "chown", "touch", "dd", "patch", "mkdir", "rsync", "scp",
+    "unzip", "7z", "compress-archive", "ditto", "perl", "ruby", "ex", "vim"}
 # Files an interpreter runs or imports at startup when found next to it or on sys.path.
 _STARTUP_NAMES = {"sitecustomize.py", "usercustomize.py", "torque.py"}
 # Git Bash (MSYS) and Cygwin drive paths: /c/Users/..., /cygdrive/c/Users/...
@@ -247,6 +270,9 @@ _deadline: float | None = None
 _glob_matches = 0
 # Each distinct glob pattern is expanded, and charged, once per call.
 _glob_cache: dict[str, tuple[list[Path], list[Path]]] = {}
+# The record and build-only readers resolve the same operands during one call.
+_path_cache: dict[tuple[str, Path, Path | None], tuple[list[Path], list[Path]]] = {}
+_resolved_paths: dict[Path, Path] = {}
 # clients_index_count runs two git subprocesses; its answer for a workspace does not
 # change within one call, so it is memoized per call (keyed by the resolved workspace).
 # This keeps a connected session with many client folders, whose guarded-folder passes
@@ -255,7 +281,15 @@ _index_cache: dict[str, int | None] = {}
 
 
 class BudgetExceeded(Exception):
-    """The call used up the gate's time or glob budget."""
+    """The call used up the gate's path, glob or time budget."""
+
+
+class _Unreadable(ValueError):
+    """The reader cannot account for the rest of the command."""
+
+
+def _unreadable(problem: str) -> str:
+    return f"{problem.rstrip('.')}. {PLAIN_LINE}"
 
 
 def _spend(matches: int = 0) -> None:
@@ -277,9 +311,9 @@ def _remaining() -> float | None:
 def _budget_reason(exc: BudgetExceeded) -> str:
     # Neutral prefix: a spent budget can be hit during workspace discovery, before
     # the governing mode (build-only or connected) is known, as well as inside a
-    # build-only or connected check. The cause (time or globs) is named by `exc`.
-    return (f"Torque gate: {exc}, so the call could not be checked in time; blocking to fail closed. "
-            "Name fewer paths or narrower globs, such as project/src/*.py.")
+    # build-only or connected check. The cause is named by `exc`.
+    return _unreadable(f"Torque gate: {exc}, so the call could not be checked in time; blocking to fail closed. "
+                       "Name fewer paths or narrower globs, such as project/src/*.py.")
 
 
 NARROW_PATH_HINT = " Pass a narrower path, such as project/ or src/, instead of the workspace root."
@@ -297,7 +331,7 @@ def _command_block_message(reason: str) -> str:
     core = f"Build-only mode: {reason}"
     if not core.rstrip().endswith((".", "!", "?")):
         core += "."
-    if not any(marker in reason for marker in _SCOPE_BLOCK_MARKERS):
+    if not reason.endswith(PLAIN_LINE) and not any(marker in reason for marker in _SCOPE_BLOCK_MARKERS):
         core += " Run it yourself outside the AI session."
     return core
 
@@ -391,6 +425,10 @@ def _expand_home(raw: str) -> str:
     home = _home_value()
     if raw == "~" or raw.startswith("~/"):
         raw = home + raw[1:]
+    elif raw == "~+" or raw.startswith("~+/"):
+        raw = "." + raw[2:]
+    elif raw.startswith("/proc/self/cwd/"):
+        raw = "./" + raw[len("/proc/self/cwd/"):]
     # A callable replacement is used literally; a string replacement is parsed
     # as a regex template, where backslashes are special (\1, \g<...>). A
     # Windows HOME is full of backslashes, so re.sub(pattern, home, raw) would
@@ -400,7 +438,7 @@ def _expand_home(raw: str) -> str:
 
 def _expand_home_in_command(command: str) -> str:
     """Expand $HOME/${HOME} in a whole Bash command string before it is split
-    into segments. This must happen before _segments() runs: the segment
+    into segments. This must happen before the legacy split: the segment
     splitter also splits on bare { and } (for brace-grouping), which would
     otherwise tear a ${HOME} reference apart before it could be recognized."""
     if not _HOME_TOKEN_RE.search(command):
@@ -433,9 +471,18 @@ def _resolve(base: Path, raw: str) -> Path:
     if _network_path(target):
         return Path(os.path.normpath(str(target)))
     _spend()
+    # Different variable and working-folder readings often reach the same absolute
+    # spelling. Keep ".." intact so a symlink can still change where it leads.
+    if target in _resolved_paths:
+        return _resolved_paths[target]
+    if _deadline is not None and len(_resolved_paths) >= MAX_RESOLVED_PATHS:
+        raise BudgetExceeded(f"this call names more than {MAX_RESOLVED_PATHS:,} distinct paths")
     resolved = os.path.realpath(str(target))
     # A device path that realpath reads to its volume (\\?\Volume{...}\x) comes back as \\?\C:\x.
-    return Path(_drive_form(resolved) if os.name == "nt" else resolved)
+    path = Path(_drive_form(resolved) if os.name == "nt" else resolved)
+    if _deadline is not None:
+        _resolved_paths[target] = path
+    return path
 
 
 def _cf(text: str) -> str:
@@ -446,6 +493,11 @@ def _is_within(target: Path, guarded: Path) -> bool:
     """True when target is guarded itself, or anything under it."""
     t, g = _cf(str(target)), _cf(str(guarded))
     return t == g or t.startswith(_with_sep(g))
+
+
+def _in_guarded_tree(target: Path, guarded: Path) -> bool:
+    # Even a case-sensitive host can have a case-insensitive workspace mount.
+    return _with_sep(str(target).casefold()).startswith(_with_sep(str(guarded).casefold()))
 
 
 def _reaches(root: Path, guarded: Path) -> bool:
@@ -493,9 +545,27 @@ _SF_ENTRY_RE = re.compile(r"(^|[/\\])(@salesforce[/\\]cli|sfdx-cli)[/\\]bin[/\\]
 
 def _is_sf_token(tok: str) -> bool:
     folded = tok.casefold()
-    if folded == "@salesforce/cli" or folded.startswith("@salesforce/cli@") or _SF_ENTRY_RE.search(tok):
-        return True
-    return _basename(tok) in ("sf", "sfdx")
+    return (folded.startswith(("@salesforce/cli@", "sfdx-cli@")) or folded in ("@salesforce/cli", "sfdx-cli")
+            or bool(_SF_ENTRY_RE.search(tok)) or _basename(tok) in ("sf", "sfdx"))
+
+
+# Other programs that reach a Salesforce org on their own, and the calls of CumulusCI that only
+# show or start a local project.
+SALESFORCE_TOOLS = {"cci", "cumulusci", "force", "vlocity", "jsforce", "sfdmu", "sfp", "sfpowerscripts",
+                    "sfdx-hardis", "hardis"}
+_CCI_LOCAL = {("version",)} | {(topic, action) for topic in ("task", "flow", "plan")
+                               for action in ("list", "info", "doc")} | {
+    ("project", "init"), ("project", "info"), ("project", "doc")}
+
+
+_INSTALLS = {"install", "add", "upgrade", "reinstall", "uninstall", "remove", "inject"}
+
+
+def _salesforce_tool_reason(name: str, args: list[str]) -> str:
+    if _sf_is_help(args) or args[:1] == ["--version"] or (
+            name in ("cci", "cumulusci") and (tuple(args[:1]) in _CCI_LOCAL or tuple(args[:2]) in _CCI_LOCAL)):
+        return ""
+    return f"{name} can reach a Salesforce org"
 
 
 # Commands whose arguments are data, never a program they run. A word such as sf, patch,
@@ -511,7 +581,9 @@ _READERS = {"rg", "grep", "egrep", "fgrep", "ack", "ag", "select-string", "sls",
 _DATA_HEADS = _LOOKUPS | _PRINTERS | _READERS | {
     "man", "sort", "ls", "cd", "pushd", "pwd", "mkdir", "rmdir",
     "touch", "cp", "mv", "rm", "wc", "diff", "cmp", "jq", "stat", "file", "basename", "dirname", "realpath", "du",
-    "curl", "make", "pip", "pip3", "pytest", "chmod", "sed", "tee", "get-content", "gc", "test-path", "get-item"}
+    "curl", "jest", "vitest", "mocha", "export", "declare", "local", "readonly", "open", "code", "vim", "say",
+    "terminal-notifier", "markdownlint", "prettier", "for", "case", "make", "pip", "pip3", "pytest", "chmod",
+    "sed", "tee", "get-content", "gc", "test-path", "get-item"}
 # Where the system and the package managers keep them. The same name in another folder can be any program.
 _SYSTEM_PROGRAM_RE = re.compile(r"(?:/usr(?:/local)?)?/s?bin/[\w.-]+$|/opt/homebrew/(?:opt/[\w.@-]+/)?bin/[\w.-]+$|"
                                 r"[A-Za-z]:[/\\](?:Windows|Program Files(?: \(x86\))?)[/\\]", re.IGNORECASE)
@@ -529,10 +601,11 @@ _EXEC_OPTIONS = {"find": ("-exec", "-execdir", "-ok", "-okdir"),
                  "npm": ("--script-shell", "--git"), "pnpm": ("--script-shell", "--git"),
                  "gh": ("--",)}
 # The same as single letters, which can share a word with others (fd -Hx).
-_EXEC_LETTERS = {"fd": "xX", "man": "PHp", "git rebase": "x", "git grep": "O"}
+_EXEC_LETTERS = {"fd": "xX", "man": "PHp", "git rebase": "x", "git grep": "O", "vim": "cS"}
 # Programs that run other programs in some of their subcommands: only these subcommands
 # take plain words (git commit -m patch, npm version patch, gh api -X PATCH).
 _DATA_VERBS = {
+    "go": {"test"}, "playwright": {"test"},
     "git": {"add", "blame", "branch", "checkout", "cherry-pick", "commit", "describe", "diff", "fetch", "grep",
             "init", "log", "ls-files", "merge", "mv", "pull", "push", "rebase", "remote", "reset", "restore",
             "revert", "rev-parse", "rm", "shortlog", "show", "stash", "status", "switch", "tag", "worktree"},
@@ -554,19 +627,16 @@ _BEFORE_VERB = {"git": ({"-C"}, {"--no-pager", "--no-optional-locks", "--literal
 
 class _Line(NamedTuple):
     """What the whole command line can do with its words, for _command_position."""
-    strict: bool = False      # something in it can run a word: only sf, behind a lookup or a reader, is exempt
+    strict: bool = False      # a runner can turn data elsewhere on the line into a program
     printed: bool = False     # what it prints can reach a shell (echo ... | sh)
     looked_up: bool = False   # it runs a program that a lookup found: $(which sf) org list
 
 
-# Programs that run a string, a function or an alias: with one of them in the line, a
-# word that is one command's argument can become another's program.
-_STRING_RUNNERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd", "iex",
-                   "invoke-expression", "invoke-command", "eval", "source", "xargs", "parallel", "watch", "ssh",
-                   "function", "alias", "set-alias", "new-alias", "sal", "nal", "doskey", "hash"}
-# Those that give a command name another meaning for the rest of the line.
-_DEFINERS = {"eval", "iex", "invoke-expression", "function", "alias", "set-alias", "new-alias", "sal", "nal", "doskey",
-             "hash"}
+# A definition can change what a name means for the rest of the command.
+_DEFINERS = {"eval", "iex", "invoke-expression", "function", "alias", "set-alias", "new-alias", "sal", "nal",
+             "doskey", "hash"}
+_TEXT_RUNNERS = _DEFINERS | {"pwsh", "powershell", "cmd", "invoke-command", "source", "xargs", "parallel", "watch", "ssh"}
+_STRING_RUNNERS = SHELL_HEADS | _TEXT_RUNNERS
 # name() begins a function, whatever its body looks like; zsh keeps its functions, aliases and commands in arrays.
 _FUNCTION_RE = re.compile(r"\(\s?\)|\b(?:functions|aliases|galiases|saliases|commands)(?:\[|\+?=)")
 _INTERPRETER_RE = re.compile(r"(?:python|node|perl|ruby|php|osascript|[gmn]?awk)[\d.]*")
@@ -585,12 +655,59 @@ def _names(text: str) -> set[str]:
     return {_basename(word) for word in found}
 
 
+def _check_expansions(text: str) -> None:
+    """Bound the recursive parts of the shared quote scanner before it starts."""
+    if text.count("$(") + text.count("`") // 2 > MAX_COMMAND_TEXTS or text.count("${") > MAX_SEGMENT_WORDS:
+        raise _Unreadable("too many substitutions or parameter expansions in one command")
+
+
+def _join_lines(command: str, powershell: bool = False) -> str:
+    """Remove only continued line ends. Quotes and here-documents keep their own rules."""
+    if powershell:
+        command = re.sub(r"\r\n?", "\n", command)
+        if "`\n" not in command:
+            return command
+        cuts, quote, i = [], "", 0
+        while i < len(command):
+            c = command[i]
+            if not quote and c == "#" and (not i or command[i - 1].isspace()):
+                end = command.find("\n", i)
+                i = len(command) if end < 0 else end
+            elif quote != "'" and c == "`":
+                if command.startswith("`\n", i):
+                    cuts.append(i)
+                i += 1
+            elif c in "'\"" and (not quote or c == quote):
+                quote = "" if quote else c
+            i += 1
+    else:
+        if "\\\n" not in command:
+            return command
+        from .connected_routes import _scan
+        if "<<" not in command and "#" not in command:
+            _check_expansions(command)
+        cuts = []
+        try:
+            _scan(command, _join=True, _continuations=cuts)
+        except RecursionError:
+            raise _Unreadable("the continued line is nested too deeply to read") from None
+    parts, start = [], 0
+    for cut in cuts:
+        parts.append(command[start:cut])
+        start = cut + 2
+    return "".join([*parts, command[start:]])
+
+
 def _line_of(command: str, powershell: bool = False) -> _Line:
-    flat = re.sub(r"\s+", lambda run: "\n" if "\n" in run[0] else " ", re.sub(r"\\\r?\n", "", command))
+    flat = re.sub(r"\s+", lambda run: "\n" if "\n" in run[0] else " ", command)
     built, runs = _found_at_run_time(flat, powershell)
-    runs = runs or bool(_names(flat) & _STRING_RUNNERS or _FUNCTION_RE.search(flat))
+    piped = runs and "|" in flat
+    names = _names(flat)
+    defines = bool(names & _DEFINERS or _FUNCTION_RE.search(flat))
+    runs = runs or defines or bool(names & _STRING_RUNNERS)
+    # Direct pipes to shells are followed at the segment that receives the text.
     return _Line(strict=runs or built or bool(re.search(r"\r(?!\n)", command)) or (powershell and "`" in command),
-                 printed=runs or built, looked_up=built)
+                 printed=defines or built or piped, looked_up=built)
 
 
 def _found_at_run_time(flat: str, powershell: bool) -> tuple[bool, bool]:
@@ -624,7 +741,7 @@ def _found_at_run_time(flat: str, powershell: bool) -> tuple[bool, bool]:
             name = _basename(bare.strip("\"'"))
             if name in _PS_STARTERS:
                 return True, runs
-            if name == "." or (piped and _INTERPRETER_RE.fullmatch(name)):
+            if name == "." or (piped and (_INTERPRETER_RE.fullmatch(name) or name in _TEXT_RUNNERS)):
                 runs = True
             if name in _WRAPPERS:
                 wrapped, skip = True, _WRAPPERS[name]
@@ -636,59 +753,81 @@ def _found_at_run_time(flat: str, powershell: bool) -> tuple[bool, bool]:
     return False, runs
 
 
-def _looks_up(name: str, between: list[str]) -> bool:
+def _looks_up(between: list[str]) -> bool:
     """command -v sf looks the program up, like which; `command env -v sf` runs it."""
-    return (name in ("command", "builtin") and bool(between) and all(re.fullmatch(r"-[pvV]+", b) for b in between)
-            and bool(set("vV") & set("".join(between))))
+    return all(re.fullmatch(r"-[pvV]+", b) for b in between) and any("v" in b.lower() for b in between)
 
 
-def _command_position(words: list[str], index: int, line: _Line = _Line()) -> bool:
-    """True when words[index] is read as a program that runs. That is every position
-    except an argument of a command whose arguments are data (_DATA_HEADS, a subcommand
-    in _DATA_VERBS, `command -v`/`-V`, a `find` with no -exec), or of sf and torque
-    themselves. The head of the simple command is its first word that is not an
-    assignment or a shell keyword (then, do, else, ...), so `then sf ...` reads sf as
-    the head. Defaulting to a call keeps every runner that wraps a program caught, and in
-    a line that can run its words (_Line) nothing but sf is exempt."""
-    head = 0
+class _LaunchOptions(NamedTuple):
+    runs: bool = False
+    letters: frozenset[str] = frozenset()
+    torque: int | None = None
+
+
+def _launch_options(words: list[str], head: int) -> _LaunchOptions:
+    """Find options that can start programs once, even in a long list of command names."""
+    name = _basename(words[head])
+    if CONSOLE_SCRIPTS.get(name) == "torque":
+        marker = next((i for i in range(head + 1, len(words))
+                       if words[i] in ("launch", "--") or words[i].startswith("--hook")), None)
+        return _LaunchOptions(torque=marker)
+    if name not in _EXEC_OPTIONS and name not in _EXEC_LETTERS:
+        return _LaunchOptions()
+    letters = set()
+    for word in words[head + 1:]:
+        if not word.startswith("-"):
+            continue
+        option = word.partition("=")[0]
+        if any(run == option or (len(option) > 2 and option.startswith("--") and run.startswith(option))
+               for run in _EXEC_OPTIONS.get(name, ())):
+            return _LaunchOptions(runs=True)
+        if not option.startswith("--"):
+            letters.update(option)
+    return _LaunchOptions(letters=frozenset(letters))
+
+
+def _command_position(words: list[str], index: int, line: _Line = _Line(), head: int = 0,
+                      options: _LaunchOptions | None = None) -> bool:
+    """Check the program, then its arguments unless they are known data. A runner
+    can use options to select another program. An unknown runner gets no exemption."""
     while head < len(words) and (_ASSIGN_RE.match(words[head]) or words[head] in _SHELL_KEYWORDS):
         head += 1
-    if head >= index or (line.strict and not _is_sf_token(words[index])):
-        return True  # it is the head of its simple command, or the line can run it
+    if head >= index:
+        return True
     name = _basename(words[head])
-    between = words[head + 1:index]
+    if name in _PRINTERS and not line.printed and name == words[head].casefold():
+        return False
+    if line.strict and not _is_sf_token(words[index]):
+        return True
     if (line.printed and name in _PRINTERS) or (line.looked_up and (
             name in _LOOKUPS or name in ("command", "find", "fd"))):
         return True
     if re.search(r"[/\\]", words[head]) and CONSOLE_SCRIPTS.get(name) != "torque" and not _is_sf_token(words[head]) \
             and not _SYSTEM_PROGRAM_RE.match(words[head]):
         return True  # ./make, project/cat: a file of that name can be any program
-    verb = 0
+    verb = head + 1
     valued, bare = _BEFORE_VERB.get(name, ((), ()))
-    while verb < len(between) and (between[verb] in valued or between[verb] in bare):
-        verb += 2 if between[verb] in valued else 1
-    subcommand = between[verb].casefold() if verb < len(between) else ""
+    while verb < index and (words[verb] in valued or words[verb] in bare):
+        verb += 2 if words[verb] in valued else 1
+    subcommand = words[verb].casefold() if verb < index else ""
+    options = options or _launch_options(words, head)
     letters = _EXEC_LETTERS.get(name) or _EXEC_LETTERS.get(f"{name} {subcommand}", "")
-    for option in (w.split("=", 1)[0] for w in words[head + 1:] if w.startswith("-")):
-        if any(run == option or (len(option) > 2 and option.startswith("--") and run.startswith(option))
-               for run in _EXEC_OPTIONS.get(name, ())):
-            return True  # find -exec sf, rg --pre sf, git push --exe sf run the program
-        if not option.startswith("--") and set(letters) & set(option):
-            return True  # fd -x sf, fd -Hx sf
+    if options.runs or not options.letters.isdisjoint(letters):
+        return True  # find -exec sf, rg --pre sf, git grep -O sf, fd -Hx sf
     if name in ("find", "fd", "rg", "ag", "ack", "sort") and set("$`") & set(words[index - 1]) and index - 1 > head:
         return True  # find project $X tree .: the word before can turn out to be -exec
+    if name in ("command", "builtin"):
+        return not _looks_up(words[head + 1:index])
     if line.strict:
-        return not (name in _LOOKUPS | _PRINTERS | _READERS or _looks_up(name, between)
+        return not (name in _LOOKUPS | _PRINTERS | _READERS
                     or (name in ("npm", "pnpm", "yarn") and subcommand in _PKG_LIST_VERBS))
-    if name in _DATA_HEADS - _LOOKUPS - _PRINTERS - _READERS and _is_sf_token(words[index]):
+    if name in ("cp", "mv", "ln") and _is_sf_token(words[index]):
         return True  # cp bin/sf x && ./x org list
     if name in _DATA_HEADS:
         return False  # which sf, rg sfdx, echo sf, find . -name sf: data, not a call
-    if name in ("command", "builtin"):
-        return not _looks_up(name, between)
     if name in ("npm", "pnpm") and subcommand in ("run", "run-script"):
         # `run NAME` starts a script of the project. npm's built-in `env` runs what follows it.
-        return not (verb + 1 == len(between) and index == len(words) - 1 and not _is_sf_token(words[index])
+        return not (verb + 1 == index and index == len(words) - 1 and not _is_sf_token(words[index])
                     and _basename(words[index]) not in CONSOLE_SCRIPTS)
     if name in _DATA_VERBS:
         return subcommand not in _DATA_VERBS[name]
@@ -696,7 +835,7 @@ def _command_position(words: list[str], index: int, line: _Line = _Line()) -> bo
         return False  # sf project generate --name patch
     if CONSOLE_SCRIPTS.get(name) == "torque":
         # Each can be followed by a program of its own.
-        return "launch" in between or "--" in between or any(word.startswith("--hook") for word in between)
+        return options.torque is not None and options.torque < index
     return True
 
 
@@ -765,7 +904,7 @@ def _sf_topic(rest: list[str]) -> tuple[str, ...]:
 def _sf_org_flags(topic: tuple[str, ...]) -> set[str]:
     """The flags that name an org for this sf command. `-v` names the Dev Hub only
     for package and org commands; elsewhere it carries a value (code-analyzer's `-v`
-    is `--view`). Mirrors connected_routes._sf_org_flags, the shared reading.
+    is `--view`). Connected mode uses this same flag set.
     code-analyzer's `-o` is `--target-org` ("Target org username or alias for remote
     analysis engines", `sf code-analyzer run --help`, plugin 5.x), so it counts;
     its output file is `-f`/`--output-file`, a path checked like any other."""
@@ -776,7 +915,7 @@ def _sf_org_flags(topic: tuple[str, ...]) -> set[str]:
 
 def _sf_has_org_flag(rest: list[str], topic: tuple[str, ...]) -> bool:
     flags = _sf_org_flags(topic)
-    return any(tok.split("=", 1)[0] in flags for tok in rest)
+    return any(tok.split("=", 1)[0] in flags or (tok[:2] in flags and tok[:2] != "--") for tok in rest)
 
 
 def _sf_is_help(rest: list[str]) -> bool:
@@ -935,10 +1074,10 @@ def _token_operand(tok: str) -> str:
             value = tok.split("=", 1)[1]
         elif "@" in tok and not tok.startswith("--"):
             value = tok.split("@", 1)[1]
-        elif not tok.startswith("--") and re.search(r"[fF]", tok[1:]):
+        elif not tok.startswith("--") and (flag := re.search(r"[fF]", tok[1:])):
             # A file value attached to -f or -F in a short-option group (git commit
             # -Fmsg, -qFmsg, sed/awk/grep -fscript): the rest of the group.
-            value = tok[1 + re.search(r"[fF]", tok[1:]).end():]
+            value = tok[1 + flag.end():]
             if not value:
                 return ""
         else:
@@ -959,7 +1098,8 @@ def _split_attached_redirections(toks: list[str]) -> list[str]:
         if _REDIRECT_RE.match(tok) or "=" in tok.split("<", 1)[0].split(">", 1)[0]:
             out.append(tok)
             continue
-        m = re.search(r"(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)", tok)
+        # Try a run of descriptor digits only once, even when no redirect follows.
+        m = re.search(r"(?:(?<!\d)\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)", tok)
         if m and m.start() > 0 and m.end() < len(tok):
             out.extend([tok[:m.start()], tok[m.start():]])
         else:
@@ -1042,6 +1182,9 @@ _LEADING_SEPS_RE = re.compile(r"^[/\\]{2,}")
 _ROOTED_RE = re.compile(r"^(?:[/\\]|[A-Za-z]:)")
 
 
+_PWD_REPLACE = re.compile(r"\$\{PWD(/+)([\w.-]+)/([\w.-]+)\}")
+
+
 def _dollar_variants(operand: str, cwd: Path, workspace: Path | None) -> list[tuple[str, bool]] | None:
     """operand with every parameter expansion the gate cannot know ($R, ${R%x},
     $1) replaced by the values it could stand for, as (text, lexical) pairs: every
@@ -1059,10 +1202,12 @@ def _dollar_variants(operand: str, cwd: Path, workspace: Path | None) -> list[tu
     as it is. None when the word holds more than _MAX_TOKEN_PARAMS expansions."""
     if workspace is None:
         return [(operand, False)]
-    expanded = _PWD_TOKEN_RE.sub(lambda _m: str(cwd), _expand_home(operand))
+    # A literal substitution on PWD can name a sibling of the current directory.
+    expanded = _PWD_REPLACE.sub(lambda m: cwd.as_posix().replace(m[2], m[3], 1 if m[1] == "/" else -1), operand)
+    expanded = _PWD_TOKEN_RE.sub(lambda _m: str(cwd), _expand_home(expanded))
     matches = list(_PARAM_RE.finditer(expanded))
     if not matches:
-        return [(operand, False)]
+        return [(expanded, False)]
     if len(matches) > _MAX_TOKEN_PARAMS:
         return None
     anchors = [cwd]
@@ -1107,6 +1252,13 @@ def _token_paths(tok: str, cwd: Path, workspace: Path | None = None) -> tuple[li
     operand = _token_operand(tok)
     if not operand or operand.startswith("-"):
         return [], []
+    # When trying unknown values, the two splits differ only in the parameter's name.
+    if "$" not in operand:
+        workspace = None
+    key_word = _UNBRACED_PARAM_RE.sub("$0", operand) if workspace and "$HOME" not in operand else operand
+    key = (key_word, cwd, workspace)
+    if key in _path_cache:
+        return _path_cache[key]
     paths: list[Path] = []
     roots: list[Path] = []
     variants = _dollar_variants(operand, cwd, workspace)
@@ -1128,17 +1280,9 @@ def _token_paths(tok: str, cwd: Path, workspace: Path | None = None) -> tuple[li
         matches, found = _glob_paths(variant, cwd)
         paths += matches
         roots += found
+    if _deadline is not None:
+        _path_cache[key] = paths, roots
     return paths, roots
-
-
-def _token_is_client_path(tok: str, clients: Path, cwd: Path, workspace: Path) -> bool:
-    if not tok:
-        return False
-    # `workspace` is the real workspace root (not clients.parent, which is only the
-    # workspace when the guarded folder is clients/ itself; in connected mode clients
-    # is a sibling client or initiative folder, whose parent is clients/).
-    paths, roots = _token_paths(tok, cwd, workspace)
-    return any(_is_within(p, clients) for p in paths) or any(_reaches(r, clients) for r in roots)
 
 
 def _is_recursive_search(tok: str, rest: list[str]) -> bool:
@@ -1337,15 +1481,16 @@ _SEARCH_NO_PATTERN_FLAGS = {"rg": {"--files", "--type-list"}, "ack": {"-f"}}
 # Value options whose value is the pattern (file-name regex modes).
 _SEARCH_PATTERN_VALUE_FLAGS = {"ag": {"-g"}, "ack": {"-g"}}
 # tar's short options that take a value, and its --directory option.
-_TAR_VALUE_LETTERS = frozenset("bCfFgHKLNTVX")
-TAR_HEADS = {"tar", "bsdtar", "gtar", "gnutar"}
+_TAR_VALUE_LETTERS = "bCfFgHKLNTVX"
 _TAR_MODE_RE = re.compile(r"^[A-Za-z]*[ctxruAd][A-Za-z]*$")
 
 
-def _tar_operands(args: list[str], cwd: Path, dirs: list[Path] | None = None) -> list[tuple[str, Path]] | None:
-    """tar's operands, each with the directory it is read from. -C DIR, -CDIR and
-    --directory=DIR apply, in order, to the operands after them; each one is
-    relative to the one before. None when a directory is only known at run time."""
+def _tar_rewrite(value: str) -> bool:
+    """BSD tar's -s takes a delimited expression. GNU tar's -s takes no value."""
+    return bool(value and not value[0].isalnum() and value.count(value[0]) >= 3)
+
+
+def _tar_arguments(args: list[str]) -> list[str]:
     if args and not args[0].startswith("-") and _TAR_MODE_RE.match(args[0]):
         # Old-style keys (tar cCf .. - .): each key letter that takes a value takes
         # the next word, in order, not the rest of the bundle.
@@ -1357,7 +1502,15 @@ def _tar_operands(args: list[str], cwd: Path, dirs: list[Path] | None = None) ->
                 word = next(words, None)
                 if word is not None:
                     expanded.append(word)
-        args = expanded + list(words)
+        return expanded + list(words)
+    return args
+
+
+def _tar_operands(args: list[str], cwd: Path, dirs: list[Path] | None = None) -> list[tuple[str, Path]] | None:
+    """tar's operands, each with the directory it is read from. -C DIR, -CDIR and
+    --directory=DIR apply, in order, to the operands after them; each one is
+    relative to the one before. None when a directory is only known at run time."""
+    args = _tar_arguments(args)
     base = cwd
     out: list[tuple[str, Path]] = []
     j = 0
@@ -1378,6 +1531,9 @@ def _tar_operands(args: list[str], cwd: Path, dirs: list[Path] | None = None) ->
                     j += 1
         elif tok.startswith("-") and len(tok) > 1:
             for index, letter in enumerate(tok[1:], start=1):
+                if letter == "s" and _tar_rewrite(tok[index + 1:] or (args[j + 1] if j + 1 < len(args) else "")):
+                    j += int(index + 1 == len(tok))
+                    break
                 if letter in _TAR_VALUE_LETTERS:
                     value = tok[index + 1:]
                     if not value and j + 1 < len(args):
@@ -1413,7 +1569,9 @@ def _recursive_search_reaches(head: str, rest: list[str], clients: Path, cwd: Pa
 def _root_reaches(raw: str, clients: Path, cwd: Path, workspace: Path) -> bool:
     """True when a recursive operation rooted at raw (a raw token, glob allowed)
     could reach clients/. A root built from a variable counts as reaching the
-    workspace root, so `workspace` must be the real root (see _token_is_client_path)."""
+    workspace root, so `workspace` must be the real root."""
+    if raw.startswith("~-"):
+        return True
     paths, roots = _token_paths(raw, cwd, workspace)
     return any(_reaches(p, clients) for p in paths + roots)
 
@@ -1450,12 +1608,13 @@ def _new_item_reaches(rest: list[str], clients: Path, cwd: Path, workspace: Path
     """PowerShell's `New-Item -ItemType SymbolicLink|Junction|HardLink -Path P
     -Target T` (or -Value, -Name, -Type)."""
     values: dict[str, str] = {}
-    for j, tok in enumerate(rest):
-        if tok.startswith("-") and j + 1 < len(rest):
-            name = tok[1:].split(":", 1)[0].casefold()
+    for tok, following in zip(rest, [*rest[1:], ""]):
+        if tok.startswith("-"):
+            name, _, attached = tok[1:].partition(":")
+            name = name.casefold()
             for full in ("itemtype", "type", "path", "name", "target", "value"):
                 if full.startswith(name) and len(name) >= 2:
-                    values.setdefault("itemtype" if full == "type" else full, rest[j + 1])
+                    values.setdefault("itemtype" if full == "type" else full, attached or following)
                     break
     if values.get("itemtype", "").casefold() not in _LINK_ITEM_TYPES:
         return False
@@ -1561,6 +1720,35 @@ def _sf_tree_reader_reaches(rest: list[str], clients: Path, cwd: Path, workspace
     return any(_root_reaches(raw, clients, cwd, workspace) for raw in roots)
 
 
+def _options(args: Sequence[str], valued: str, long_valued: tuple[str, ...] = (),
+             attached: str = "") -> Iterator[tuple[str, str]]:
+    """Yield (flag, value) pairs. A plain operand has an empty flag, including after --.
+    Short flags can be grouped. A valued flag takes the rest of its word or the next word.
+    An attached flag takes only the rest of its own word. Long flags accept --name=value."""
+    words = iter(args)
+    for tok in words:
+        if tok == "--":
+            for operand in words:
+                yield "", operand
+            return
+        if tok.startswith("--"):
+            name, eq, value = tok.partition("=")
+            if not eq and any(_is_long_flag(name, flag, 4) for flag in long_valued):
+                value = next(words, "")
+            yield name, value
+        elif tok.startswith("-") and len(tok) > 1:
+            for index, letter in enumerate(tok[1:], start=2):
+                if letter in valued or letter in attached:
+                    value = tok[index:]
+                    if not value and letter in valued:
+                        value = next(words, "")
+                    yield "-" + letter, value
+                    break
+                yield "-" + letter, ""
+        else:
+            yield "", tok
+
+
 def _is_long_flag(tok: str, flag: str, shortest: int) -> bool:
     """True when tok is flag or an abbreviation git would accept for it (any
     prefix at least `shortest` characters long; git rejects an ambiguous one)."""
@@ -1591,38 +1779,21 @@ def _git_reaches(rest: list[str], clients: Path, cwd: Path, workspace: Path) -> 
         return any(_root_reaches(raw, clients, base, workspace) for raw in paths)
     if not any(_reads_untracked(t) for t in args):
         return False
-    # `--` ends the options. Without -e/-f, the pattern is the first word, before
-    # or (git grep -- PATTERN) just after it; every other word is a path.
-    pre, post = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
-    non_flags: list[str] = []
-    explicit_pattern = False
-    k = 0
-    while k < len(pre):
-        tok = pre[k]
-        if tok in _GIT_GREP_PATTERN_FLAGS:
-            explicit_pattern = True
-            k += 2
-            continue
-        if tok in _GIT_GREP_VALUE_FLAGS:
-            k += 2
-            continue
-        if tok.startswith(("--regexp=", "--file=")) or re.match(r"^-[ef].", tok):
-            explicit_pattern = True
-        elif not tok.startswith("-"):
-            non_flags.append(tok)
-        k += 1
-    if explicit_pattern:
-        paths = non_flags + post
-    elif non_flags:
-        paths = non_flags[1:] + post
-    else:
-        paths = post[1:]
+    # Without -e/-f the pattern is the first plain word, before or (git grep -- PATTERN)
+    # just after `--`; every other plain word is a path.
+    read = list(_options(args, "efABCm", _GIT_GREP_LONG_VALUED, attached="O"))
+    paths = [value for name, value in read if not name]
+    if not any(name in ("-e", "-f") or _is_long_flag(name, "--regexp", 5) or name == "--file" for name, _ in read if name):
+        paths = paths[1:]
+        # With a separate pager word, what looks like the only path can be the pattern.
+        if len(paths) == 1 and any(not value and (name == "-O" or _is_long_flag(name, "--open-files-in-pager", 4))
+                                   for name, value in read):
+            paths.append(".")
     return any(_root_reaches(raw, clients, base, workspace) for raw in (paths or ["."]))
 
 
-_GIT_GREP_PATTERN_FLAGS = {"-e", "-f", "--regexp", "--file"}
-_GIT_GREP_VALUE_FLAGS = {"-A", "-B", "-C", "--after-context", "--before-context", "--context",
-                         "-m", "--max-count", "--max-depth", "--threads", "-O", "--open-files-in-pager"}
+_GIT_GREP_LONG_VALUED = ("--regexp", "--file", "--after-context", "--before-context", "--context", "--max-count",
+                         "--max-depth", "--threads")
 _STASH_ACTIONS = {"push", "save", "show", "list", "apply", "pop", "drop", "branch", "clear", "create", "store"}
 # A stash's untracked files are its third parent: stash^3, stash@{0}^3, refs/stash^3.
 _STASH_UNTRACKED_REF_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?:refs/)?stash(?:@\{[^}]*\}|~\d*)*\^3")
@@ -1908,9 +2079,13 @@ def _git_wipe_reaches(rest: list[str], words: list[str], clients: Path, claude_d
     if any(_STASH_UNTRACKED_REF_RE.search(t) for t in args):
         return tree_reaches or _toplevel_reaches(base, protected)
     if sub == "clean":
-        options = args[:args.index("--")] if "--" in args else args
-        if any(_is_long_flag(t, "--dry-run", 3) if t.startswith("--") else _short_flag_has(t, "n", "e")
-               for t in options):
+        dry = False                     # the last of -n, --dry-run and --no-dry-run counts
+        for name, _value in _options(args, "e", ("--exclude",)):
+            if name == "-n" or _is_long_flag(name, "--dry-run", 3):
+                dry = True
+            elif _is_long_flag(name, "--no-dry-run", 5):
+                dry = False
+        if dry:
             return False
         roots = _git_pathspecs(args, {"-e", "--exclude"}) or ["."]
         return tree_reaches or _pathspecs_reach(roots, base, protected)
@@ -2071,57 +2246,42 @@ def _git_patch_reason(rest: list[str], workspace: Path, cwd: Path) -> str:
     return ""
 
 
+_PATCH_LONG_VALUED = ("--directory", "--input", "--strip", "--output", "--reject-file", "--prefix", "--suffix",
+                      "--basename-prefix", "--fuzz", "--version-control", "--ifdef", "--quoting-style", "--get",
+                      "--reject-format", "--read-only")
+
+
+def _patch_options(args: list[str]) -> list[tuple[str, str]] | None:
+    """Both the source and destination checks need to recognize a dry run."""
+    options = list(_options(args, "dioprBDFVYzgx", _PATCH_LONG_VALUED))
+    return None if any(flag in ("--dry-run", "-C", "--check") for flag, _ in options) else options
+
+
 def _patch_reason(toks: list[str], words: list[str], index: int, workspace: Path, cwd: Path) -> str:
     """`patch` writes the files its patch names, relative to its directory
     (-d/--directory, else the current one). It must run inside project/, and
     its patch must come from a file the gate can read (-i, --input, a `<` file
     or the second operand) whose paths are relative with no `..`. A dry run
     writes nothing."""
-    rest = words[index + 1:]
-    if any(t in ("--dry-run", "-C", "--check") for t in rest):
+    options = _patch_options(words[index + 1:])
+    if options is None:
         return ""
     directory = None
     source = None
     operands: list[str] = []
-    j = 0
-    while j < len(rest):
-        tok = rest[j]
-        name, eq, value = tok.partition("=")
-        if tok == "--":
-            operands += rest[j + 1:]
-            break
-        if tok.startswith("--"):
-            if name in ("--directory", "--input"):
-                val = value if eq else (rest[j + 1] if j + 1 < len(rest) else "")
-                j += 0 if eq else 1
-                if name == "--directory":
-                    directory = val
-                else:
-                    source = val
-            elif not eq and name in ("--strip", "--output", "--reject-file", "--backup", "--prefix", "--suffix",
-                                     "--basename-prefix", "--fuzz", "--version-control", "--ifdef", "--quoting-style",
-                                     "--get", "--reject-format", "--read-only"):
-                j += 1
-        elif tok.startswith("-") and len(tok) > 1:
-            letter = tok[1]
-            if letter in "dioprBDFVYzg":
-                val = tok[2:] or (rest[j + 1] if j + 1 < len(rest) else "")
-                if not tok[2:]:
-                    j += 1
-                if letter == "d":
-                    directory = val
-                elif letter == "i":
-                    source = val
-        else:
-            operands.append(tok)
-        j += 1
+    for name, value in options:
+        if name == "-d" or _is_long_flag(name, "--directory", 4):
+            directory = value
+        elif name == "-i" or _is_long_flag(name, "--input", 4):
+            source = value
+        elif not name:
+            operands.append(value)
     if source is None and len(operands) >= 2:
         source = operands[1]
     if source is None:
-        for k, tok in enumerate(toks):
-            m = _REDIRECT_RE.match(tok)
-            if m and tok.lstrip("0123456789").startswith("<") and not tok.lstrip("0123456789").startswith(("<<", "<&", "<>")):
-                source = m.group("rest") or (toks[k + 1] if k + 1 < len(toks) else "")
+        for op, path in _invocation(toks).redirects:
+            if op == "<":
+                source = path
     if not source or source == "-":
         return PATCH_REASON
     project = Path(os.path.realpath(str(workspace / "project")))
@@ -2144,16 +2304,16 @@ def _tar_extracts(rest: list[str]) -> bool:
             name = tok.split("=", 1)[0]
             if _is_long_flag(name, "--extract", 5) or _is_long_flag(name, "--get", 4):
                 return True
-        elif _short_flag_has(tok, "x", "".join(sorted(_TAR_VALUE_LETTERS))):
+        elif _short_flag_has(tok, "x", _TAR_VALUE_LETTERS):
             return True
     return False
 
 
-def _tar_extract_reason(head: str, rest: list[str], clients: Path, cwd: Path) -> str:
+def _tar_extract_reason(rest: list[str], clients: Path, cwd: Path) -> str:
     """tar/bsdtar extraction writes under the current directory and each -C
     directory. Blocked when one of those is the workspace root, above it or in
     clients/, and for absolute member names (-P) or rewritten names
-    (--transform, -s)."""
+    (--transform, -s: macOS's tar is bsdtar)."""
     if not _tar_extracts(rest):
         return ""
     for tok in rest:
@@ -2164,10 +2324,18 @@ def _tar_extract_reason(head: str, rest: list[str], clients: Path, cwd: Path) ->
             if (_is_long_flag(name, "--absolute-names", 4) or _is_long_flag(name, "--transform", 4)
                     or _is_long_flag(name, "--xform", 3)):
                 return EXTRACT_REASON
-        elif _short_flag_has(tok, "Ps" if head == "bsdtar" else "P", "".join(sorted(_TAR_VALUE_LETTERS))):
+        elif _short_flag_has(tok, "P", _TAR_VALUE_LETTERS):
             return EXTRACT_REASON
     if rest and not rest[0].startswith("-") and _TAR_MODE_RE.match(rest[0]) and "P" in rest[0]:
         return EXTRACT_REASON
+    # GNU tar uses -s for ordering. BSD tar takes a substitution, which must
+    # neither climb out of the extraction folder nor make a name absolute.
+    for name, value in _options(rest, _TAR_VALUE_LETTERS + "s"):
+        if name == "-s" and value:
+            if ".." in value or "$" in value or "\\" in value:
+                return EXTRACT_REASON
+            if _tar_rewrite(value) and value.split(value[0], 3)[2].startswith("/"):
+                return EXTRACT_REASON
     dirs: list[Path] = []
     operands = _tar_operands(rest, cwd, dirs)
     if operands is None:
@@ -2179,49 +2347,51 @@ def _tar_extract_reason(head: str, rest: list[str], clients: Path, cwd: Path) ->
     return EXTRACT_REASON if any(_reaches(d, clients) for d in dirs) else ""
 
 
-def _short_option_values(rest: list[str], value_letters: str) -> tuple[list[tuple[str, str]], str]:
-    """Read short-option clusters the way getopt does: in `-qod..` or `-qod ..`
-    the first letter that takes a value takes the rest of the word, or the next
-    word when it ends the word. Returns ([(letter, value)], every flag letter
-    seen before a value letter). Words after `--` are not options."""
-    values: list[tuple[str, str]] = []
-    flags = ""
-    j = 0
-    while j < len(rest):
-        tok = rest[j]
-        if tok == "--":
-            break
-        if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
-            for index, letter in enumerate(tok[1:], start=1):
-                if letter in value_letters:
-                    value = tok[index + 1:]
-                    if not value:
-                        value = rest[j + 1] if j + 1 < len(rest) else ""
-                        j += 1
-                    values.append((letter, value))
-                    break
-                flags += letter
-        j += 1
-    return values, flags
+def _compress_paths(args: list[str]) -> tuple[list[str], list[str]]:
+    """PowerShell accepts source lists and a separate destination in either parameter order."""
+    words = iter(args)
+    sources, output, plain = [], [], []
+    for word in words:
+        if not word.startswith("-"):
+            plain.extend(word.split(","))
+            continue
+        flag, _, attached = word[1:].partition(":")
+        flag = flag.casefold()
+        if "destinationpath".startswith(flag):
+            output.append(attached or next(words, ""))
+        elif "path".startswith(flag) or "literalpath".startswith(flag):
+            sources.extend((attached or next(words, "")).split(","))
+        elif not attached and ("compressionlevel".startswith(flag) or flag in _GCI_VALUE_PARAMS):
+            next(words, None)
+    if not output and plain and (sources or len(plain) > 1):
+        output.append(plain.pop())
+    return sources + plain or ["."], output
 
 
-# unzip's options that take a value: -d EXDIR, -P PASSWORD, -I/-O character sets.
-_UNZIP_VALUE_LETTERS = "dPIO"
-
-
-def _unzip_reason(rest: list[str], clients: Path, cwd: Path, workspace: Path) -> str:
-    """unzip writes under -d EXDIR (in any cluster: -d DIR, -dDIR, -od.., -qod ..),
-    else the current directory. Listing, testing and printing modes (-l, -t, -p,
-    -c, -Z) write nothing; -: keeps `..` in member names."""
-    values, flags = _short_option_values(rest, _UNZIP_VALUE_LETTERS)
-    if ":" in flags:
-        return EXTRACT_REASON
-    if re.search(r"[ltpcZ]", flags):
-        return ""
-    targets = [value for letter, value in values if letter == "d"] or ["."]
-    if any(not target for target in targets):
-        return EXTRACT_REASON
-    return EXTRACT_REASON if any(_root_reaches(target, clients, cwd, workspace) for target in targets) else ""
+def _zip_outputs(name: str, args: list[str]) -> tuple[list[str], list[str]]:
+    """Extraction roots and explicit writes. The archive itself is input, the selected members are outputs."""
+    if name == "unzip":
+        options = list(_options(args, "dPIO"))
+        flags = {f for f, _ in options}
+        if "-:" in flags:
+            return [""], []  # Member names can climb out of the extraction directory.
+        if flags.intersection({"-l", "-t", "-p", "-c", "-Z"}):
+            return [], []
+        dirs = [v for f, v in options if f == "-d"]
+        files = [v for f, v in itertools.takewhile(lambda o: o[0] != "-x", options) if not f]
+    else:
+        dirs, files = [], []
+        words = iter(args)
+        for word in words:
+            if word == "-so":
+                return [], []
+            if word.startswith("-o"):
+                dirs.append(word[2:] or next(words, ""))
+            elif not word.startswith("-"):
+                files.append(word)
+        if not files or files.pop(0).lower() not in ("x", "e"):
+            return [], []
+    return dirs or ["."], dirs + files[1:]
 
 
 def _ditto_reason(rest: list[str], clients: Path, cwd: Path, workspace: Path) -> str:
@@ -2236,7 +2406,9 @@ def _ditto_reason(rest: list[str], clients: Path, cwd: Path, workspace: Path) ->
 
 def _installer_reason(name: str, args: list[str]) -> str:
     """pip / uv / pipx changing an installed Torque (or every tool at once)."""
-    if any(t in _INSTALL_ALL_VERBS for t in args):
+    if name == "uv" and "tool" in args and args[args.index("tool") + 1:][:1] == ["run"]:
+        return ""
+    if any(t in _INSTALL_ALL_VERBS for t in args) or ("tool" in args and "--all" in args):
         return f"{name} {' '.join(args[:2])} can remove or replace the installed Torque gate"
     if any(t in _INSTALL_VERBS for t in args) and any("torque" in t.casefold() for t in args):
         return f"{name} {' '.join(args[:2])} can remove or replace the installed Torque gate"
@@ -2266,7 +2438,7 @@ def _python_module(rest: list[str]) -> tuple[str | None, int]:
     j = 0
     while j < len(rest):
         tok = rest[j]
-        if tok in _PY_ARG_FLAGS:
+        if tok in _PY_ARG_FLAGS or _PY_VALUE_GROUP_RE.match(tok):
             j += 2
             continue
         m = _PY_M_FLAG_RE.match(tok)
@@ -2627,201 +2799,685 @@ def _delegate_reason(name: str, args: list[str]) -> str:
     return f"{shown} can reach a Salesforce org or client context"
 
 
-def _segments(command: str):
-    for part in _SPLIT_RE.split(command):
-        part = part.strip()
-        if not part:
+def _mount_sources(args: list[str]):
+    """Only a mount's source is on this machine. Ignore the path inside the container."""
+    words = iter(args)
+    for word in words:
+        option, eq, value = word.partition("=")
+        if option in ("--mount", "--volume", "-v"):
+            if not eq:
+                value = next(words, "")
+        elif word.startswith("-v"):
+            value = word[2:]
+        else:
             continue
-        try:
-            toks = shlex.split(part, posix=True)
-        except ValueError:
-            toks = part.split()
-        if toks:
-            yield _split_attached_redirections(toks)
+        if option == "--mount":
+            for field in value.split(","):
+                name, _, source = field.partition("=")
+                if name in ("src", "source"):
+                    yield source
+        elif ":" in value:
+            # Keep a Windows drive letter with its path.
+            colon = value.find(":", 2 if re.match(r"^[A-Za-z]:[/\\]", value) else 0)
+            if colon > 0:
+                yield value[:colon]
+
+
+def _recursive_permissions(args: list[str]) -> bool:
+    return any(_short_flag_has(t, "R") or t == "--recursive" for t in args)
+
+
+# Attached patterns and separators are not path operands. Other programs may
+# take a filename with the very same option letter (awk -F vs git commit -F).
+_PATTERN_OPTIONS = {"rg": "g", "tree": "IP", "cut": "d", "awk": "F", "gawk": "F", "mawk": "F",
+                    "nawk": "F", "diff": "x", "zip": "x"}
+
+
+def _data_option(name: str, word: str) -> bool:
+    return (len(word) > 2 and word.startswith("-") and
+            (word[1] in _PATTERN_OPTIONS.get(name, "") or
+             bool(PY_LAUNCHER_RE.match(name) and _PY_M_FLAG_RE.fullmatch(word))))
+
+
+_EMBEDDED_WORDS = re.compile(r"""[^\s'"`,;=()[\]<>]+""")
+_PROTECTED_PART = re.compile(r"(?:^|[/\\])(?:clients|\.claude)(?:[/\\]|$)", re.I)
+
+
+def _embedded_paths(word: str):
+    """Read filename arguments inside code, an import statement or another option."""
+    lower = word.casefold()
+    if "clients" not in lower and ".claude" not in lower and "file:" not in lower:
+        return
+    for path in _EMBEDDED_WORDS.findall(_without_client_names(word)):
+        if path.casefold().startswith("file:"):
+            raw = _uri_path(path)
+            yield raw
+            # A file URI can name the workspace under a different path or host.
+            match = _PROTECTED_PART.search(raw)
+            if match:
+                yield "$0/" + raw[match.start():].lstrip("/\\")
+        elif ":" in path and _PROTECTED_PART.match(path.partition(":")[2]) and ":/" not in path:
+            # A git object name (REV:path) is relative to the repository root.
+            yield "$0/" + path.partition(":")[2]
+        elif path != word and _PROTECTED_PART.search(path):
+            yield path
+
+
+# A simple command keeps its argument words separate from its redirections.
+# Only real operators supply targets. Keep the original quoting for decisions
+# about command position and never reuse a decision across working folders.
+class _Invocation:
+    def __init__(self, tokens: list[str]):
+        self.words: list[str] = []
+        self.redirects: list[tuple[str, str]] = []
+        rest = iter(tokens)
+        for word in rest:
+            match = None if getattr(word, "quoted", False) else _REDIRECT_RE.match(word)
+            if match:
+                self.redirects.append((match["op"], match["rest"] or next(rest, "")))
+            else:
+                self.words.append(word)
+
+    @cached_property
+    def head(self) -> int | None:
+        return _program(self.words)
+
+    @cached_property
+    def options(self) -> _LaunchOptions | None:
+        return _launch_options(self.words, self.head) if self.head is not None else None
+
+    @cached_property
+    def writes(self) -> set[str]:
+        return _write_targets(self)
+
+
+_invocations: dict[tuple, _Invocation] = {}
+
+
+def _invocation(tokens: list[str]) -> _Invocation:
+    if _deadline is None:
+        return _Invocation(tokens)
+    key = tuple((word, getattr(word, "written", None)) for word in tokens)
+    if key not in _invocations:
+        _invocations[key] = _Invocation(tokens)
+    return _invocations[key]
 
 
 def _without_redirections(toks: list[str]) -> list[str]:
-    """The command words, without redirections (<file, 2>/dev/null, > out) so
-    a redirection target is not mistaken for a subcommand or argument. Every
-    original token is still checked as a possible path."""
-    words: list[str] = []
-    skip = False
-    for tok in toks:
-        if skip:
-            skip = False
+    return _invocation(toks).words
+
+
+_RSYNC_OUTPUTS = ("--backup-dir", "--partial-dir", "--temp-dir", "--log-file", "--write-batch",
+                  "--only-write-batch")
+
+
+def _copy_targets(name: str, args: list[str]) -> list[str]:
+    """Account for directory creation, source removal and outputs besides the destination."""
+    letters = "gmotS" if name == "install" else _COPY_VALUE_LETTERS.get(name, "tS")
+    extra = _RSYNC_OUTPUTS if name == "rsync" else ()
+    options = list(_options(args, letters, ("--target-directory", "--suffix", *extra)))
+    paths = [v for f, v in options if not f]
+    into = [v for f, v in options if v and (f == "-t" or _is_long_flag(f, "--target-directory", 3))]
+    flags = {f for f, _ in options}
+    if (name == "mv" or (name == "install" and flags & {"-d", "--directory"})
+            or (name == "rsync" and "--remove-source-files" in flags)):
+        targets = paths + into
+    else:
+        targets = into or paths[-1:]
+    if name == "rsync":
+        targets += [v for f, v in options if v and (f == "-T" or f in extra)]
+    return targets
+
+
+_EX_SAVE = re.compile(r"(?:^|[|\n])\s*:?\s*(?:%|\d+(?:,\d+)?)?(w(?:rite|q|qall|all)?|x(?:it)?|up(?:date)?)"
+                      r"!?(?=\s|[|\n]|$)([^|\n]*)")
+
+
+def _editor_targets(args: list[str]) -> list[str]:
+    """Ex can save the current buffer or write a named file. A print or quit writes neither."""
+    files, commands, targets = [], [], []
+    for flag, value in _options(args, "cSTu", ("--cmd",)):
+        if flag in ("-c", "--cmd") or (not flag and value.startswith("+")):
+            commands.append(value.lstrip("+"))
+        elif not flag:
+            files.append(value)
+    for command in commands:
+        for save in _EX_SAVE.finditer(command):
+            path = save[2].strip()
+            if path:
+                targets.append(path)
+            else:
+                targets.extend(files)
+    return targets
+
+
+def _write_operands(name: str, args: list[str]) -> list[str]:
+    """A copy changes the destination, a move changes both sides, a listing writes neither."""
+    if name in _OUTPUT_OPTIONS:
+        letters, flags = _OUTPUT_OPTIONS[name]
+        return [v for f, v in _options(args, letters, flags) if f in flags and v]
+    if name == "patch":
+        options = _patch_options(args) or []
+        targets = [v for f, v in options if f in ("-d", "-o", "-r", "-B") or any(
+            _is_long_flag(f, flag, 4) for flag in ("--directory", "--output", "--reject-file", "--prefix"))]
+        # The second plain operand supplies the patch text.
+        return targets + [v for f, v in options if not f][:1]
+    if name in ("cp", "install", "ln", "mv", "rsync", "scp", "ditto"):
+        return _copy_targets(name, args)
+    if name in _FILTERS:
+        return _filter_actions(name, tuple(args)).writes
+    if name in ("ex", "vim"):
+        return _editor_targets(args)
+    if name in ("perl", "ruby"):
+        options = list(_options(args, "eEI" if name == "perl" else "erIC", attached="i"))
+        return [v for f, v in options if not f] if any(f == "-i" for f, _ in options) else []
+    if name == "dd":
+        return [a[3:] for a in args if a.startswith("of=")]
+    if name == "touch":
+        return [v for f, v in _options(args, "rdt", ("--reference", "--date")) if not f]
+    if name in TAR_HEADS:
+        options = list(_options(_tar_arguments(args), _TAR_VALUE_LETTERS, ("--directory", "--file")))
+        if _tar_extracts(args):
+            if any(f in ("-O", "--to-stdout") for f, _ in options):
+                return []
+            return [v for f, v in options if f in ("", "-C") or _is_long_flag(f, "--directory", 5)]
+        if any(f in ("-t", "-d", "--list", "--diff", "--compare") for f, _ in options):
+            return []
+        return [v for f, v in options if f == "-f" or _is_long_flag(f, "--file", 4)]
+    if name in ("unzip", "7z"):
+        return _zip_outputs(name, args)[1]
+    if name == "compress-archive":
+        return _compress_paths(args)[1]
+    if name in _REMOVE_VERBS:
+        return _removal_targets(name, args)
+    return args
+
+
+def _writer_commands(command: _Invocation):
+    """Each find action is a separate command with its own destination."""
+    words, program = command.words, command.head
+    if program is None:
+        return
+    if _FIND_EXEC.intersection(words[:program]) and any(_basename(w) == "find" for w in words[:program]):
+        rest = iter(words)
+        for word in rest:
+            if word in _FIND_EXEC:
+                action = _invocation(list(itertools.takewhile(lambda arg: arg not in (";", "+"), rest)))
+                if action.head is not None:
+                    yield action
+    else:
+        yield command
+
+
+def _write_targets(command: _Invocation) -> set[str]:
+    """Check the actual targets of redirections and writing programs before the older split loses quotes."""
+    targets = {path for op, path in command.redirects if ">" in op and path}
+    for writer in _writer_commands(command):
+        words, head = writer.words, writer.head
+        for i in range(head, len(words)):
+            name = _basename(words[i])
+            if name in _WRITE_VERBS and _command_position(words, i, head=head, options=writer.options):
+                targets.update(_write_operands(name, words[i + 1:]))
+                break
+    for path in list(targets):
+        if _BRACE_GROUP_RE.search(getattr(path, "raw", path)):
+            targets.update(_expand_braces(path).split())
+    return targets
+
+
+# Check each possible program in one working folder. Both modes protect the
+# filesystem. Connected mode makes its own org decision in connected_routes.
+# What a web request shows of itself: whether it can change something, and whether the
+# host it goes to stands in the command. A variable, another command's output, a config
+# file or a list of addresses is filled in after the gate has read the line, so an org
+# address in it is never seen (docs/ai-access.md, "What the gate cannot see").
+_CURL_LETTERS = frozenset("AbcCdDeEFHKmoPQrtTuUwxXyYz")
+_CURL_VALUES = tuple("""abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config
+    connect-timeout connect-to continue-at cookie cookie-jar create-file-mode crlfile curves data data-ascii
+    data-binary data-raw data-urlencode delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-url
+    dump-header ech egd-file engine etag-compare etag-save expect100-timeout form form-string ftp-account
+    ftp-alternative-to-user ftp-method ftp-port ftp-ssl-ccc-mode happy-eyeballs-timeout-ms haproxy-clientip header
+    hostpubmd5 hostpubsha256 hsts interface ip-tos ipfs-gateway json keepalive-cnt keepalive-time key key-type krb
+    libcurl limit-rate local-port login-options mail-auth mail-from mail-rcpt max-filesize max-redirs max-time
+    netrc-file noproxy oauth2-bearer output output-dir parallel-max parallel-max-host pass pinnedpubkey preproxy
+    proto proto-default proto-redir proxy proxy-cacert proxy-capath proxy-cert proxy-cert-type proxy-ciphers
+    proxy-crlfile proxy-header proxy-key proxy-key-type proxy-pass proxy-pinnedpubkey proxy-service-name
+    proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword proxy-tlsuser proxy-user proxy1.0 pubkey quote
+    random-file range rate referer request request-target resolve retry retry-delay retry-max-time sasl-authzid
+    service-name sigalgs socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time stderr
+    telnet-option tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii
+    trace-config unix-socket upload-file upload-flags url url-query user user-agent variable vlan-priority
+    write-out""".split())
+_WGET_LETTERS = frozenset("aABDeiIloOPQRtTUwX")
+_WGET_VALUES = tuple("""accept accept-regex append-output base bind-address body-data body-file ca-certificate
+    ca-directory certificate certificate-type ciphers config connect-timeout crl-file cut-dirs default-page
+    directory-prefix dns-servers dns-timeout domains exclude-directories exclude-domains execute follow-tags
+    ftp-password ftp-user header hsts-file http-password http-user ignore-tags include-directories input-file level
+    limit-rate load-cookies local-encoding max-redirect method output-document output-file password post-data
+    post-file prefer-family private-key private-key-type progress proxy-password proxy-user quota read-timeout
+    referer regex-type reject reject-regex rejected-log remote-encoding report-speed restrict-file-names
+    save-cookies secure-protocol timeout tries use-askpass user user-agent wait waitretry warc-dedup warc-file
+    warc-header warc-max-size warc-tempdir""".split())
+_HTTPIE_LETTERS = frozenset("aAopPs")
+_HTTPIE_VALUES = tuple("""auth auth-type bearer boundary cert cert-key cert-key-pass ciphers compress-level
+    default-scheme format-options generate history-print http-version interface max-headers max-redirects output
+    pretty print proxy raw resolve response-charset response-mime session session-read-only ssl
+    style timeout unix-socket verify""".split())
+_PS_WEB_SWITCHES = tuple("""allowinsecureredirect allowunencryptedauthentication disablekeepalive followrellink
+    noproxy passthru preserveauthorizationonredirect preservehttpmethodonredirect proxyusedefaultcredentials resume
+    skipcertificatecheck skipheadervalidation skiphttperrorcheck usebasicparsing usedefaultcredentials
+    verbose""".split())
+_PS_WEB_OPTION_RE = re.compile(r"-(?:met|meth|metho|method|uri|body|infile|custommethod)(?::.*)?", re.I | re.S)
+_WEB_SCHEME_RE = re.compile(r"(?:[a-z][a-z0-9+.-]*://+|(?:https?|ftps?|wss?):/*)", re.I)
+# A complete name with a common ending also counts when a variable follows it directly:
+# `https://api.example.com$ENDPOINT` holds the path there.
+_WEB_HOST_RE = re.compile(r"[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9-]+\.)+(?:com|org|net|io|dev|edu|gov|ai)\$(?:\w+|\{\w+\})")
+# `"$@"` and `"${LIST[@]}"` stand for any number of words, options included.
+_WEB_MORE_WORDS_RE = re.compile(r"\$[@*]|\$\{[@*]|\$\{\w+\[[@*]\]")
+_WEB_ONE_NAME_RE = re.compile(r"\$(?:\w+|\{[^}]*\})")
+_SF_API_PATH_RE = re.compile(r"/services/(?:data|async|apexrest|soap|oauth2|wave)\b", re.I)
+_READING_METHODS = {"get", "head", "options", "default"}
+WEB_READERS = {"curl": "curl", "wget": "wget", "wget2": "wget", "http": "httpie", "https": "httpie", "xh": "httpie",
+               "xhs": "httpie", "invoke-webrequest": "powershell", "invoke-restmethod": "powershell",
+               "iwr": "powershell", "irm": "powershell"}
+
+
+class _WebRequest:
+    """What one request says: its method, whether it sends a body, and its addresses."""
+
+    def __init__(self):
+        self.method: str | None = None
+        self.body = self.query = self.implied = self.elsewhere = False
+        self.addresses: list[str] = []
+
+    def writes(self) -> bool:
+        if self.elsewhere or any(_WEB_MORE_WORDS_RE.search(a) for a in self.addresses):
+            return True
+        unseen = [a for a in self.addresses if not _web_host_shown(a)]
+        if self.method is None and len(unseen) > 1 and any(map(_WEB_ONE_NAME_RE.fullmatch, unseen)):
+            return True                               # `curl $OPTIONS "$ADDRESS"`: the first may hold the method
+        if self.method is not None:
+            return self.method.strip("'\"").casefold() not in _READING_METHODS
+        return self.implied or (self.body and not self.query)
+
+    def hidden(self) -> bool:
+        return self.elsewhere or not self.addresses or not all(map(_web_host_shown, self.addresses))
+
+
+def _web_host_shown(address: str) -> bool:
+    """The host of this address stands in the command as plain characters. What follows it
+    (a port, a path, a query) may be filled in."""
+    address = address.strip("'\"")
+    if address[:5].casefold() == "file:":
+        return True
+    if address.startswith("://"):
+        address = address[3:]
+    rest = _WEB_SCHEME_RE.sub("", address, count=1) if _WEB_SCHEME_RE.match(address) else address
+    host = re.split(r"[/?#\\]", rest, maxsplit=1)[0].rsplit("@", 1)[-1]
+    if host.startswith(":") and rest == address:
+        return True                                   # HTTPie's `:3000/path` is this computer
+    host = re.sub(r":[^\]]*\Z", "", host) if host.startswith("[") else host.partition(":")[0]
+    return _WEB_HOST_RE.fullmatch(host) is not None
+
+
+# Complete options without a value whose name also begins a longer one that takes a value.
+_WEB_SWITCHES = frozenset("compress cookies crlf get head hsts keepalive netrc parallel proxy ssl".split())
+
+
+def _web_words(args: list[str], letters: frozenset, values: tuple):
+    """(option name or "", value) for each option and each plain word of a web client's line.
+    A long option may be shortened, as curl and wget allow."""
+    i, plain = 0, False
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if plain or not word.startswith("-") or word == "-":
+            yield "", word
+        elif word == "--":
+            plain = True
+        elif word.startswith("--"):
+            name, joined, value = word[2:].partition("=")
+            expand = name.startswith("expand-")
+            name = name[7:] if expand else name
+            full = name if name in values else "" if name in _WEB_SWITCHES else next(
+                (v for v in values if v.startswith(name)), "")
+            if full and not joined:
+                value, i = (args[i] if i < len(args) else ""), i + 1
+            # curl fills `{{NAME}}` in the value of an `--expand-` option
+            yield full or name, "$" if expand and "{{" in value else value
+        else:
+            for at, letter in enumerate(word[1:], 2):
+                if letter in letters:
+                    value = word[at:]
+                    if not value:
+                        value, i = (args[i] if i < len(args) else ""), i + 1
+                    yield letter, value
+                    break
+                yield letter, ""
+
+
+def _curl_requests(args: list[str]) -> list[_WebRequest]:
+    now = _WebRequest()
+    found = [now]
+    for name, value in _web_words(args, _CURL_LETTERS, _CURL_VALUES):
+        if name in ("", "url"):
+            now.addresses.append("$" if name and value.startswith("@") else value)   # `--url @FILE` is a list
+        elif name in ("X", "request"):
+            now.method = value
+        elif name in ("d", "F", "T", "json", "upload-file") or re.match(r"(?:data|form)(?:-|\Z)(?!escape)", name):
+            now.body = True
+        elif name in ("G", "get", "I", "head"):
+            now.query = True
+        elif name in ("K", "config"):
+            now.elsewhere = True
+        elif name == "connect-to" and re.search(r"[$`]", value):
+            now.addresses.append("$")
+        elif "$" in name or "`" in name:
+            now.implied = True
+        elif name in (":", "next"):
+            now = _WebRequest()
+            found.append(now)
+    return found
+
+
+def _wget_requests(args: list[str]) -> list[_WebRequest]:
+    now = _WebRequest()
+    for name, value in _web_words(args, _WGET_LETTERS, _WGET_VALUES):
+        if name in ("e", "execute"):
+            # a line of wget's start-up file: `-e method=DELETE`
+            name, _, value = value.partition("=")
+            name = name.strip().casefold().replace("_", "-")
+            name = {"input": "input-file"}.get(name, name)
+        if name == "":
+            now.addresses.append(value)
+        elif name == "method":
+            now.method = value
+        elif name in ("post-data", "post-file", "body-data", "body-file"):
+            now.body = True
+        elif name in ("i", "input-file"):
+            now.addresses.append("$")
+        elif name == "config":
+            now.elsewhere = True
+        elif "$" in name or "`" in name:
+            now.implied = True
+    return [now]
+
+
+def _httpie_requests(args: list[str]) -> list[_WebRequest]:
+    now = _WebRequest()
+    words = [value for name, value in _web_words(args, _HTTPIE_LETTERS, _HTTPIE_VALUES) if name == ""]
+    if len(words) > 1 and re.fullmatch(r"[A-Za-z]+|\$\w+|\$\{\w+\}", words[0]):
+        now.method = words.pop(0)
+        if now.method.startswith("$"):
+            now.addresses.append("$")                 # the method or the address: it cannot be told
+    now.implied = True                                # with data, or text piped in, HTTPie posts
+    now.addresses += words[:1]
+    return [now] if now.addresses else []             # `src/http` as another program's last word
+
+
+def _powershell_requests(args: list[str]) -> list[_WebRequest]:
+    now = _WebRequest()
+    i = 0
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word.startswith("@"):
+            now.elsewhere = True                      # a splatted table holds the address and the method
             continue
-        m = _REDIRECT_RE.match(tok)
-        if m:
-            skip = not m.group("rest")
+        if not re.match(r"-[A-Za-z]", word):
+            if not now.addresses:
+                now.addresses.append(word)
             continue
-        words.append(tok)
-    return words
+        name, joined, value = word[1:].partition(":")
+        name = name.casefold()
+        if any(switch.startswith(name) for switch in _PS_WEB_SWITCHES) and not "uri".startswith(name):
+            continue
+        if not joined:
+            value, i = (args[i] if i < len(args) else ""), i + 1
+        if "uri".startswith(name):
+            now.addresses.insert(0, value)
+        elif "method".startswith(name) or "custommethod".startswith(name):
+            now.method = value
+    return [now]
+
+
+_READS_A_FILE_RE = re.compile(r"(?:\A|[\s;&|({])(?:source|\.|eval)\s")
+
+
+def _set_once(text: str, name: str) -> bool:
+    """The variable's name stands in the text once without a `$`: where it gets its value.
+    `read NAME`, a loop, a second value or a sourced file could give it another."""
+    named = re.findall(rf"(?<![\w$])(\$\{{)?{re.escape(name)}(?!\w)(:?=)?", text)
+    return sum(not braces or bool(default) for braces, default in named) == 1 and not _READS_A_FILE_RE.search(text)
+
+
+def _calls_web_client(toks: list[str]) -> bool:
+    command = _invocation(toks)
+    return command.head is not None and _basename(command.words[command.head]) in WEB_READERS
+
+
+def web_request_hidden(name: str, args: list[str]) -> str:
+    """Why this web request needs its address written out, or "": it can change something
+    (another method than a read, a body, an upload), or it asks for a path of Salesforce's
+    interface, and the host it goes to does not stand in the command."""
+    kind = WEB_READERS.get(name)
+    if kind is None:
+        return ""
+    if args and (args[0] in ("--help", "--version", "-V") or (args[0] == "-h" and kind != "httpie")):
+        return ""                                     # HTTPie's -h shows only the headers of the answer
+    requests = {"curl": _curl_requests, "wget": _wget_requests, "httpie": _httpie_requests,
+                "powershell": _powershell_requests}[kind](args)
+    if kind in ("curl", "wget") and any(_PS_WEB_OPTION_RE.fullmatch(a) for a in args):
+        requests += _powershell_requests(args)        # Windows PowerShell's own `curl` and `wget`
+    for request in requests:
+        if not request.hidden():
+            continue
+        if request.writes():
+            return "can change data at an address the command does not show"
+        if any(_SF_API_PATH_RE.search(a) for a in request.addresses):
+            return "asks for a path of Salesforce's interface at an address the command does not show"
+    return ""
+
+
+class _CommandCheck(NamedTuple):
+    clients: Path
+    claude_dir: Path
+    workspace: Path
+    cwd: Path
+    org_rules: bool
+    copy: bool
+    alone: bool
+
+    def salesforce(self, name: str, args: list[str]) -> str:
+        if _sf_is_help(args) or _sf_is_version(args):
+            return ""
+        shown = f"{name or 'sf'} {' '.join(args[:2])}"
+        if self.org_rules:
+            topic = _sf_topic(args)
+            has_org = _sf_has_org_flag(args, topic)
+            if has_org and topic[:1] == ("code-analyzer",):
+                return (f"{shown} names an org (-o is --target-org, the org "
+                        "its remote analysis engines reach). Run it without -o and --target-org for a local "
+                        "analysis; -f/--output-file names the output file")
+            if has_org or not _sf_is_local(args):
+                return f"{shown} can reach a Salesforce org"
+        if _sf_tree_reader_reaches(args, self.clients, self.cwd, self.workspace):
+            return f"{shown} would read client context." + NARROW_PATH_HINT
+        return ""
+
+    def git(self, args: list[str], words: list[str]) -> str:
+        if _git_reaches(args, self.clients, self.cwd, self.workspace):
+            return "git grep or git diff over untracked files can read client context." + NARROW_PATH_HINT
+        if _git_wipe_reaches(args, words, self.clients, self.claude_dir, self.cwd):
+            return GIT_WIPE_REASON
+        if _git_listing_reaches(args, self.clients, self.cwd):
+            return GIT_LISTING_REASON
+        if _git_patch_reason(args, self.workspace, self.cwd):
+            return PATCH_REASON
+        return _git_stage_reason(args, self.clients, self.claude_dir, self.cwd, self.workspace)
+
+    def entry(self, name: str, args: list[str], first: bool) -> str:
+        """The console script and its Python module share the same allowlist."""
+        if not self.org_rules:
+            if name == "torque" and args[:1] == ["check"]:
+                return _check_connected_reason(args, self.clients, self.cwd, self.workspace)
+            return ""
+        if name != "torque":
+            return _delegate_reason(name, args)
+        return _torque_reason(args, self.workspace, self.cwd, self.copy, self.clients, self.alone and first)
+
+    def python(self, rest: list[str], first: bool) -> str:
+        module, after = _python_module(rest)
+        if not module:
+            return ""
+        args = rest[after:]
+        if self.org_rules and module in ("cumulusci", "cumulusci.cli.cci"):
+            return _salesforce_tool_reason("cumulusci", args)
+        if module in TORQUE_MAIN_MODULES:
+            return self.entry("torque", args, first)
+        if module == "pip":
+            return _installer_reason("python -m pip", args)
+        if DELEGATE_MODULE_RE.match(module):
+            return self.entry(f"python -m {module}", args, first)
+        if module.startswith("torque.") and module not in TORQUE_HARMLESS_MODULES:
+            return f"python -m {module} is not an allowed torque entry point"
+        return ""
+
+    def program(self, tokens: list[str], words: list[str], index: int, name: str) -> str:
+        tok, args = words[index], words[index + 1:]
+        if self.org_rules and name in _WEB_CLIENTS:
+            if _salesforce_host(args):
+                return "this web request reaches a Salesforce org or login host"
+            # The second, rougher reading can cut a quoted body in pieces, so only the exact one counts.
+            exact = any(hasattr(word, "raw") for word in words)
+            hidden = web_request_hidden(name, args) if exact else ""
+            if hidden:
+                return (f"this web request {hidden}, and it could be an org. Write the address out "
+                        "in the command (https://api.example.com/...); the path after the host can stay a variable")
+        if _is_sf_token(tok):
+            return self.salesforce(name, args)
+        if name in SALESFORCE_TOOLS:
+            # Installing one runs nothing, and "force" is also an everyday word: that one counts
+            # only where the program stands.
+            named = _INSTALLS.intersection(words[:index]) or (
+                (name == "force" or re.search(r"(?<!bin)[/\\]", tok)) and index != _invocation(tokens).head)
+            return "" if named or not self.org_rules else _salesforce_tool_reason(name, args)
+        if name == "git":
+            return self.git(args, words)
+        if _INSTALLER_RE.match(name) or name == "brew":
+            return _installer_reason(name, args)
+        if name in CONSOLE_SCRIPTS:
+            first = index == 0 or (PY_LAUNCHER_RE.match(_basename(words[0])) is not None
+                                   and _python_module(words[1:]) == (tok, index))
+            return self.entry("torque" if CONSOLE_SCRIPTS[name] == "torque" else name, args, first)
+        if PY_LAUNCHER_RE.match(name):
+            return self.python(args, index == 0)
+        if name == "patch":
+            return _patch_reason(tokens, words, index, self.workspace, self.cwd)
+        return self.filesystem(tok, name, args)
+
+    def filesystem(self, tok: str, name: str, args: list[str]) -> str:
+        clients, workspace, cwd = self.clients, self.workspace, self.cwd
+        if name in _LINK_CHECKS:
+            return LN_REASON if _LINK_CHECKS[name](args, clients, cwd, workspace) else ""
+        if name in ("docker", "podman"):
+            if any(_root_reaches(source, tree, cwd, workspace)
+                   for source in _mount_sources(args) for tree in (clients, self.claude_dir)):
+                return "this mount exposes client context or the hook configuration"
+        elif name in ("chmod", "chown") and _recursive_permissions(args):
+            if any(_root_reaches(path, tree, cwd, workspace)
+                   for path in _removal_targets(name, args) for tree in (clients, self.claude_dir)):
+                return "this recursive permission change includes client context or the hook configuration"
+        elif name == "compress-archive":
+            sources, _ = _compress_paths(args)
+            if any(_root_reaches(source, clients, cwd, workspace) for source in sources):
+                return "this archive can include client context." + NARROW_PATH_HINT
+        elif name in ("unzip", "7z"):
+            roots, _ = _zip_outputs(name, args)
+            if any(not d or _root_reaches(d, clients, cwd, workspace) for d in roots):
+                return EXTRACT_REASON
+        elif name == "ditto":
+            return _ditto_reason(args, clients, cwd, workspace)
+        elif name in TAR_HEADS:
+            reason = _tar_extract_reason(args, clients, cwd)
+            if reason:
+                return reason
+            operands = _tar_operands(args, cwd)
+            if operands is None or any(_root_reaches(raw, clients, base, workspace) for raw, base in operands):
+                return _RECURSIVE_REASON
+        elif _is_recursive_search(tok, args) and _recursive_search_reaches(name, args, clients, cwd, workspace):
+            return _RECURSIVE_REASON
+        return ""
+
+    def paths(self, tokens: list[str], words: list[str], name: str, writes: set[str]) -> str:
+        for tok in _removal_operands(words):
+            if any(_holds_gate(path) for path in _token_paths(tok, self.cwd)[0]):
+                return ("this command would remove or replace the environment that holds the Torque gate "
+                        "or the hook's Python")
+        for tok in dict.fromkeys([*tokens, *writes]):
+            if tok not in writes and (_data_option(name, tok) or re.fullmatch(r"[^/\\]*\w\[clients\][^/\\]*", tok)):
+                continue
+            for part in (tok, *_attached_values(tok), *_embedded_paths(tok)):
+                reason = _token_reason(part, self.clients, self.claude_dir, self.workspace, self.cwd, tok in writes)
+                if reason:
+                    if _has_glob_char(_token_operand(tok) or tok):
+                        return (f"the glob {tok} expands to paths that include client context, the hook "
+                                "configuration or the Torque installation." + NARROW_PATH_HINT)
+                    return reason
+        if name in ("rm", "mv"):
+            for tok in _removal_operands(words):
+                # A target only the shell knows has a rule of its own (_unknown_target).
+                if not _PARAM_RE.search(re.sub(r"\$(?:PWD\b|\{PWD\})", "", tok)) and any(
+                        _root_reaches(tok, tree, self.cwd, self.workspace) for tree in (self.clients, self.claude_dir)):
+                    return "this command would remove or move the whole workspace, or client context in it"
+        return ""
+
+
+_LINK_CHECKS = {"ln": _ln_reaches, "mklink": _mklink_reaches, "new-item": _new_item_reaches}
+_RECURSIVE_REASON = "this command can search client context recursively." + NARROW_PATH_HINT
 
 
 def _block_command(toks: list[str], clients: Path, claude_dir: Path, workspace: Path, cwd: Path,
-                   org_rules: bool = True, copy: bool = False, alone: bool = False, line: _Line = _Line()) -> str:
-    """Scan every token (not just the head) so a wrapper, an env-var prefix, or a
-    grouping construct cannot hide an org call, a client-context command, or a
-    self-disable attempt behind it. `alone`: these tokens are the whole call (one
-    simple command, nothing chained, piped, redirected or nested)."""
-    destructive = (any(_basename(t) in DESTRUCTIVE_VERBS for t in toks)
-                   or any(re.match(r"^(\d+|&)?>", t) for t in toks))
-    if destructive:
-        for t in toks:
-            if _glob_targets_root(_token_operand(t) or t, workspace, cwd):
-                return ("this command uses a glob at the workspace root that could remove or "
-                        "overwrite workspace.json or the hook configuration")
-    words = _without_redirections(toks)
+                   org_rules: bool = True, copy: bool = False, alone: bool = False, line: _Line = _Line(),
+                   actual: bool = True, work: _CommandWork | None = None) -> str:
+    """Check candidate programs first, then paths in every word, including data arguments."""
+    command = _invocation(toks)
+    words, program = command.words, command.head
+    program_name = _basename(words[program]) if program is not None else ""
+    writes = command.writes if actual else set()
+    for target in writes:
+        if _glob_targets_root(_token_operand(target) or target, workspace, cwd):
+            return ("this command uses a glob at the workspace root that could remove or "
+                    "overwrite workspace.json or the hook configuration")
     if _is_git_rm_cached_of_clients(toks, words, clients, cwd):
         # The way out of a tracked clients/: it only removes index entries.
         return ""
+    check = _CommandCheck(clients, claude_dir, workspace, cwd, org_rules, copy, alone)
+    git_paths = []
     for i, tok in enumerate(words):
-        rest = words[i + 1:]
-        if _GIT_CORE_PROGRAM_RE.match(_basename(tok)) and re.search(r"[/\\]", tok):
+        if tok.startswith(("GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=", "GIT_INDEX_FILE=")):
+            git_paths.append(tok.partition("=")[2])
+        base = _basename(tok)
+        if (base not in _CHECKED_PROGRAMS and not _is_sf_token(tok) and not PY_LAUNCHER_RE.match(base)
+                and not _INSTALLER_RE.match(base) and not _GIT_CORE_PROGRAM_RE.match(base)):
+            continue
+        if base in SALESFORCE_TOOLS and (not actual or "://" in tok):
+            continue                    # a name in a text or an address calls nothing
+        if _GIT_CORE_PROGRAM_RE.match(base) and re.search(r"[/\\]", tok):
             return ("git's own programs (git-add, git-diff, ...) run from the git-core directory skip the "
                     "checks on git; use git")
-        if _basename(tok) == "git":
-            reason = _git_location_reason(rest, words[:i], workspace, cwd)
+        if base == "git" and (git_paths or (i + 1 < len(words) and words[i + 1].startswith("-"))):
+            reason = _git_location_reason(words[i + 1:], git_paths, workspace, cwd)
             if reason:
                 return reason
-        if not _command_position(words, i, line):
-            # An argument of another command (which sf, git commit -m patch, npm version
-            # patch, gh api -X PATCH) is not a call. Its path is still checked below.
-            pass
-        elif _is_sf_token(tok) and (_sf_is_help(rest) or _sf_is_version(rest)):
-            # oclif handles help and the global version flag before it runs a command,
-            # so these reach no org and read no tree, in either mode. (Connected mode's
-            # own classifier still refuses a credential command whatever its flags.)
-            pass
-        elif _is_sf_token(tok) and not org_rules:
-            if _sf_tree_reader_reaches(rest, clients, cwd, workspace):
-                return (f"{_basename(tok) or 'sf'} {' '.join(rest[:2])} would read client context."
-                        + NARROW_PATH_HINT)
-        elif _is_sf_token(tok):
-            topic = _sf_topic(rest)
-            if _sf_has_org_flag(rest, topic) and topic[:1] == ("code-analyzer",):
-                return (f"{_basename(tok) or 'sf'} {' '.join(rest[:2])} names an org (-o is --target-org, the org "
-                        "its remote analysis engines reach). Run it without -o and --target-org for a local "
-                        "analysis; -f/--output-file names the output file")
-            if _sf_has_org_flag(rest, topic):
-                return f"{_basename(tok) or 'sf'} {' '.join(rest[:2])} can reach a Salesforce org"
-            if not _sf_is_local(rest):
-                return f"{_basename(tok) or 'sf'} {' '.join(rest[:2])} can reach a Salesforce org"
-            if _sf_tree_reader_reaches(rest, clients, cwd, workspace):
-                return (f"{_basename(tok) or 'sf'} {' '.join(rest[:2])} would read client context."
-                        + NARROW_PATH_HINT)
-        elif _basename(tok) == "git" and _git_reaches(rest, clients, cwd, workspace):
-            return "git grep or git diff over untracked files can read client context." + NARROW_PATH_HINT
-        elif _basename(tok) == "git" and _git_wipe_reaches(rest, words, clients, claude_dir, cwd):
-            return GIT_WIPE_REASON
-        elif _basename(tok) == "git" and _git_listing_reaches(rest, clients, cwd):
-            return GIT_LISTING_REASON
-        elif _basename(tok) == "git" and _git_patch_reason(rest, workspace, cwd):
-            return PATCH_REASON
-        elif _basename(tok) == "git" and (git_reason := _git_stage_reason(rest, clients, claude_dir, cwd, workspace)):
-            # Bind the reason once (it is computed here on the deny path only).
-            return git_reason
-        elif _INSTALLER_RE.match(_basename(tok)):
-            reason = _installer_reason(_basename(tok), rest)
-            if reason:
-                return reason
-        elif _basename(tok) in CONSOLE_SCRIPTS and not org_rules:
-            if CONSOLE_SCRIPTS[_basename(tok)] == "torque" and rest[:1] == ["check"]:
-                reason = _check_connected_reason(rest, clients, cwd, workspace)
-                if reason:
-                    return reason
+        if not _command_position(words, i, line, program or 0, command.options):
             continue
-        elif _basename(tok) in CONSOLE_SCRIPTS:
-            name = _basename(tok)
-            # The head of the command, or the module word of `python -m torque` at its head.
-            head = i == 0 or (PY_LAUNCHER_RE.match(_basename(words[0])) is not None
-                              and _python_module(words[1:]) == (tok, i))
-            reason = (_torque_reason(rest, workspace, cwd, copy, clients, alone and head)
-                      if CONSOLE_SCRIPTS[name] == "torque" else _delegate_reason(name, rest))
-            if reason:
-                return reason
-        elif PY_LAUNCHER_RE.match(_basename(tok)) and _python_module(rest)[0]:
-            module, after = _python_module(rest)
-            if not org_rules and (module in TORQUE_MAIN_MODULES or DELEGATE_MODULE_RE.match(module)):
-                reason = (_check_connected_reason(rest[after:], clients, cwd, workspace)
-                          if module in TORQUE_MAIN_MODULES and rest[after:after + 1] == ["check"] else "")
-                if reason:
-                    return reason
-                continue
-            args = rest[after:]
-            reason = ""
-            if module in TORQUE_MAIN_MODULES:
-                reason = _torque_reason(args, workspace, cwd, copy, clients, alone and i == 0)
-            elif module == "pip":
-                reason = _installer_reason("python -m pip", args)
-            elif DELEGATE_MODULE_RE.match(module):
-                reason = _delegate_reason(f"python -m {module}", args)
-            elif (module == "torque" or module.startswith("torque.")) and module not in TORQUE_HARMLESS_MODULES:
-                reason = f"python -m {module} is not an allowed torque entry point"
-            if reason:
-                return reason
-        elif _basename(tok) == "ln":
-            if _ln_reaches(rest, clients, cwd, workspace):
-                return LN_REASON
-        elif _basename(tok) == "mklink":
-            if _mklink_reaches(rest, clients, cwd, workspace):
-                return LN_REASON
-        elif _basename(tok) == "new-item":
-            if _new_item_reaches(rest, clients, cwd, workspace):
-                return LN_REASON
-        elif _basename(tok) == "patch":
-            reason = _patch_reason(toks, words, i, workspace, cwd)
-            if reason:
-                return reason
-        elif _basename(tok) == "unzip":
-            reason = _unzip_reason(rest, clients, cwd, workspace)
-            if reason:
-                return reason
-        elif _basename(tok) == "ditto":
-            reason = _ditto_reason(rest, clients, cwd, workspace)
-            if reason:
-                return reason
-        elif _basename(tok) in TAR_HEADS:
-            reason = _tar_extract_reason(_basename(tok), rest, clients, cwd)
-            if reason:
-                return reason
-            operands = _tar_operands(rest, cwd)
-            if operands is None or any(_root_reaches(raw, clients, base, workspace) for raw, base in operands):
-                return "this command can search client context recursively." + NARROW_PATH_HINT
-        elif _is_recursive_search(tok, rest):
-            head = _basename(tok)
-            if _recursive_search_reaches(head, rest, clients, cwd, workspace):
-                return "this command can search client context recursively." + NARROW_PATH_HINT
-    chdir = _env_chdir(toks)
-    if chdir is not None:
-        # env -C DIR / --chdir=DIR runs the rest of the command in DIR.
-        target, rest_toks = chdir
-        if not target or "$" in target or "`" in target:
-            bases = _widened_cwds([cwd], [cwd], workspace)
-        else:
-            bases = [cwd, *_next_cwds([cwd], target)]
-        for base in dict.fromkeys(bases):
-            reason = _block_command(rest_toks, clients, claude_dir, workspace, base, org_rules, copy, line=line)
-            if reason:
-                return reason
-        return ""
-    for tok in _removal_operands(words):
-        paths, _ = _token_paths(tok, cwd)
-        if paths:
-            if any(_holds_gate(p) for p in paths):
-                return ("this command would remove or replace the environment that holds the Torque gate "
-                        "or the hook's Python")
-    writes = (any(_basename(t) in _WRITE_VERBS for t in words)
-              or any(re.match(r"^(\d+|&)?>", t) for t in toks))
-    head_index = toks.index(words[0]) if words else -1
-    for index, tok in enumerate(toks):
-        reason = _token_reason(tok, clients, claude_dir, workspace, cwd, writes and index != head_index)
+        if work is not None and i > (program or 0):
+            work.recheck(len(words) - i - 1)
+        reason = check.program(toks, words, i, base)
         if reason:
-            if _has_glob_char(_token_operand(tok) or tok):
-                return (f"the glob {tok} expands to paths that include client context, the hook "
-                        "configuration or the Torque installation." + NARROW_PATH_HINT)
             return reason
-    return ""
+    return check.paths(toks, words, program_name, writes)
 
 
 _GIT_CORE_PROGRAM_RE = re.compile(r"^git-[a-z0-9][a-z0-9-]*$")
@@ -2846,16 +3502,11 @@ def _is_git_rm_cached_of_clients(toks: list[str], words: list[str], clients: Pat
         return False
 
 
-def _git_location_reason(rest: list[str], before: list[str], workspace: Path, cwd: Path) -> str:
+def _git_location_reason(rest: list[str], git_paths: list[str], workspace: Path, cwd: Path) -> str:
     """git run against another repository or work tree (-C, --git-dir, --work-tree,
     -c core.worktree=, GIT_DIR=, GIT_WORK_TREE=) must stay inside project/: the
     gate's checks read the workspace's own repository."""
-    project = Path(os.path.realpath(str(workspace / "project")))
-    targets: list[tuple[str, Path]] = []
-    for word in before:
-        name, eq, value = word.partition("=")
-        if eq and name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
-            targets.append((value, cwd))
+    targets = [(value, cwd) for value in git_paths]
     base = cwd
     j = 0
     while j < len(rest):
@@ -2889,34 +3540,55 @@ def _git_location_reason(rest: list[str], before: list[str], workspace: Path, cw
             target = _resolve(where, raw)
         except (OSError, ValueError):
             return "git pointed at a repository or work tree the gate cannot resolve"
-        if not _is_within(target, project):
+        if not _is_within(target, _resolve(workspace, "project")):
             return ("git -C, --git-dir, --work-tree, core.worktree, GIT_DIR and GIT_WORK_TREE must stay inside "
                     "project/ in this mode. Run git from the directory instead")
     return ""
 
 
-def _env_chdir(toks: list[str]) -> tuple[str, list[str]] | None:
-    """For `env ... -C DIR` / `--chdir DIR` / `--chdir=DIR`, the directory and
-    the tokens with the option removed (DIR stays, as an ordinary word)."""
+def _env_cwds(toks: list[str], current: list[Path], workspace: Path) -> list[Path]:
+    """Keep the starting folder and every directory named by env -C. A wrapper
+    changes where its arguments run, never the next command's directory."""
+    bases = list(current)
+    depth = 0
     for i, tok in enumerate(toks):
         if _basename(tok) != "env":
             continue
-        j = i + 1
-        while j < len(toks) and (toks[j].startswith("-") or _ASSIGN_RE.match(toks[j])):
-            opt = toks[j]
-            if opt in ("-C", "--chdir"):
-                target = toks[j + 1] if j + 1 < len(toks) else ""
-                return target, toks[:j] + toks[j + 1:]
-            if opt.startswith("--chdir="):
-                return opt.split("=", 1)[1], toks[:j] + [opt.split("=", 1)[1]] + toks[j + 1:]
-            if opt.startswith("-C") and not opt.startswith("--"):
-                return opt[2:], toks[:j] + [opt[2:]] + toks[j + 1:]
-            j += 1
-    return None
+        for name, value in _options(toks[i + 1:], "CuSPa", ("--chdir", "--unset", "--split-string", "--argv0")):
+            if name == "-C" or _is_long_flag(name, "--chdir", 3):
+                depth += 1
+                if depth > MAX_COMMAND_DEPTH:
+                    raise _Unreadable("too many nested directory changes")
+                if not value or "$" in value or "`" in value:
+                    _add_cwds(bases, _widened_cwds(bases, current, workspace))
+                else:
+                    _add_cwds(bases, _next_cwds(bases, value))
+            elif not name and value != "-" and not _ASSIGN_RE.match(value):
+                break
+    return bases
 
 
 # Commands that delete, move away, lock or recreate what their arguments name.
 _REMOVE_VERBS = {"rm", "rmdir", "unlink", "shred", "truncate", "mv", "chmod", "chown", "virtualenv"}
+_REMOVE_OPTIONS = {"mv": ("tS", ("--target-directory", "--suffix")),
+                   "shred": ("ns", ("--iterations", "--size", "--random-source")),
+                   "truncate": ("rs", ("--reference", "--size")),
+                   "chmod": ("", ("--reference",)), "chown": ("", ("--reference", "--from"))}
+
+
+def _removal_targets(name: str, args: list[str]) -> list[str]:
+    """Skip option values, the mode or owner, and a move's destination."""
+    short, long = _REMOVE_OPTIONS.get(name, ("", ()))
+    options = list(_options(args, short, long))
+    paths = [value for option, value in options if not option]
+    if name == "mv":
+        into = any(flag == "-t" or _is_long_flag(flag, "--target-directory", 3) for flag, _ in options)
+        return paths if into else paths[:-1]
+    if name == "chmod" and any(re.fullmatch(r"-[rwxXstugo]+", arg) for arg in args):
+        return paths  # A symbolic mode such as -w was consumed as an option.
+    if name in ("chmod", "chown") and not any(_is_long_flag(f, "--reference", 4) for f, _ in options):
+        return paths[1:] if len(paths) > 1 else paths
+    return paths
 
 
 def _removal_operands(words: list[str]) -> list[str]:
@@ -2925,15 +3597,11 @@ def _removal_operands(words: list[str]) -> list[str]:
     recreating a virtual environment (python -m venv, virtualenv, uv venv)."""
     for i, tok in enumerate(words):
         name = _basename(tok)
-        args = [t for t in words[i + 1:] if not t.startswith("-")]
-        if name == "mv":
-            return args[:-1]
         if name in _REMOVE_VERBS:
-            return args
-        if name == "find" and any(t in ("-delete", "-exec", "-execdir") for t in words[i + 1:]):
-            return args
-        if name == "uv" and "venv" in words[i + 1:]:
-            return args
+            return _removal_targets(name, words[i + 1:])
+        if ((name == "find" and any(t in ("-delete", "-exec", "-execdir") for t in words[i + 1:]))
+                or (name == "uv" and "venv" in words[i + 1:])):
+            return [t for t in words[i + 1:] if not t.startswith("-")]
         if PY_LAUNCHER_RE.match(name):
             module, after = _python_module(words[i + 1:])
             if module in ("venv", "virtualenv"):
@@ -2948,18 +3616,28 @@ def _holds_gate(path: Path) -> bool:
     return any(_is_within(protected, path) for protected in (_package_dir(), *always, *writes))
 
 
+def _attached_values(tok: str) -> list[str]:
+    """What a short option can carry in its own word (curl -Tfile, sort -uofile). Which letter
+    takes a value differs from program to program, so the word is read from each of the first
+    letters on."""
+    if not re.match(r"-[A-Za-z]", tok) or "=" in tok:
+        return []
+    return [tok[start:] for start in range(2, min(len(tok), 7))]
+
+
 def _token_reason(tok: str, clients: Path, claude_dir: Path, workspace: Path, cwd: Path, write: bool) -> str:
-    """Why one Bash token is blocked, or "". write is True when the command
-    writes files and tok is not the command being run."""
+    """Why a token is blocked, or "". Only an actual write target has write=True."""
     if _targets_guarded_file(tok):
         return "this command targets workspace.json, the hook configuration, or consent and approval records"
-    # Resolve the ordinary reading once per token. Never share filesystem
-    # results across tokens or calls. The client check below additionally
-    # considers unknown parameters relative to the full workspace.
+    # Unknowns can stand for the workspace even when connected mode protects
+    # only a single client. Try the same folders for .claude and clients.
     paths, roots = _token_paths(tok, cwd)
+    variants, trees = _token_paths(tok, cwd, workspace)
     if any(_targets_guarded_file(p.as_posix()) for p in paths):
         return "this command targets workspace.json, the hook configuration, or consent and approval records"
-    if any(_is_within(p, claude_dir) for p in paths) or any(_reaches(r, claude_dir) for r in roots):
+    all_paths = paths if variants is paths else itertools.chain(paths, variants)
+    all_roots = roots if trees is roots else itertools.chain(roots, trees)
+    if any(_in_guarded_tree(p, claude_dir) for p in all_paths) or any(_reaches(r, claude_dir) for r in all_roots):
         return "this command targets the .claude hook configuration directory"
     if write and tok:
         # Protect the directory itself. Skills and worker roles inside remain editable.
@@ -2968,7 +3646,7 @@ def _token_reason(tok: str, clients: Path, claude_dir: Path, workspace: Path, cw
             return "this command targets the .agents folder, which holds the Antigravity hook configuration"
     if _TORQUE_INSTALL_RE.search(tok) or any(_is_within(p, _package_dir()) for p in paths):
         return "this command targets the installed Torque package that enforces this mode"
-    if _token_is_client_path(tok, clients, cwd, workspace):
+    if any(_in_guarded_tree(p, clients) for p in variants) or any(_reaches(r, clients) for r in trees):
         return "this command reaches client context"
     if any(_in_interpreter(p, write) for p in paths):
         return "this command targets the Python installation that runs the build-only mode hook"
@@ -2986,6 +3664,8 @@ def _expand_braces(command: str) -> str:
         if expanded == command:
             break
         command = expanded
+    if _BRACE_GROUP_RE.search(command):
+        raise _Unreadable("too many nested brace expansions")
     return command
 
 
@@ -3007,11 +3687,13 @@ def _expand_braces_once(command: str) -> str:
         while end < size and command[end] not in _BRACE_WORD_STOP:
             end += 1
         prefix, suffix = command[start:match.start()], command[match.end():end]
-        out.append(command[pos:start])
-        out.append(" ".join(prefix + alt + suffix for alt in match.group(1).split(",")))
-        total += len(out[-2]) + len(out[-1])
+        # Check the size before copying a long prefix once per alternative.
+        choices = match.group(1)
+        total += start - pos + len(choices) + (1 + choices.count(",")) * (len(prefix) + len(suffix))
         if total > MAX_EXPANDED_CHARS:
-            raise ValueError(f"brace expansion makes this command longer than {MAX_EXPANDED_CHARS:,} characters")
+            raise _Unreadable(f"brace expansion makes this command longer than {MAX_EXPANDED_CHARS:,} characters")
+        out.append(command[pos:start])
+        out.append(" ".join(prefix + alt + suffix for alt in choices.split(",")))
         pos = end
     if not out:
         return command
@@ -3057,6 +3739,8 @@ def _cd_target(toks: list[str]) -> str | None:
     if not args:
         return "~"
     target = args[0]
+    if len(args) > 1:
+        return ""                       # zsh: cd OLD NEW puts NEW in the place of OLD in the current path
     if target == "-" or target.startswith("+") or "$" in target or "`" in target:
         # cd -, pushd +N, or a runtime-built target.
         return ""
@@ -3077,6 +3761,18 @@ def _widened_cwds(seen: list[Path], start: list[Path], workspace: Path) -> list[
     return list(dict.fromkeys(out))
 
 
+def _possible_cwds(toks: list[str], cwds: list[Path]) -> list[Path]:
+    """Extra words can be a comment, PowerShell options or zsh's `cd OLD NEW`.
+    Keep both the plain folder and the substituted path."""
+    words = [t for t in _without_redirections(toks) if not t.startswith("-")]
+    at = next((i for i, word in enumerate(words) if word in _CD_HEADS), len(words))
+    args = words[at + 1:]
+    extra = _next_cwds(cwds, args[0]) if len(args) > 1 and "$" not in args[0] else []
+    if len(args) == 2 and words[at] == "cd" and args[0]:
+        extra.extend(Path(str(base).replace(*args, 1)) for base in cwds)
+    return extra
+
+
 def _next_cwds(cwds: list[Path], target: str) -> list[Path]:
     out: list[Path] = []
     for base in cwds:
@@ -3091,7 +3787,9 @@ def _next_cwds(cwds: list[Path], target: str) -> list[Path]:
 
 def _add_cwds(pool: list[Path], extra: list[Path]) -> list[Path]:
     for c in extra:
-        if c not in pool and len(pool) < _MAX_CWDS:
+        if c not in pool:
+            if len(pool) >= _MAX_CWDS:
+                raise _Unreadable("this command has too many possible working folders")
             pool.append(c)
     return pool
 
@@ -3110,151 +3808,1377 @@ def _one_command(command: str, tool_name: str) -> bool:
         return False
 
 
-def _scan_bash(command: str, clients: Path, claude_dir: Path, workspace: Path, cwd: Path | list[Path],
-               _depth: int = 0, org_rules: bool = True, copy: bool = False, alone: bool = False,
-               line: _Line | None = None) -> str:
-    """Check every simple command that command can run, as the command reader
-    (_read_commands) finds them, against each directory it could run in. `alone`: the
-    caller found the call to be one simple command (_one_command); it holds only when
-    the reader finds exactly one simple command in it too (a `bash -c` string is more)."""
-    if _depth == 0 and len(command) > MAX_INPUT_CHARS:
-        # decide() blocks this first; kept here so no caller parses an over-long command.
-        return _too_long(len(command))
-    line = _line_of(command) if line is None else line
-    items = _read_commands(command, workspace, cwd, _depth)
-    if alone:
-        items = list(items)
-        alone = sum(1 for kind, item in items if kind == "segment" and item[0]) == 1
-    for kind, item in items:
-        if kind == "error":
-            return item
-        if kind == "text":
-            text, start = item
-            if _STASH_UNTRACKED_REF_RE.search(text) and re.search(r"(?<![A-Za-z0-9_.-])git(?![A-Za-z0-9_-])", text):
-                # The segment splitter cuts stash@{0}^3 at its braces, so a stash's
-                # untracked parent is looked for in the whole command.
-                protected = _git_protected(clients, claude_dir)
-                if any(_toplevel_reaches(base, protected) for base in start):
-                    return GIT_WIPE_REASON
-        elif kind == "segment":
-            toks, _sep, cwds, _unknown = item
-            for here in cwds:
-                reason = (_block_command(toks, clients, claude_dir, workspace, here, org_rules, copy, alone, line)
-                          if toks else "")
-                if reason:
-                    return reason
+# Resolve only values that can change the decision. Unknown program names,
+# selected subcommands and destructive paths can stop a real command here.
+# Ordinary arguments and paths used for a single read keep the usual path checks.
+_WEB_CLIENTS = set(WEB_READERS) | {"aria2c"}
+_CHECKED_PROGRAMS = (_WEB_CLIENTS | SALESFORCE_TOOLS | ALWAYS_RECURSIVE_HEADS | GREP_HEADS | RECURSIVE_COPY_HEADS | TAR_HEADS
+                     | set(CONSOLE_SCRIPTS) | {"git", "brew", "ln", "mklink", "new-item", "docker", "podman",
+                                             "chmod", "chown", "patch", "unzip", "7z", "compress-archive",
+                                             "ditto", "ls", "diff"})
+_ASSIGNERS = {"export", "local", "readonly", "declare", "typeset"}
+_RUN_TEXT_FLAGS = {"-c", "-e", "-r", "--command", "--eval", "--call", "-command", "/c"}
+_COMMAND_TOPICS = {key[0] for key in SF_LOCAL_COMMANDS | SF_CODE_ANALYZER} | TORQUE_ALLOWED | {
+    "org", "auth", "force", "data", "package", "package1", "api", "alias", "deploy", "retrieve", "limits",
+    "sobject", "user", "env", "project", "workspace", "client", "context", "launch", "check", "qa", "lesson",
+    "approval", "consent", "guarded", "revert", "recover", "browser", "advisory", "logs", "initiative", "engagement"}
+
+
+_ORG_TOPICS = frozenset("""agent alias apex api auth cmdt community data deploy flow force lightning limits logic org
+    package package1 project retrieve schema sobject user""".split())
+_ORG_ACTIONS = frozenset("""assign bulk create delete deploy describe display export generate get import install limits
+    list login logout metadata open preview query refresh request resume retrieve run search set snapshot tail test
+    uninstall unset update upsert version""".split())
+
+
+def _org_words(args: list[str]) -> bool:
+    """`org list`, `data query`, `force:org:list` or words with `--target-org`: a Salesforce
+    CLI line without its first word."""
+    topic, colon, _ = "".join(args[:1]).casefold().partition(":")
+    return topic in _ORG_TOPICS and (bool(colon) or "".join(args[1:2]).casefold() in _ORG_ACTIONS
+                                     or any(re.match(r"-o|-u\Z|--target", w) for w in args[1:]))
+
+
+def _program(words: list[str]) -> int | None:
+    """Locate the program after assignments and launchers, as for inline code."""
+    return _exec_index([(w, w) for w in words])[0]
+
+
+def _set_values(known: dict[str, str], words: list[str]) -> None:
+    """Remember only direct assignments, not a NAME=value argument or temporary environment."""
+    args = words[1:] if words and words[0] in _ASSIGNERS else words
+    if not args or not all(_ASSIGN_RE.match(word) for word in args):
+        return
+    for word in args:
+        name, _, value = word.partition("=")
+        value = _filled_word(value, known)
+        literal = re.sub(r"^\$TMPDIR(?=/|$)", "tmp", value)
+        if value and _PLAIN_VALUE_RE.fullmatch(literal.replace(" ", "")):
+            known[name] = value
+        else:
+            known.pop(name, None)
+
+
+def _filled_word(word: str, known: dict[str, str]) -> str:
+    if not known or "$" not in word:
+        return word
+    value = _PARAM_RE.sub(lambda m: known.get(m[0][1:].strip("{}"), m[0]), word)
+    if len(value) > MAX_INPUT_CHARS:
+        raise _Unreadable("a variable makes a word too long to check")
+    if value == word:
+        return word
+    if "$" not in getattr(word, "raw", "$"):
+        value = _QuotedValue(value)
+        value.raw = word.raw
+    return value
+
+
+class _QuotedValue(str):
+    """A quoted word whose variables are filled in: `raw` still says that all of it stood in quotes."""
+    quoted = True
+
+
+def _shell_script(arguments: list[str]) -> str | None:
+    """The script name, '-' for standard input, or None for -c or syntax checking."""
+    args = iter(arguments)
+    script, noexec, stdin = "-", False, False
+    for arg in args:
+        if arg in ("-o", "-O", "--init-file", "--rcfile"):
+            next(args, None)
+        elif arg.startswith("--command") or _short_flag_has(arg, "c"):
+            return None
+        elif arg == "--":
+            script = next(args, "-")
+            break
+        elif arg == "-" or not arg.startswith(("-", "+")):
+            script = arg
+            break
+        elif not arg.startswith("--"):
+            if "n" in arg:
+                noexec = arg[0] == "-"
+            if "s" in arg:
+                stdin = arg[0] == "-"
+    return None if noexec else "-" if stdin else script
+
+
+def _reads_stdin(command: _Invocation) -> bool:
+    words, head = command.words, command.head
+    return (head is not None and _is_shell(words[head])
+            and _shell_script(words[head + 1:]) in ("-", "/dev/stdin"))
+
+
+def _runs_output(toks: list[str]) -> bool:
+    """A pipeline can also supply the argument of sh -c or a makefile on stdin."""
+    command = _invocation(toks)
+    words, head = command.words, command.head
+    if head is None:
+        return False
+    if _is_shell(words[head]) and "xargs" in words[:head]:
+        return True
+    if _basename(words[head]) in ("at", "batch"):
+        return True
+    if _basename(words[head]) == "ssh":
+        # With no command of its own, the shell on the other computer reads the input.
+        return sum(not flag for flag, _ in _options(words[head + 1:], "BbcDEeFIiJLlmOopQRSWw", ())) == 1
+    if _basename(words[head]) in ("make", "gmake"):
+        return any(w in ("-f-", "--file=-", "--makefile=-") or
+                   (w in ("-f", "--file", "--makefile") and words[i + 1:i + 2] == ["-"])
+                   for i, w in enumerate(words))
+    return _reads_stdin(command)
+
+
+_UNKNOWN_INPUT = "the gate cannot read what this program sends to the shell. Save it to a file, read it, then run the file"
+
+
+# The five time fields of a crontab line, or @daily, before its command.
+_SCHEDULE_RE = re.compile(r"(?m)^\s*(?:@\w+|[\d*][\d*/,-]*(?:\s+[\w*/,-]+){4})\s+")
+
+
+def _takes_schedule(toks: list[str]) -> bool:
+    """crontab reads its lines from the pipe when it names no file."""
+    command = _invocation(toks)
+    words, head = command.words, command.head
+    return head is not None and _basename(words[head]) == "crontab" and words[-1] in (words[head], "-")
+
+
+def _unknown_input(toks: list[str]) -> bool:
+    command = _invocation(toks)
+    words, at = command.words, command.head
+    if at is None:
+        return True
+    sender = _basename(words[at])
+    if sender == "cat":
+        files = [w for w in words[at + 1:] if not w.startswith("-") or w == "-"]
+        return not files or any(w in ("-", "/dev/stdin", "$0") or _OUTPUT_WORD.fullmatch(w) for w in files)
+    return sender not in _PRINTERS
+
+
+def _unknown_target(target: str) -> bool:
+    # A shell basename expansion cannot insert a slash. Keep a fixed part of
+    # that component too, so it cannot become ".." or a protected folder.
+    path = re.sub(r"\$(?:PWD\b|\{PWD\})", "", re.sub(r"\$(?:TMPDIR\b|\{TMPDIR\})", "/tmp", target))
+    path = path.replace("$$", "0")                    # this shell's number
+    fixed = re.fullmatch(r"([^$]*)/([\w.-]+)\$\{\w+##\*/\}", path)
+    protected = ("..", "clients", ".claude", ".agents", "workspace.json")
+    if fixed and not any(word.startswith(fixed[2].casefold()) for word in protected):
+        return False
+    # `"report-$DAY.csv"`: a folder called `report-` would have to exist to climb out of it, and
+    # an empty value names no folder of the project. Without the quotes the value can bring
+    # more names.
+    begun = "$" not in getattr(target, "raw", "$") and re.match(
+        r"((?:(?:/private)?(?:/var)?/tmp/+)?(?:[\w.-]+/)*)([\w.-]{2,}[-_.])\$[^/]*\Z", path)
+    if begun and "../" not in begun[1] and not any(word.startswith(begun[2].casefold()) for word in protected):
+        return False
+    return bool(_PARAM_RE.search(path))
+
+
+_XARGS_SHORT_VALUES = "ILnPsdEa"
+_XARGS_LONG_VALUES = ("--max-args", "--max-procs", "--delimiter", "--max-lines", "--max-chars", "--arg-file")
+
+
+def _xargs_replacement(prefix: list[str]) -> tuple[str | None, bool]:
+    """The -I/-i marker (empty for appended arguments) and whether xargs reads the pipe."""
+    for i, word in enumerate(prefix):
+        if _basename(word) != "xargs":
+            continue
+        marker, pipe = "", True
+        for flag, value in _options(prefix[i + 1:], _XARGS_SHORT_VALUES, _XARGS_LONG_VALUES, attached="i"):
+            if flag == "-I":
+                marker = value
+            elif flag in ("-i", "--replace"):
+                marker = value or "{}"
+            elif flag in ("-a", "--arg-file"):
+                pipe = False
+            if not flag:
+                break
+        return marker, pipe
+    return None, False
+
+
+def _scoped_relative(path: str) -> bool:
+    path = path.removeprefix("./").rstrip("/")
+    return bool(re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", path) and not {".", ".."}.intersection(path.split("/")))
+
+
+def _xargs_source(previous: list[str] | None) -> str:
+    """A listing may supply scoped paths, single names, or arbitrary text. Only the first two help."""
+    words = _without_redirections(previous or [])
+    if not words:
+        return ""
+    name, args = _basename(words[0]), words[1:]
+    if name == "find":
+        if _FIND_EXEC.intersection(args) or any(a in ("-printf", "-fprintf", "-ls", "-fls") for a in args):
+            return ""
+        paths = list(itertools.takewhile(lambda a: not a.startswith("-"), args))
+    elif name == "git" and args[:1] == ["ls-files"]:
+        paths = [a for a in args[1:] if not a.startswith("-")]
+        if any(a.startswith("-") and a not in ("--", "--deleted", "--cached", "--modified")
+               and not re.fullmatch("-[dcmz]+", a) for a in args[1:]):
+            return ""
+    elif name == "ls":
+        paths = [a for a in args if a not in ("-1", "-A", "-1A", "-A1")]
+        if not paths or (len(paths) == 1 and not paths[0].startswith("-") and ".." not in paths[0]):
+            return "names"
+        return ""
+    else:
+        return ""
+    # The source itself is checked against protected folders by the normal path checks.
+    if paths and all(map(_scoped_relative, paths)):
+        return "paths"
     return ""
 
 
-def _read_commands(command: str, workspace: Path, cwd: Path | list[Path], _depth: int = 0, unknown: bool = False):
-    """The command reader that build-only's scan and the every-mode record check
-    share. It yields, in order: ("text", (text, start directories)) for each text
-    the shell can run, as normalized below; ("segment", (words, separator after
-    them, directories, unknown)) for each of its simple commands; ("end", None)
-    after each text; and ("error", reason) for a text it cannot read.
+def _xargs_operand(arg: str, marker: str, source: str) -> str:
+    if source == "paths" and arg == marker:
+        return "item"
+    if source == "names" and marker in arg:
+        fixed = arg.partition(marker)[0]
+        replaced = arg.replace(marker, "item")
+        if fixed.endswith("/") and _scoped_relative(fixed) and _scoped_relative(replaced):
+            return replaced
+    return arg.replace(marker, "$0")
 
-    A text is read with $HOME, ~ and $PWD filled in, ANSI-C quoting decoded, any
-    other ${...} kept as one unknown word and brace expansion done. It is also
-    read with each zsh glob group as a wildcard, and with what its variables
-    could hold written in (_values_reading). The texts it hands to a shell are
-    read as well: the string of bash -c / sh -c / zsh -c and the words of eval
-    (_nested_commands), and $(...) / backtick substitutions (already exposed as
-    their own segments by the paren/backtick splitter, and read again here whole).
 
-    A cd, pushd or popd earlier in the command changes the directory later
-    relative paths resolve against. Each segment comes with every directory it
-    could run in: right after `cd X &&` that is X alone; after any other
-    separator (;, ||, |, &, a newline) the cd may have failed or run in a
-    subshell, so the earlier directories stay possible too. When the command has
-    grouping ((), {}, backticks), every directory seen stays possible. After a
-    directory change whose target cannot be known here (cd -, cd ~-, popd,
-    cd "$VAR", cd "$(...)"), the rest of the command comes with every directory
-    seen, the starting directories and all of their parents, and `unknown` set."""
-    if _depth > 8 or not command:
-        return
-    entry = unknown
-    command = _expand_home_in_command(command)
-    command = _decode_ansi_c(command)
-    command = _PWD_BRACED_RE.sub("$PWD", command)
-    values = _values_reading(command)
-    values = values if values != command else ""
-    # Any other ${...} (${R}, ${PWD%/project}) is unknown here. Keep it one word,
-    # $0, so the splitter below does not cut it at its braces.
-    command = _BRACED_PARAM_RE.sub("$0", command)
-    # So is an unbraced $NAME other than $PWD (filled in above; what assignments in the command could set
-    # is read separately, `values`). As $0 a quote or backslash after it cannot join it to the next word when
-    # the words are split: "$A"clients would otherwise become the one variable $Aclients.
-    command = _UNBRACED_PARAM_RE.sub("$0", command)
-    crowded = max((len(_PARAM_RE.findall(word)) for word in command.split()), default=0)
-    if crowded > _MAX_TOKEN_PARAMS:
-        yield "error", (f"a word in this command holds {crowded} variable expansions, more than the "
-                        f"{_MAX_TOKEN_PARAMS} the gate checks; put the text in a file (awk -f FILE, a script) "
-                        "or split the word")
-        return
+def _subcommand_reason(name: str, program: str, args: list[str], cwd: Path) -> str:
+    """Only these command and module names affect which gate rules apply."""
+    sub = None
+    if name == "git":
+        try:
+            sub = _git_parse(args, cwd)[2]
+        except (ValueError, OSError):
+            return "the git command cannot be read"
+    elif _is_sf_token(program):
+        sub = next((w for w in _sf_topic(args)[:2] if _PARAM_RE.search(w) or _has_glob_char(w)), None)
+        if any(w == "$0" or w.startswith("-$0") or _OUTPUT_WORD.match(w.lstrip("-")) for w in args):
+            return "command output could supply an org option"
+    elif name == "torque" and args:
+        sub = args[0]
+    elif PY_LAUNCHER_RE.fullmatch(name):
+        sub = _python_module(args)[0]
+    if sub and (_PARAM_RE.search(sub) or _has_glob_char(sub)):
+        return "the subcommand or module name is unknown"
+    return ""
+
+
+def _runtime_reason(toks: list[str], previous: list[str] | None, known: dict[str, str], cwd: Path) -> str:
+    """Only an unknown program, command name or destructive operand needs to stop ordinary work."""
+    command = _invocation(toks)
+    words, head = command.words, command.head
+    if head is None:
+        return ""
+    if previous is not None and _reads_stdin(command) and _unknown_input(previous):
+        return _UNKNOWN_INPUT
+    raw = words[head]
+    program = _filled_word(raw, known)
+    args = [_filled_word(w, known) for w in words[head + 1:]]
+    marker, pipe = _xargs_replacement(words[:head])
+    source = _xargs_source(previous) if pipe else ""
+    if marker:
+        program = program.replace(marker, "$0")
+    name = _basename(program)
+    if marker:
+        if name == "cp" and any(marker in arg and "/" in arg for arg in args):
+            return "a replacement inside a copy path can change its folder"
+        scoped = source if name in _REMOVE_VERBS else ""
+        args = [_xargs_operand(arg, marker, scoped) for arg in args]
+    if raw != program and any(c.isspace() for c in program):
+        return "a variable supplies several words in place of the program"
+    if name in ("eval", "iex", "invoke-expression") and any(_PARAM_RE.search(arg) for arg in args):
+        return _UNKNOWN_INPUT
+    if _has_glob_char(getattr(raw, "raw", program)) and name not in ("[", "[[") and not re.match(r"^\[[\w.]+\]::", name):
+        return "a wildcard chooses the program at run time"
+    if _PARAM_RE.search(name) and not (name.startswith("$") and (
+            "=" in name or re.fullmatch(r"(?:[-+*/%]|\?\?)?=", "".join(args[:1])))):
+        quoted = getattr(raw, "quoted", False) and "$" not in getattr(raw, "raw", raw)
+        topic = next((w.partition(":")[0].casefold() for w in args if not w.startswith("-")), "")
+        if not quoted or topic in _COMMAND_TOPICS or any(w.casefold() in _RUN_TEXT_FLAGS for w in args):
+            return "the program is not known until this line runs"
+    if _is_shell(program) or _interpreter_family(name):
+        # `node $(which sf) org list`: the words after the unknown script say what it is
+        script = next((i for i, w in enumerate(args) if not w.startswith("-")), len(args))
+        if re.fullmatch(r"\$(?:\w+|\{[^}]*\})", "".join(args[script:script + 1])) and _org_words(args[script + 1:]):
+            return "the program is not known until this line runs"
+    reason = _subcommand_reason(name, program, args, cwd)
+    if reason:
+        return reason
+    if name in _REMOVE_VERBS:
+        if name in ("chmod", "chown") and not _recursive_permissions(args):
+            return ""
+        if marker == "" and source != "paths":
+            return "the paths xargs supplies to a destructive command are unknown"
+        if any(map(_unknown_target, _removal_targets(name, args))):
+            return "a path this command could remove, move or lock is unknown"
+    return ""
+
+
+# Interpreter and filter code can start a program or write a protected file.
+# Keep literal values with their positions so text inside a string stays data.
+# This reads simple calls and assignments, without evaluating the language.
+_CODE_LITERAL_RE = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?:[^`\\\n]|\\.)*)`")
+_CODE_VALUE = r"""(?:'_*'|"_*"|`_*`|[A-Za-z_]\w*)"""
+
+
+class _Code(NamedTuple):
+    blank: str
+    literals: list[tuple[str, int, int]]
+    values: dict[int, str]
+
+
+@lru_cache(maxsize=MAX_COMMAND_TEXTS)
+def _read_code(code: str) -> _Code:
+    """Mask string contents without changing offsets, once for all three checks."""
+    literals = []
+
+    def mask(match: re.Match) -> str:
+        text = match[0]
+        literals.append((text[1:-1].replace("\\\\", "\\"), match.start(), match.end()))
+        return text[0] + "_" * (len(text) - 2) + text[-1]
+
+    blank = _CODE_LITERAL_RE.sub(mask, code)
+    return _Code(blank, literals, {begin: value for value, begin, _ in literals})
+
+
+_CODE_RUNS = re.compile(r"\b(?:system|exec\w*|(?:posix_)?spawn\w*|create_subprocess_\w+|proc_open|run|Popen|check_output|check_call|open3|"
+                        r"shell_exec|passthru|Command|getoutput|call)\b|"
+                        r"\bdo\s+(?:shell\s+)?script\b|\|\s*getline\b", re.I)
+_CODE_PRINT = re.compile(r"\b(?:print|puts|console\.(?:log|warn|error))\s*(?:\(\s*)?$")
+_CODE_ARGUMENT = re.compile(r"\s*(?:\(\s*)?(?:args\s*=\s*)?(?:\[\s*)?([A-Za-z_]\w*)")
+_CODE_ASSIGN = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*(?:[\[(]\s*)?$")
+_CODE_CALL = re.compile(r"\b(\w+)\s*\(\s*(?:\[\s*)?$")
+_CODE_GETLINE = re.compile(r"\s*\|\s*getline\b")
+_CODE_ALIAS = re.compile(r"\s*(?::|\bas\b)\s*(\w+)")
+_PROCESS_API = re.compile(r"\b(?:subprocess|child_process|posix_spawn\w*|proc_open|exec\w*|popen|system|shell_exec)\b|%x\b|`", re.I)
+_ORG_COMMAND_NAME = re.compile(r"(?<![\w.-])(?:sf|sfdx|sfdx-cli|@salesforce/cli|torque)(?:\.exe|\.cmd)?['\"]?\s+(\S*)", re.I)
+# What can start another program from the front of a command line. The words of a sentence
+# ("run sf org list yourself", "sf is missing") start none.
+_LINE_STARTERS = frozenset(_WRAPPERS) | SHELL_HEADS | _TEXT_RUNNERS | frozenset(
+    """asdf bun bunx call corepack direnv docker dlx doppler find fnm kubectl make mise nix nix-shell nodenv npm npx
+    nvm op pipx pkexec pnpm pnpx podman rbenv runuser screen script start su systemd-run time tmux trap tsx uv uvx
+    volta winpty wsl yarn""".split())
+_LINE_KEYWORDS = frozenset("! do elif else if then until while {".split())
+_SENTENCE_WORD = re.compile(r"[A-Za-z][A-Za-z'-]*[,.:!?]?")
+_AFTER_A_NAME = frozenset("""and are at by can cannot cli command commands could does for from has have if in is isn't itself
+    may must needs not on only or should that to version was were when which will with would""".split())
+
+
+def _holds_org_command(text: str) -> bool:
+    """A string that a program can run as an org command, not a sentence that mentions one."""
+    for piece in re.split(r"[;|&(){}`\n]", text):
+        found = _ORG_COMMAND_NAME.search(piece)
+        if found is None:
+            continue
+        # What is joined to the name itself (a quote, a folder) says nothing.
+        before = re.sub(r"[^\s]*[/\\'\"]\Z", "", piece[:found.start()]).split()
+        while before and (before[0] in _LINE_KEYWORDS or before[0][:1] == "-" or not re.search(r"[A-Za-z]", before[0])
+                          or _ASSIGN_RE.match(before[0])):
+            before.pop(0)
+        if not before:
+            return True
+        if _basename(before[0].strip("'\"")) in _LINE_STARTERS:
+            if any(found[1].casefold().strip(",.:!?") not in _AFTER_A_NAME for found in _ORG_COMMAND_NAME.finditer(piece)):
+                return True
+        elif not _SENTENCE_WORD.fullmatch(before[0]):
+            return True
+    return False
+
+
+def _code_commands(code: str) -> list[str]:
+    """Read command strings and adjacent literal arguments, including compact argv arrays."""
+    code = code.replace("sys.executable", "'python'")
+    blank, literals, _ = _read_code(code)
+    launcher = _PROCESS_API.search(blank) or "child_process" in code
+    if not launcher and not _CODE_RUNS.search(blank):
+        return []
+    # A single subprocess call does not turn the rest of a script's literals into commands.
+    variables, aliases = set(), set()
+    for call in _CODE_RUNS.finditer(blank):
+        arg = _CODE_ARGUMENT.match(blank, call.end())
+        if arg:
+            variables.add(arg[1])
+        alias = _CODE_ALIAS.match(blank, call.end())
+        if alias:
+            aliases.add(alias[1])
+    found, group, last = [], [], 0
+    following = [literal for literal, _, _ in literals[1:]] + [""]
+    for (literal, begin, end), after in zip(literals, following):
+        gap = code[last:begin].strip()
+        if group and gap == "+":
+            group[-1] += literal
+        else:
+            if group and not re.fullmatch(r",\s*[\[(]?", gap):
+                found.append(group[0] if len(group) == 1 else shlex.join(group))
+                group = []
+            prefix = gap.rpartition(")")[2].rpartition(";")[2]
+            printed = _CODE_PRINT.search(prefix)
+            variable = _CODE_ASSIGN.search(prefix)
+            call = _CODE_CALL.search(prefix)
+            # A launcher's alias need not resemble its original name. Keep complete
+            # command strings, without treating unrelated patterns or prints as scripts.
+            if launcher and not printed and _holds_org_command(literal):
+                found.append(literal)
+            if group or (not printed and (
+                    _CODE_RUNS.search(prefix) or _CODE_GETLINE.match(code, end)
+                    or (variable and variable[1] in variables) or (call and call[1] in aliases)
+                    # `for args in (["sf", "org", "list"], ...)`, `query(["sf", "data", ...])`
+                    or (launcher and _is_sf_token(literal) and gap[-1:] in ("[", "(", ",")
+                        and after.partition(":")[0].casefold() in _COMMAND_TOPICS))):
+                group.append(literal)
+        last = end
+    if group:
+        found.append(group[0] if len(group) == 1 else shlex.join(group))
+    return found
+
+
+# Match calls in code with the strings blanked. Their offsets still identify the
+# path and mode, and code samples inside a string never become calls themselves.
+_PATH_METHOD = r"write_text|write_bytes|open|touch|unlink"
+_CODE_FILE = re.compile(
+    r"""(?:(?P<binding>\b[A-Za-z_]\w*)\s*=\s*(?=['"`]|(?:pathlib\.)?Path\s*\()"""
+    r"|\b(?P<open>open(?:Sync)?|fopen)\s*\(\s*(?:file\s*=\s*)?"
+    r"|\b(?P<write>(?:write|append)File(?:Sync)?|createWriteStream|file_put_contents|File\.(?:bin)?write"
+    r"|os\.(?:remove|unlink|rmdir)|shutil\.rmtree|(?:unlink|rm|rmdir)(?:Sync)?)\s*\(\s*"
+    r"|\b(?P<move>os\.(?:replace|rename|renames)|shutil\.move|rename(?:Sync)?)\s*\(\s*"
+    r"|\b(?P<copy>shutil\.copy(?:2|file)?|copyFile(?:Sync)?)\s*\(\s*"
+    rf"|(?=\b(?:pathlib\.)?Path\s*\()|(?=\b[A-Za-z_]\w*\.(?:{_PATH_METHOD})\s*\())"
+    rf"(?:(?:pathlib\.)?Path\s*\(\s*)?(?P<path>{_CODE_VALUE})")
+_PATH_WRITE = re.compile(rf"\s*(?:\)\s*)?\.({_PATH_METHOD})\s*\(\s*")
+_FILE_MODE = re.compile(rf"(?:mode\s*=\s*)?(?P<mode>{_CODE_VALUE})")
+_NEXT_MODE = re.compile(rf"\s*,\s*{_FILE_MODE.pattern}")
+_NEXT_PATH = re.compile(rf"\s*(?:\)\s*)?,\s*(?:(?:pathlib\.)?Path\s*\(\s*)?(?P<path>{_CODE_VALUE})")
+_OPEN_FLAGS = re.compile(r"\s*,\s*(?:(?:os\.)?O_[A-Z_]+\s*\|\s*)*(?:os\.)?O_(?:WRONLY|CREAT|TRUNC|APPEND|RDWR)\b")
+
+
+def _code_writes(code: str):
+    """Literal write destinations and simple local path bindings, never a call's payload."""
+    blank, _, literals = _read_code(code)
+    paths = {}
+
+    def value(match, field="path"):
+        return literals.get(match.start(field), paths.get(match[field], ""))
+
+    for call in _CODE_FILE.finditer(blank):
+        path = value(call)
+        if call["copy"] or call["move"]:
+            dest = _NEXT_PATH.match(blank, call.end())
+            if dest and (target := value(dest)):
+                yield target
+        if not path:
+            continue
+        if call["binding"]:
+            paths[call["binding"]] = path
+        if call["write"] or call["move"]:
+            yield path
+        elif call["open"]:
+            mode = _NEXT_MODE.match(blank, call.end())
+            if _OPEN_FLAGS.match(blank, call.end()) or (mode and re.search(r"[wax+]", value(mode, "mode"))):
+                yield path
+        elif method := _PATH_WRITE.match(blank, call.end()):
+            mode = _FILE_MODE.match(blank, method.end())
+            if method[1] != "open" or (mode and re.search(r"[wax+]", value(mode, "mode"))):
+                yield path
+
+
+# Filters can write to files and pass text to other programs. Read each
+# expression once for both checks. An existing script file stays opaque.
+class _Actions(NamedTuple):
+    commands: list[str]
+    writes: list[str]
+
+
+# A sed e command or the e flag of a substitution. Match the end of the
+# expression directly, never a fresh scan to the next delimiter at each byte.
+_SED_RUNS_RE = re.compile(r"(?P<flag>[^\s\w][gpiImM\d]*e[gpiImM\d]*[ \t]*(?=$|[;}\n]))"
+                          r"|(?:^|[;{}\n/])[IM \t\d$,~+!]*e(?=\s|$)")
+_SED_ACTION = re.compile(r"[IM \t\d$,~+!]*([/swW])")
+_SED_START = re.compile(r"(?:^|[;{}\n])" + _SED_ACTION.pattern)
+_SED_WRITE_FLAG = re.compile(r"[gpiImM\d]*w")
+_AWK_ACTION = re.compile(r"[;{}\n]|\bprintf?\b|\b([A-Za-z_]\w*)\s*=(?!=)|(?<!\|)(>>?|\|&?)")
+_AWK_VALUE = re.compile(rf"\s*(?:\(\s*)?({_CODE_VALUE})")
+
+
+def _sed_fields(script: str, pos: int, count: int) -> int:
+    """Skip one address or both fields of a substitution, respecting escaped delimiters."""
+    delimiter = script[pos]
+    pos += 1
+    while count and pos < len(script):
+        char = script[pos]
+        count -= char == delimiter
+        pos += 2 if char == "\\" else 1
+    return pos
+
+
+def _sed_writes(script: str):
+    """Skip the pattern and replacement before reading the flags of s/pattern/replacement/w file."""
+    pos = 0
+    while match := _SED_START.search(script, pos):
+        while match and match[1] == "/":
+            pos = _sed_fields(script, match.end() - 1, 1)
+            match = _SED_ACTION.match(script, pos)
+        if not match:
+            continue
+        pos = match.end()
+        if match[1] == "s" and pos < len(script):
+            pos = _sed_fields(script, pos, 2)
+            flag = _SED_WRITE_FLAG.match(script, pos)
+            if not flag:
+                continue
+            pos = flag.end()
+        end = script.find("\n", pos)
+        yield script[pos:end if end >= 0 else None].strip()
+        pos = len(script) if end < 0 else end
+
+
+def _awk_actions(script: str, actions: _Actions, variables: dict[str, str]) -> None:
+    """Follow print and printf destinations, including simple assignments and -v names."""
+    actions.commands.extend(_code_commands(script))
+    blank, _, literals = _read_code(script)
+    printing = False
+    for action in _AWK_ACTION.finditer(blank):
+        if action[0] in ("print", "printf"):
+            printing = True
+        elif action[0] in ";{}\n":
+            printing = False
+        elif arg := _AWK_VALUE.match(blank, action.end()):
+            value = literals.get(arg.start(1), variables.get(arg[1], ""))
+            if action[1]:
+                variables[action[1]] = value
+            elif printing and value:
+                (actions.commands if action[2].startswith("|") else actions.writes).append(value)
+
+
+@lru_cache(maxsize=64)
+def _filter_actions(name: str, args: tuple[str, ...]) -> _Actions:
+    """Separate expressions and input files, including in-place editing."""
+    actions = _Actions([], [])
+    awk = name in _AWK_HEADS
+    options = list(_options(args, "efFv" if awk else "ef", ("--expression", "--source", "--file", "--assign"),
+                            attached="i"))
+    scripts = [v for f, v in options if f in ("-e", "--source") or _is_long_flag(f, "--expression", 4)]
+    files = [v for f, v in options if not f]
+    if not scripts and not any(f == "-f" or _is_long_flag(f, "--file", 4) for f, _ in options):
+        # On BSD sed a separate backup suffix can come between -i and the script.
+        count = 2 if any(f == "-i" and not v for f, v in options) else 1
+        scripts = files[:count]
+        files = files[2 if files[:1] == [""] else 1:]
+    if not awk and any(f in ("-i", "--in-place") for f, _ in options):
+        actions.writes.extend(files)
+    variables = dict(v.split("=", 1) for f, v in options if f in ("-v", "--assign") and "=" in v)
+    for script in scripts:
+        if awk:
+            _awk_actions(script, actions, variables)
+            continue
+        actions.writes.extend(_sed_writes(script))
+        run = _SED_RUNS_RE.search(script)
+        if run:
+            command = script[run.end():].strip()
+            if run["flag"] or not command:
+                raise _Unreadable("sed can run the contents of its input as a command")
+            actions.commands.append(command)
+    return actions
+
+
+# Some programs take a second command as text. Follow launcher settings,
+# shell input and arguments of unknown runners, leaving ordinary data alone.
+_TEXT_PREFIX_RE = re.compile(r"\A(?:--?[\w-]+[=:]|[A-Za-z_][\w.-]*=|[-/][cCkK],|-[A-Za-z](?=[^\s-]))?"
+                             r"(?:!|@(?!salesforce/))?", re.I)
+_PROGRAM_SETTINGS = {"GIT_SSH_COMMAND", "GIT_SSH", "GIT_EDITOR", "GIT_PAGER", "GIT_SEQUENCE_EDITOR",
+                     "GIT_EXTERNAL_DIFF", "PAGER", "EDITOR", "VISUAL"}
+_TORQUE_DISTRIBUTION = re.compile(r"torque[-_.]salesforce(?:@.+|[=<>!~].+)?$", re.I)
+
+
+def _setting_commands(words: list[str], head: int | None, known: dict[str, str]):
+    """Only environment assignments can select another program. A printed assignment is data."""
+    prefix = words[:head]
+    if head is not None and words[head] in _ASSIGNERS:
+        prefix += words[head + 1:]
+    for word in prefix:
+        name, _, value = word.partition("=")
+        if value and name in _PROGRAM_SETTINGS:
+            yield _filled_word(value, known)
+
+
+def _carried_commands(toks: list[str], known: dict[str, str], delayed: dict[str, str], printed: bool) -> list[str]:
+    """What this program runs as text. Follow a wrapper to its actual program
+    before deciding whether the words are data. Unknown runners still count."""
+    command = _invocation(toks)
+    words, head = command.words, command.head
+    found = list(_setting_commands(words, head, known))
+    if any(w in ("npm", "npx", "pnpm") for w in words):
+        found.extend(w.partition("=")[2] for w in words if w.startswith("--call="))
+    if "env" in words and any(t.startswith(("-S", "--split-string")) for t in words):
+        expanded = _expand_env_split([(w, w) for w in words])
+        if [w for w, _ in expanded] != words:
+            found.append(shlex.join(w for w, _ in expanded))
+    if head is None:
+        return found
+    if _TORQUE_DISTRIBUTION.fullmatch(words[head]) and any(
+            _basename(word) in ("pipx", "uvx", "uv") for word in words[:head]):
+        return found + [shlex.join(["torque", *words[head + 1:]])]
+    words = words[head:]
+    name = _basename(words[0])
+    args = words[1:]
+    if "<<<" in toks and (_runs_output(toks) or _command_position([*words, ""], len(words))):
+        found.extend(toks[i + 1] for i, t in enumerate(toks[:-1]) if t == "<<<")
+    if name in ("iex", "invoke-expression"):
+        args = [_filled_word(arg, known) for arg in args]
+    if name in _PRINTERS and printed:
+        if name == "printf" and args:
+            args[0] = _ansi_c(args[0])
+        found.append(" ".join(args))
+        found.extend(w for w in args if " " in w)
+        return found
+    if _is_shell(words[0]) or name == "eval":
+        return found  # _nested_commands has already taken the shell's actual -c words
+    if family := _interpreter_family(name):
+        if family == "python":
+            module, after = _python_module(args)
+            if module in ("pipx", "uv", "uvx"):
+                found.append(shlex.join([module, *args[after:]]))
+        return found
+    if name in _FILTERS:
+        found.extend(_filter_actions(name, tuple(args)).commands)
+    else:
+        found.extend(_runner_arguments(words[0], name, args, known, delayed))
+    return found
+
+
+class _MaybeCommand(str):
+    """An argument of a program the gate does not know, read as a command in case it runs it.
+    Text whose quotes do not close is an ordinary sentence (`"It's done"`): no shell runs it."""
+
+
+class _Sentence(_MaybeCommand):
+    """The same for a program that is not known to run text (`sqlite3 a.db "select * from t"`,
+    `claude -p "explain * in glob"`). Only what it names counts, an org command or a protected
+    path; its stars and its first word say nothing."""
+
+
+_RUNS_ITS_TEXT = _TEXT_RUNNERS | {"tmux", "screen", "su", "runuser", "trap", "git", "docker", "podman", "npx", "npm",
+                                  "pnpm", "yarn", "make", "at", "batch", "entr", "nodemon", "concurrently", "expect",
+                                  "script", "find", "fd", "env", "sudo", "start-process", "start-job", "wsl",
+                                  "asciinema", "autossh", "chokidar", "doas", "gosu", "hyperfine", "mosh", "multipass",
+                                  "nix-shell", "npm-run-all", "onchange", "pkexec", "pm2", "reflex", "run-p", "run-s",
+                                  "runas", "sshpass", "systemd-run", "vagrant", "watchexec", "wt", "zellij"}
+# A key or a table that is called "clients" is no folder: `d["clients"]`, `select name from clients`.
+_CLIENTS_KEY_RE = re.compile(r"""(?<=[\w)\]])(?<!\bin)(?<!\bof)(?<!\bor)(?<!\bif)(?<!\bis)(?<!\band)(?<!\bnot)"""
+                             r"""(?<!\belse)(?<!\bcase)(?<!\bawait)(?<!\byield)(?<!\breturn)(?<!\bassert)(?:\[\s*(['"])clients\1\s*\]|\.(?:get|pop)\(\s*(['"])clients\2)""")
+# The form of a statement, not its first word alone: "create a table from clients" is a request.
+_SQL_TEXT_RE = re.compile(
+    r"\s*(?:explain\s+(?:query\s+plan\s+|analyze\s+)?)?(?:select\s+(?:(?:distinct|all)\s+)?(?:\*|\d+\s|case\s+when\b|"
+    r"[\w.\"`]+(?:\s*\([^()]*\))?(?:\s+as\s+\w+)?\s*(?:,|from\b))|insert\s+(?:or\s+\w+\s+)?into\b|"
+    r"update\s+\S+\s+set\b|delete\s+from\b|with\s+(?:recursive\s+)?\w+\s*(?:\([^()]*\)\s*)?as\s*\(|"
+    r"(?:create|alter|drop)\s+(?:(?:temp|temporary|unique|virtual|materialized|or\s+replace)\s+)*"
+    r"(?:table|index|view|trigger)\b(?!\s+(?:from|of|for|with)\b))", re.I)
+_SQL_CLIENTS_RE = re.compile(r"\b(from|join|into|update|table|exists)\s+(['\"`]?)clients\2(?![\w/\\.-])", re.I)
+
+
+def _without_client_names(text: str) -> str:
+    if "clients" not in text.casefold():
+        return text
+    text = _CLIENTS_KEY_RE.sub("[0]", text)
+    return _SQL_CLIENTS_RE.sub(r"\1 t", text) if _SQL_TEXT_RE.match(text) else text
+
+
+def _runner_arguments(program: str, name: str, args: list[str], known: dict[str, str], delayed: dict[str, str]):
+    """Look for command strings after removing options whose values are only names or data."""
+    if name in ("git", "npm", "pnpm", "yarn") and args:
+        if name == "git" and (args[0] == "notes" or args[:2] == ["config", "user.name"]):
+            return
+        if name != "git" and args[0] in ("test", "t", "run", "run-script"):
+            if not any(w.split("=")[0] in _EXEC_OPTIONS.get(name, ()) for w in args):
+                return
+    if name == "tmux" and args:
+        if args[0] == "rename-window":
+            return
+        if args[0] in ("new", "new-session") and "-s" in args:
+            args = [w for i, w in enumerate(args) if not i or args[i - 1] != "-s"]
+    words = [program, *args]
+    options = _launch_options(words, 0)
+    for i, word in enumerate(words):
+        if not word or not (re.search(r"\s", word.strip()) or name == "alias"):
+            continue
+        if name == "make" and _ASSIGN_RE.match(word):
+            if word.split("=", 1)[0].upper() not in ("CMD", "COMMAND", "SHELL"):
+                continue
+        elif name in ("docker", "podman") and i and (words[i - 1] == "--build-arg" or word.startswith("--build-arg=")):
+            continue
+        elif not _command_position(words, i, options=options):
+            continue
+        text = _TEXT_PREFIX_RE.sub("", word, count=1)
+        if name == "trap":
+            text = _filled_word(text, delayed if "EXIT" in args else known)
+        if name == "git" and "submodule" in args and "foreach" in args:
+            # The parent of an unknown checkout can be the workspace itself.
+            yield re.sub(r"(?<![\w./-])(?:\.\./)+", "$0/", text)
+        yield _MaybeCommand(text) if name in _RUNS_ITS_TEXT else _Sentence(_without_client_names(text))
+
+
+def _scan_bash(command: str, clients: Path, claude_dir: Path, workspace: Path, cwd: Path | list[Path],
+               org_rules: bool = True, copy: bool = False, alone: bool = False, line: _Line | None = None) -> str:
+    """Check each reading and each possible directory. A Torque check must stand alone."""
+    if len(command) > MAX_INPUT_CHARS:
+        return _unreadable(_too_long(len(command)))
+    lines = []
+    checked = {}
     try:
-        command = _expand_braces(command)
-    except ValueError as exc:
+        work = _CommandWork()
+        items = _read_commands(command, workspace, cwd, carried=True, work=work)
+        if alone:
+            items = list(items)
+            alone = sum(1 for kind, item in items if kind == "segment" and item[0]) == 1
+        for kind, item in items:
+            if kind == "text":
+                text, start = item
+                lines.append(line if not lines and line is not None else _line_of(text))
+                if _STASH_UNTRACKED_REF_RE.search(text) and re.search(r"(?<![A-Za-z0-9_.-])git(?![A-Za-z0-9_-])", text):
+                    protected = _git_protected(clients, claude_dir)
+                    if any(_toplevel_reaches(base, protected) for base in start):
+                        return GIT_WIPE_REASON
+            elif kind == "end":
+                lines.pop()
+            elif kind == "error":
+                return _unreadable(item)
+            elif kind == "unreadable" and org_rules:
+                return _unreadable(item)
+            elif kind == "inspect" and org_rules:
+                reason = _runtime_reason(*item)
+                if reason:
+                    return _unreadable(reason)
+            elif kind == "code":
+                code, cwds, _unknown = item
+                for target in _code_writes(code):
+                    for here in cwds:
+                        reason = _token_reason(target, clients, claude_dir, workspace, here, True)
+                        if reason:
+                            return reason
+            elif kind in ("segment", "legacy"):
+                toks, _sep, cwds, _unknown = item
+                if not toks:
+                    continue
+                key = tuple(getattr(t, "written", t) for t in toks)
+                for here in cwds:
+                    context = (key, here, lines[-1])
+                    actual = kind == "segment"
+                    if context in checked and (checked[context] or not actual):
+                        continue
+                    checked[context] = actual
+                    reason = _block_command(toks, clients, claude_dir, workspace, here, org_rules, copy, alone,
+                                            lines[-1], actual, work)
+                    if reason:
+                        return reason
+    except _Unreadable as exc:
+        return _unreadable(str(exc))
+    return ""
+
+
+# $IFS can separate command words.
+_IFS_RE = re.compile(r"\$(?:\{IFS[^{}]*\}|IFS(?![A-Za-z0-9_]))(?:\$[0-9@*])?")
+
+
+# Shell syntax is shared by both modes. Remove continued lines and separate
+# document data before splitting. Leave a single placeholder in each word
+# containing a substitution and read the inner text separately.
+class _Document(NamedTuple):
+    text: str
+    quoted: bool
+
+
+def _shell_source(command: str) -> tuple[str, list[_Document]]:
+    """Keep the opening and closing words, but take comments and input out of the shell syntax."""
+    if "<<" not in command and "#" not in command:
+        return command, []
+    from . import connected_routes as cr
+    ranges, parts, documents, last = [], [], [], 0
+    cr._scan(command, _join=True, _ranges=ranges)
+    for start, end, quoted, tabs in ranges:
+        parts.append(command[last:start])
+        if quoted is not None:
+            body = command[start:end]
+            documents.append(_Document(re.sub(r"(?m)^\t+", "", body) if tabs else body, quoted))
+        last = end
+    return "".join([*parts, command[last:]]), documents
+
+
+class _Substitution(NamedTuple):
+    text: str
+    value: str
+    stream: bool
+
+
+_OUTPUT_WORD = re.compile(r"\$\{\d+\}")
+_DOCUMENT_ESCAPE = re.compile(r"\\([$`\\])")
+_DOCUMENT_EXPANSION = re.compile(r"\\[$`\\]|(\$\(|`)")
+
+
+def _substitution_words(command: str, body: bool = False) -> tuple[str, list[_Substitution]]:
+    """Keep the two sides of a substitution in one word. Its contents run separately."""
+    from . import connected_routes as cr
+    if not any(mark in command for mark in ("$(", "`", "<(", ">(")):
+        return command, []
+    # In an unquoted document even a single quote is data, not shell quoting.
+    if body:
+        starts = ((m.start(), m[1]) for m in _DOCUMENT_EXPANSION.finditer(command) if m[1])
+    else:
+        starts = cr._scan(command, _join=True)[1]
+    existing = set(_OUTPUT_WORD.findall(command))
+    placeholders = ("${%d}" % n for n in itertools.count(1))
+    parts, children, last = [], [], 0
+    for start, mark in starts:
+        if start < last or mark.startswith("${"):
+            continue
+        tick = mark == "`"
+        end = cr._closing(command, start + 1, "`") if tick else cr._substitution_end(command, start)
+        if end is None:
+            raise _Unreadable("a command substitution did not close")
+        inner = command[start + len(mark):end - 1]
+        # A unique placeholder ties the expansion to the variables in scope where it occurs.
+        value = next(p for p in placeholders if p not in existing)
+        if mark != "<(" and re.fullmatch(r"\s*mktemp(?:\s+[^;&|()`\n]*)?\s*", inner):
+            value = "$TMPDIR"
+        children.extend(_Substitution(child, value, mark == "<(")
+                        for child in (cr._backtick_readings(inner) if tick else [inner]))
+        if len(children) > MAX_COMMAND_TEXTS:
+            raise _Unreadable("too many substitutions in one command")
+        parts.extend((command[last:start], value))
+        last = end
+    return "".join([*parts, command[last:]]), children
+
+
+def _quoted_segments(text: str) -> list[tuple[list[str], str]] | None:
+    """Use the connected reader's words, retaining redirections for the path checks."""
+    from . import connected_routes as cr
+    tokens = cr._tokens(text, _join=True, _shell_only="<<" in text)
+    if tokens is None:
+        return None
+    words: list[str] = []
+    segments = []
+    for tok in tokens:
+        if cr._is_operator(tok) and not cr._is_redirect(tok):
+            segments.append((words, str(tok)))
+            words = []
+        else:
+            words.append(tok)
+    segments.append((words, ""))
+    return segments
+
+
+class _Reading(NamedTuple):
+    text: str
+    quoted: list[tuple[list[str], str]] | None
+    loose: list[tuple[list[str], str]]
+    inner: list[_Substitution]
+    alternatives: list[tuple[str, bool]]
+    bodies: list[_Document]
+
+
+# Only syntax is shared across the record check and the guarded folders. Neither
+# the starting folder nor the result of any permission check is cached here.
+_readings: dict[str, _Reading] = {}
+
+
+def _prepare(command: str) -> _Reading:
+    if command in _readings:
+        return _readings[command]
+    shell, bodies = _shell_source(_join_lines(command))
+    text = _decode_ansi_c(_expand_home_in_command(_IFS_RE.sub(" ", shell)))
+    text = _PWD_BRACED_RE.sub("$PWD", text)
+    # A long path or thousands of separators can require more work than a long
+    # word. Bound both before splitting, walking paths or descending into quotes.
+    if "<<" not in text:
+        _check_expansions(text)
+    outer, inner = _substitution_words(text)
+    if "<<" in text:
+        # A substitution can have a document of its own. Charge it when reading that command.
+        _check_expansions(outer)
+    if len(outer.split()) > MAX_SHELL_WORDS or sum(outer.count(c) for c in ";&|()`/\\\n") > MAX_SHELL_OPERATORS:
+        raise _Unreadable("too many words, path components or shell operators in one command")
+    values = _values_reading(outer)
+    # Keep a variable separate from a letter that follows a quote: "$A"clients.
+    loose = _UNBRACED_PARAM_RE.sub("$0", _BRACED_PARAM_RE.sub("$0", outer))
+    crowded = max((len(_PARAM_RE.findall(word)) for word in loose.split()), default=0)
+    if crowded > _MAX_TOKEN_PARAMS:
+        raise _Unreadable(f"a word in this command holds {crowded} variable expansions, more than the "
+                          f"{_MAX_TOKEN_PARAMS} the gate checks; put the text in a file or split the word")
+    loose = _expand_braces(loose)
+    # Empty pairs can mark an xargs replacement or a function declaration.
+    globbed = _WORD_GROUP_RE.sub(lambda m: m[0] if m[0] in ("{}", "()") else "*", loose)
+    other = [(t, real) for t, original, real in ((values, outer, True), (globbed, loose, False)) if t != original]
+    quoted = _quoted_segments(outer)
+    if quoted and len(quoted) > MAX_COMMAND_SEGMENTS:
+        raise _Unreadable("too many shell segments in one command")
+    legacy = _segments_with_separators(loose)
+    result = _Reading(outer, quoted, legacy if quoted != legacy else [], inner, other, bodies)
+    if _deadline is not None:
+        _readings[command] = result
+    return result
+
+
+class _CommandWork:
+    """Bound one traversal by distinct texts and by words checked in distinct folders."""
+
+    def __init__(self):
+        self.visited = set()
+        self.checked = set()
+        self.files: dict[str, set[str]] = {}
+        self.revision = 0
+        self.chars = self.words = self.overlap = 0
+
+    def recheck(self, arguments: int) -> None:
+        # A runner can make several words plausible programs. Bound the overlapping
+        # argument lists rather than charging every word of a document.
+        self.overlap += arguments
+        if self.overlap > MAX_OVERLAPPING_ARGUMENTS:
+            raise _Unreadable("too many overlapping argument lists to check")
+
+    def visit(self, text: str, start: list[Path], unknown: bool, depth: int, piped: str,
+              carried: bool, known: dict[str, str]) -> bool:
+        if depth > MAX_COMMAND_DEPTH:
+            raise _Unreadable(f"the command is nested more than {MAX_COMMAND_DEPTH} levels deep")
+        key = (text, tuple(start), unknown, piped, carried, tuple(known.items()), self.revision)
+        if key in self.visited:
+            return False
+        self.visited.add(key)
+        self.chars += len(text)
+        if len(self.visited) > MAX_COMMAND_TEXTS or self.chars > MAX_EXPANDED_CHARS:
+            raise _Unreadable("too much nested command text to check")
+        return True
+
+    def segment(self, words: list[str], cwds: list[Path]) -> None:
+        if not words:
+            return
+        key = tuple(words)
+        for here in cwds:
+            if (key, here) not in self.checked:
+                self.checked.add((key, here))
+                self.words += len(words) + 1
+        if len(words) > MAX_SEGMENT_WORDS or self.words > MAX_COMMAND_WORDS:
+            raise _Unreadable("too many words and working folders to check")
+
+
+def _is_arithmetic(segments: list[tuple[list[str], str]], at: int) -> bool:
+    """The `((` in this separator closes with `))`. If something stands between the two
+    closing marks, it is a subshell inside a subshell, and its words are commands."""
+    depth = 0
+    for i in range(at, len(segments)):
+        sep = segments[i][1]
+        for place, mark in enumerate(sep):
+            depth += (mark == "(") - (mark == ")")
+            if mark == ")" and depth <= 1:
+                return depth == 1 and sep[place + 1:place + 2] == ")"
+    return False
+
+
+def _beside_redirections(words: list[str]) -> bool:
+    """Whether anything but redirections and their targets stands here."""
+    i = 0
+    while i < len(words):
+        if re.match(r"\d*(?:[<>]|&>)", words[i]):
+            i += 1 if re.search(r"[\w./~$-]\Z", words[i]) else 2
+        elif words[i].isdigit() and words[i + 1:i + 2] and words[i + 1][0] in "<>":
+            i += 1
+        else:
+            return True
+    return False
+
+
+def _non_commands(segments: list[tuple[list[str], str]]) -> set[int]:
+    """Operators inside tests, arrays and case patterns do not introduce programs."""
+    skip, patterns = set(), []
+    test = False
+    value = 0
+    for at, (words, sep) in enumerate(segments):
+        first = next((w for w in words if w not in _LEADERS), "")
+        if value:
+            skip.add(at)
+            value = max(0, value + sep.count("(") - sep.count(")"))
+            continue
+        if sep.startswith("(") and words and _ASSIGN_RE.fullmatch(words[-1]):
+            value = sep.count("(") - sep.count(")")
+        elif sep.startswith("((") and first in ("", "for") and _is_arithmetic(segments, at):
+            value = sep.count("(") - sep.count(")")
+        if test or (first == "[[" and not getattr(first, "quoted", False)):
+            skip.add(at)
+            closed = next((i for i, w in enumerate(words) if w == "]]" and not getattr(w, "quoted", False)), None)
+            test = closed is None
+            if closed is not None and _beside_redirections(words[closed + 1:]):
+                raise _Unreadable("a command directly after ]] (write ; or && between them)")
+            continue
+        if not getattr(first, "quoted", False):
+            if first == "esac" and patterns:
+                patterns.pop()
+                skip.add(at)
+            elif first == "case" and words[-1] == "esac" and "in" in words[2:-1]:
+                skip.add(at)            # an empty case is over at once
+                continue
+            elif first == "case" and not (patterns and patterns[-1]):
+                patterns.append(True)
+        if patterns:
+            if patterns[-1]:
+                skip.add(at)
+                if ")" in sep:
+                    patterns[-1] = False
+            if ";;" in sep or ";&" in sep:
+                patterns[-1] = True
+    return skip
+
+
+def _script_keys(path: str, bases: list[Path]):
+    """Compare names written and run in this command without opening any scripts."""
+    for base in bases:
+        name = _PWD_TOKEN_RE.sub(lambda _: str(base), path)
+        yield _cf(os.path.normpath(os.path.join(base, name)))
+
+
+def _script_language(text: str) -> str:
+    """A script run directly can name its own interpreter, including via /usr/bin/env."""
+    if text.startswith("#!"):
+        words = text[2:].partition("\n")[0].split()
+        head = _program(words)
+        if head is not None and _interpreter_family(_basename(words[head])):
+            return "code"
+    return "shell"
+
+
+_SETS_VARIABLES = {"read", "mapfile", "readarray", "printf", "getopts", "let", "eval", "source", ".", "unset", "((",
+                   "vared"} | _ASSIGNERS
+
+
+def _loop_removals(toks: list[str], loops: list[tuple[str, list[str]]]) -> list[list[str]]:
+    """The rm or mv for each value of the loops around it. A value that is not written in the
+    line (another variable, a command's output, a brace) leaves the word as it is, unknown."""
+    found = [toks]
+    for variable, values in reversed(loops):
+        name = re.compile(rf"\$(?:{re.escape(variable)}(?!\w)|\{{{re.escape(variable)}\}})") if variable else None
+        if name is None or not any(map(name.search, toks)):
+            continue
+        if not values or len(values) * len(found) > 64 or not all(re.fullmatch(r"[\w./*?~ +@-]+", v) for v in values):
+            continue
+        found = [[name.sub(lambda _: value, w) for w in each] for each in found for value in values]
+    return found
+
+
+# Follow the input a command can actually run. Shells get another shell reading,
+# interpreters get a code check, and ordinary here-documents keep only the older
+# literal checks. Existing files are opaque, even when used as scripts.
+class _CommandInputs:
+    def __init__(self, reading: _Reading, work: _CommandWork, carried: bool, piped: str, known: dict[str, str]):
+        self.work = work
+        self.carried = carried
+        self.has_input = carried or bool(reading.bodies or reading.inner) or ">" in reading.text
+        self.segments = reading.quoted or []
+        self.skip = _non_commands(self.segments)
+        self.piped = piped
+        self.last = max((at for at, (toks, _) in enumerate(self.segments) if toks), default=-1)
+        self.known = known.copy()
+        # Also a group can print the lines: (crontab -l; echo "0 3 * * * ...") | crontab -
+        self.scheduled = "crontab" in reading.text and any(_takes_schedule(toks) for toks, _ in self.segments)
+        self.delayed = known.copy()
+        self.bodies = iter(reading.bodies)
+        self.documents_by_position: dict[tuple[int, int], _Document] = {}
+        self.pipe: set[str] = set()
+        self.bindings: dict[str, dict[str, str]] = {}
+        self.streams = {sub.value for sub in reading.inner if sub.stream}
+        self.outputs = {sub.value for sub in reading.inner if not sub.stream and sub.value != "$TMPDIR"}
+        self.readers: dict[str, str] = {}
+        self.supplied = False
+        if "trap" in reading.text:
+            for words, _ in self.segments:
+                _set_values(self.delayed, words)
+
+    def loop_segments(self):
+        """Try each fixed name of a for loop, as the program and as what rm or mv acts on."""
+        loops: list[tuple[str, list[str]]] = []
+        for at, (toks, sep) in enumerate(self.segments):
+            if not toks or at in self.skip:
+                yield at, (toks, sep)
+                continue
+            start = next((i for i, t in enumerate(toks) if t not in ("do", "then", "else", "{")), len(toks))
+            words = toks[start:]
+            if words[:1] == ["for"] and words[2:3] == ["in"]:
+                variable = words[1]
+                self.known.pop(variable, None)
+                loops.append((variable, list(dict.fromkeys(words[3:]))))
+            elif words and words[0] in ("for", "while", "until"):
+                loops.append(("", []))
+            elif words[:1] == ["done"] and loops:
+                loops.pop()
+            elif loops:
+                head = _program(toks)
+                assignments = words[1:] if words and words[0] in _ASSIGNERS else words[:1]
+                candidates = []
+                for variable, values in reversed(loops):
+                    if any(w.startswith(variable + "=") for w in assignments):
+                        values.clear()
+                    if head is not None and toks[head] in ("$" + variable, "${" + variable + "}"):
+                        candidates = values
+                        break
+                if candidates and all(re.fullmatch(r"[\w.-]+", _basename(v)) and not _has_glob_char(v)
+                                      for v in candidates):
+                    for value in candidates:
+                        yield at, ([*toks[:head], value, *toks[head + 1:]], sep)
+                    continue
+                if words and words[0] in _SETS_VARIABLES:
+                    for _, values in loops:
+                        values.clear()
+                if head is not None and _basename(toks[head]) in ("rm", "mv"):
+                    yield from ((at, (each, sep)) for each in _loop_removals(toks, loops))
+                    continue
+            yield at, (toks, sep)
+
+    def pipes(self, at: int) -> bool:
+        return self.segments[at][1].strip() in ("|", "|&")
+
+    def previous(self, at: int) -> list[str] | None:
+        if at and not self.pipe and self.pipes(at - 1):
+            return self.segments[at - 1][0]
+        return None
+
+    def commands(self, at: int, toks: list[str]) -> list[str]:
+        printed = self.piped == "shell" and at == self.last
+        if printed and not self.supplied and _unknown_input(toks):
+            raise _Unreadable(_UNKNOWN_INPUT)
+        if self.pipes(at) and at + 1 < len(self.segments):
+            printed = _runs_output(self.segments[at + 1][0])
+        if self.scheduled:
+            return [_SCHEDULE_RE.sub("", text) for text in _carried_commands(toks, self.known, self.delayed, True)]
+        return _carried_commands(toks, self.known, self.delayed, printed)
+
+    def saved(self, path: str, bases: list[Path]) -> set[str]:
+        return {s for key in _script_keys(path, bases) for s in self.work.files.get(key, ())}
+
+    def forward(self, at: int, stdin: set[str], outputs: list[str], bases: list[Path]):
+        """Save possible file contents and forward known text through a pipe."""
+        if not stdin:
+            return
+        for path in outputs:
+            for key in _script_keys(path, bases):
+                prior = self.work.files.setdefault(key, set())
+                if not stdin <= prior:
+                    prior.update(stdin)
+                    self.work.revision += 1
+        if self.pipes(at):
+            self.pipe = stdin
+        elif self.piped and at == self.last:
+            self.supplied = True
+            for text in stdin:
+                yield self.piped, text
+
+    def body(self, at: int, index: int) -> _Document:
+        # Different programs in a loop receive the same document.
+        if (at, index) not in self.documents_by_position:
+            doc = next(self.bodies, None)
+            if doc is None:
+                raise _Unreadable("the here-document has no body")
+            self.documents_by_position[at, index] = doc
+        return self.documents_by_position[at, index]
+
+    def documents(self, at: int, toks: list[str], bases: list[Path]):
+        """Collect the redirected input before deciding which program receives it."""
+        stdin, self.pipe = self.pipe, set()
+        outputs, sources = [], []
+        command = _invocation(toks)
+        for index, (op, path) in enumerate(command.redirects):
+            if op in ("<<", "<<-"):
+                doc = self.body(at, index)
+                text = doc.text
+                yield "data", text
+                if not doc.quoted:
+                    text, expansions = _substitution_words(text, body=True)
+                    for expansion in expansions:
+                        yield "expansion", expansion.text
+                    text = _DOCUMENT_ESCAPE.sub(r"\1", text)
+                stdin.add(text)
+            elif op == "<":
+                sources.append(path)
+                stdin.update(self.saved(path, bases))
+            elif op in (">", ">>", ">|"):
+                outputs.append(path)
+        words, head = command.words, command.head
+        if head is None:
+            return
+        program, args = words[head], words[head + 1:]
+        name = _basename(program)
+        family = _interpreter_family(name)
+        if name in ("cat", "tee") or name in _PRINTERS:
+            if name == "cat":
+                for path in args:
+                    if not path.startswith("-"):
+                        stdin.update(self.saved(path, bases))
+            elif name == "tee":
+                outputs.extend(a for a in args if not a.startswith("-"))
+            elif outputs or self.pipes(at):
+                stdin = set(_carried_commands(toks, self.known, self.delayed, True))
+            else:
+                return
+            yield from self.forward(at, stdin, outputs, bases)
+            return
+        if _is_shell(program) or name in ("source", "."):
+            script, language = _shell_script(args), "shell"
+        elif family:
+            inline, script = _interpreter_input(family, args)
+            language = "code"
+            if self.carried:
+                for code in inline:
+                    yield "code", code
+        elif "/" in program:
+            script, language = program, ""
+        else:
+            return
+        if script:
+            standard = script in ("-", "/dev/stdin")
+            for source in sources if standard else [script]:
+                if source in self.streams:
+                    self.readers[source] = language
+            for text in stdin if standard else self.saved(script, bases):
+                yield language or _script_language(text), text
+
+    def children(self, at: int, toks: list[str], bases: list[Path], actual: bool):
+        """Both splits keep the shell checks. Only real commands consume input and assign values."""
+        children = _nested_commands(toks)
+        if actual:
+            if self.has_input or self.work.files:
+                for kind, text in self.documents(at, toks, bases):
+                    yield kind, text
+                    if kind == "code" and self.carried:
+                        children.extend(_code_commands(text))
+            if self.carried:
+                children.extend(self.commands(at, toks))
+            _set_values(self.known, toks)
+        for inner in dict.fromkeys(children):
+            if actual and inner in self.outputs:
+                # sh -c "$(cat <<...)" consumes the output just like a pipe.
+                self.readers[inner] = "shell"
+            elif inner.strip():
+                yield "child", inner
+
+
+def _document_literals(text: str):
+    """Preserve the old checks for literal command names and protected paths in data."""
+    text = _without_client_names(text)
+    paths = [w for w in _EMBEDDED_WORDS.findall(text)
+             if _PROTECTED_PART.search(w) or _targets_guarded_file(w)]
+    if paths:
+        yield ["cat", *dict.fromkeys(paths)]
+    if _names(text) & (_CHECKED_PROGRAMS | {"sf", "sfdx", "sfdx-cli", "cli"}):
+        for words, _ in _segments_with_separators(text):
+            if any(_is_sf_token(w) or _basename(w) in _CHECKED_PROGRAMS for w in words):
+                yield words
+
+
+class _WorkingFolders:
+    """Each split tracks its own directories. Only an ungrouped cd followed by && narrows them."""
+
+    def __init__(self, start: list[Path], workspace: Path, unknown: bool, grouped: bool, cdpath: bool):
+        self.start, self.workspace = start, workspace
+        self.seen, self.current = list(start), list(start)
+        self.unknown, self.grouped, self.cdpath = unknown, grouped, cdpath
+
+    def advance(self, toks: list[str], sep: str) -> None:
+        target = _cd_target(toks)
+        searched = target if self.cdpath else None
+        if target is not None and (not target or sep in ("`", "(") or searched):
+            _add_cwds(self.seen, _possible_cwds(toks, self.current))
+            self.seen = _widened_cwds(self.seen, self.start, self.workspace)
+            if searched:
+                _add_cwds(self.seen, _next_cwds(self.seen, searched))
+            self.current, self.unknown = list(self.seen), True
+            return
+        moved = _next_cwds(self.current, target) if target is not None else []
+        _add_cwds(self.seen, moved)
+        if sep != "&&" or self.grouped:
+            self.current = list(self.seen)
+        elif moved:
+            self.current = list(dict.fromkeys(moved))
+
+
+# The record check and both hook adapters consume the same events. Each text
+# has its own input and folder state. Only quote-aware segments can trigger
+# runtime checks. The older split still checks literal names and paths.
+def _read_commands(command: str, workspace: Path, cwd: Path | list[Path], _depth: int = 0, unknown: bool = False,
+                   *, carried: bool = False, work: _CommandWork | None = None):
+    """Bracket each reading with text and end events. Report a failed reading as an error."""
+    try:
+        yield from _walk_commands(command, workspace, cwd, _depth, unknown, carried, work or _CommandWork())
+    except (ValueError, RecursionError) as exc:
         yield "error", str(exc)
+
+
+# Lines from the set-up guides of common tools: their output only sets this shell's variables.
+_SETUP_LINE_RE = re.compile(
+    r"""(?<![\w./-])eval[ \t]+(["']?)\$\([ \t]*(?:ssh-agent(?:[ \t]+-s)?|(?:/[\w./-]+/)?brew[ \t]+shellenv(?:[ \t]+(?:ba|z)?sh)?|"""
+    r"(?:pyenv|rbenv|nodenv|goenv|jenv)[ \t]+(?:virtualenv-)?init(?:[ \t]+-(?:-?\w[\w-]*)?)*(?:[ \t]+(?:ba|z)?sh)?|"
+    r"fnm[ \t]+env(?:[ \t]+--\w[\w-]*(?:(?:=|[ \t]+)(?:ba|z)sh)?)*|"
+    r"direnv[ \t]+(?:hook|export)[ \t]+(?:ba|z)sh|(?:mise|starship|zoxide)[ \t]+(?:activate|init)[ \t]+(?:ba|z)sh|"
+    r"conda[ \t]+shell\.(?:bash|zsh|posix)[ \t]+hook)[ \t]*\)\1(?=\s|[;&|)]|\Z)")
+
+
+def _walk_commands(command: str, workspace: Path, cwd: Path | list[Path], depth: int, unknown: bool,
+                   carried: bool, work: _CommandWork, piped: str = "",
+                   inherited: dict[str, str] | None = None):
+    if not command:
         return
     start = list(cwd) if isinstance(cwd, list) else [cwd]
-    yield "text", (command, start)
-    globbed = _WORD_GROUP_RE.sub("*", command)
-    if globbed != command:
-        # zsh glob groups and qualifiers (c(l)ients, notes(.)) and comma-less
-        # brace groups (c{l..l}ients) may match protected paths: read the
-        # command again with each group read as a wildcard.
-        yield from _read_commands(globbed, workspace, cwd, _depth + 1, entry)
-    seen: list[Path] = list(start)
-    current: list[Path] = list(start)
-    grouped = any(c in command for c in _GROUPING_CHARS)
-    for toks, sep in _segments_with_separators(command):
-        yield "segment", (toks, sep, current, unknown)
-        for inner in _nested_commands(toks):
-            yield from _read_commands(inner, workspace, list(current), _depth + 1, unknown)
-        try:
-            launched = _powershell_launched(toks)
-        except ValueError as exc:
-            yield "error", str(exc)
-            launched = []
-        for inner in launched:
-            yield from _read_commands(inner, workspace, list(current), _depth + 1, unknown)
-        target = _cd_target(toks)
-        if target is not None and sep in ("`", "("):
-            # cd `...` or cd $(...): the splitter cut the target off.
-            target = ""
-        if target == "":
-            seen = _widened_cwds(seen, start, workspace)
-            current = list(seen)
-            unknown = True
+    if not work.visit(command, start, unknown, depth, piped, carried, inherited or {}):
+        return
+    # Beside an org command every `eval` stays suspect.
+    setup = "eval" in command and not re.search(r"(?<![\w-])(?:sf|sfdx|torque)(?![\w-])", command)
+    reading = _prepare(_SETUP_LINE_RE.sub("true", command) if setup else command)
+    yield "text", (reading.text, start)
+    all_dirs = list(start)
+    inputs = _CommandInputs(reading, work, carried, piped, inherited or {})
+    if carried and reading.quoted is None and not isinstance(command, _MaybeCommand):
+        yield "unreadable", "the command's quotes do not close"
+    uses_cdpath = "cdpath" in reading.text.casefold()
+    for segments in (reading.quoted, reading.loose):
+        if not segments:
             continue
-        moved = _next_cwds(current, target) if target is not None else []
-        _add_cwds(seen, moved)
-        if moved and sep == "&&" and not grouped:
-            current = list(dict.fromkeys(moved))[:_MAX_CWDS]
-        elif sep == "&&" and not grouped:
-            pass
-        else:
-            current = list(seen)
-    # The segment splitter above cuts inside quotes, so a quoted `bash -c "..."`
-    # string containing && or ; reaches the loop in pieces. Parse the whole
-    # command once more, quote-aware, and read each -c string intact.
-    try:
-        whole = shlex.split(command, posix=True)
-    except ValueError:
-        whole = []
-    for inner in _nested_commands(whole):
-        yield from _read_commands(inner, workspace, list(seen), _depth + 1, unknown)
-    try:
-        launched = _powershell_launched(whole)
-    except ValueError as exc:
-        yield "error", str(exc)
-        launched = []
-    for inner in launched:
-        yield from _read_commands(inner, workspace, list(seen), _depth + 1, unknown)
-    for nested in _direct_substitutions(command):
-        yield from _read_commands(nested, workspace, list(seen), _depth + 1, unknown)
-    if values:
-        yield from _read_commands(values, workspace, cwd, _depth + 1, entry)
+        grouped = any(_GROUPING_CHARS.intersection(sep) for _, sep in segments)
+        dirs = _WorkingFolders(start, workspace, unknown, grouped, uses_cdpath)
+        primary = segments is reading.quoted
+        entries = inputs.loop_segments() if primary and "for" in reading.text else enumerate(segments)
+        for at, (toks, sep) in entries:
+            if isinstance(command, _Sentence):
+                toks = [w for w in toks if not re.fullmatch(r"[*?]+", w)]
+            bases = _env_cwds(toks, dirs.current, workspace)
+            uncertain = dirs.unknown
+            work.segment(toks, bases)
+            actual = primary and at not in inputs.skip
+            if primary and reading.inner:
+                for tok in toks:
+                    for marker in _OUTPUT_WORD.findall(tok):
+                        inputs.bindings[marker] = inputs.known.copy()
+            if actual and carried and toks and not isinstance(command, _Sentence):
+                yield "inspect", (toks, inputs.previous(at), inputs.known.copy(), dirs.current[0])
+            if actual and inputs.known and _calls_web_client(toks):
+                certain = {n: value for n, value in inputs.known.items() if _set_once(reading.text, n)}
+                toks = [_filled_word(w, certain) for w in toks]
+            yield "segment" if actual else "legacy", (toks, sep, bases, uncertain)
+            if toks:
+                if actual and inputs.known:
+                    filled = [_filled_word(w, inputs.known) for w in toks]
+                    if filled != toks:
+                        toks = filled
+                        yield "segment", (toks, sep, bases, uncertain)
+                for kind, text in inputs.children(at, toks, bases, actual):
+                    if kind == "data":
+                        for words in _document_literals(text):
+                            yield "legacy", (words, "", bases, uncertain)
+                    elif kind == "code":
+                        yield "code", (text, bases, uncertain)
+                        for path in _embedded_paths(text):
+                            yield "legacy", (["cat", path], "", bases, uncertain)
+                    elif kind != "child" or text != command:
+                        scope = inputs.known if kind == "expansion" else None
+                        yield from _walk_commands(text, workspace, bases, depth + 1, uncertain,
+                                                  carried and actual, work, inherited=scope)
+            dirs.advance(toks, sep)
+        _add_cwds(all_dirs, dirs.seen)
+    for inner, value, _ in reading.inner:
+        yield from _walk_commands(inner, workspace, all_dirs, depth + 1, unknown, carried, work,
+                                  inputs.readers.get(value, ""), inputs.bindings.get(value))
+    for alternative, real in reading.alternatives:
+        yield from _walk_commands(alternative, workspace, start, depth + 1, unknown, carried and real, work,
+                                  inherited=inherited)
     yield "end", None
 
 
@@ -3301,30 +5225,24 @@ def _values_reading(command: str) -> str:
     return _KNOWN_VALUE_RE.sub(fill, text)
 
 
-def _powershell_launched(toks: list[str]) -> list[str]:
-    """The commands a powershell or pwsh started from a shell runs, read as the
-    build-only scan reads a PowerShell tool call (_powershell_commands): the text of
-    -Command or -c, and a decoded -EncodedCommand. A -File script's path is a word of
-    the line and is checked as one. ValueError when an encoded command cannot be read."""
-    found: list[str] = []
-    for i, tok in enumerate(toks):
-        if _basename(tok) in ("powershell", "pwsh") and i + 1 < len(toks):
-            for text in _powershell_commands(shlex.join(toks[i:]))[1:]:
-                if text not in found:
-                    found.append(text)
-    return found
-
-
 def _nested_commands(toks: list[str]) -> list[str]:
-    """The command strings a segment hands to a shell to run: the string of
-    bash -c / sh -c / zsh -c (_shell_c_strings), and the words after eval, which
-    eval joins with spaces and runs as a command."""
+    """Shell -c, eval and PowerShell commands also count in the older reading."""
     found = _shell_c_strings(toks)
-    found += [" ".join(toks[i + 1:]) for i, tok in enumerate(toks) if _basename(tok) == "eval" and i + 1 < len(toks)]
+    for i, tok in enumerate(toks):
+        if _basename(tok) == "eval" and _command_position(toks, i):
+            found.append(" ".join(toks[i + 1:]))
+            break
+    for i, tok in enumerate(toks[:-1]):
+        if _basename(tok) in ("powershell", "pwsh") and _command_position(toks, i):
+            found.extend(_powershell_commands(shlex.join(toks[i:]))[1:])
+            break
     return found
 
 
-_SHELL_C_FLAG_RE = re.compile(r"^-[a-zA-Z]*c[a-zA-Z]*$")
+# ksh93, bash5, bash-5.2: a shell's name with its version.
+_SHELL_VERSION_RE = re.compile(r"(?<=sh)[-_]?\d[\d.]*$")
+# The option letters that take the next word as their value, in one of the shells.
+_SHELL_VALUED = re.compile(r"[oOATR]")
 
 
 # The letter escapes of ANSI-C ($'...') quoting, as Bash decodes them.
@@ -3387,12 +5305,59 @@ def _decode_ansi_c(command: str) -> str:
     return _ANSI_C_RE.sub(lambda m: shlex.quote(_ansi_c(m.group(1))), command).replace('$"', '"')
 
 
+def _is_shell(tok: str) -> bool:
+    return _SHELL_VERSION_RE.sub("", _basename(tok)) in SHELL_HEADS
+
+
 def _shell_c_strings(toks: list[str]) -> list[str]:
-    """The command strings passed to bash/sh/zsh with -c (also -lc, -ec)."""
-    found = []
-    for i in range(len(toks) - 2):
-        if _basename(toks[i]) in SHELL_HEADS and _SHELL_C_FLAG_RE.match(toks[i + 1]):
-            found.append(toks[i + 2])
+    """The command strings passed to a shell with -c. The command is the first plain word
+    after all options, wherever -c stands among them (-ec, -c -e, -o errexit -c, --rcfile F
+    -c, +e -c, -co errexit). The shells differ in which options take a value, so each plain
+    word that could be a value or the command is returned: reading one more is the safe side."""
+    found: list[str] = []
+    toks = _without_redirections(toks)
+    for i, tok in enumerate(toks):
+        if not _is_shell(tok) or not _command_position(toks, i):
+            continue
+        plain: list[str] = []
+        room, runs, options, read_only = 1, False, True, False
+        words = (toks[j] for j in range(i + 1, len(toks)))
+        for word in words:
+            if options and word in ("--help", "--version", "--dump-strings", "--dump-po-strings"):
+                break                       # these print something and run nothing
+            if options and word in ("--rcfile", "--init-file"):
+                next(words, None)           # always a value, also when it reads -c
+            elif options and word in ("-", "--"):
+                if not runs:
+                    break                   # the next word is a script, not a command
+                options = False
+            elif options and word.startswith("--"):
+                name, eq, value = word.partition("=")
+                runs = runs or name.startswith("--c")       # fish --command
+                if eq:
+                    plain.append(value)
+                room += 1
+            elif options and word[:1] in ("-", "+"):
+                runs = runs or "c" in word or "$" in word   # bash $OPTS: it can be anything
+                if re.fullmatch(r"[-+][a-zA-Z]*n[a-zA-Z]*", word) and word not in ("-login", "-norc", "-noprofile"):
+                    read_only = word[0] == "-"              # -n reads the command without running it
+                room += len(_SHELL_VALUED.findall(word))
+                if any(char.isspace() for char in word):
+                    plain.append(word.partition("c")[2])    # fish -c'...'
+                    room += 1
+            else:
+                if not runs and "$" in word and not plain and not any(c.isspace() for c in word):
+                    # An unknown option may supply -c. A script path alone is not code.
+                    runs = True
+                    continue
+                if "$" in word and len(word) < 40 and not any(char.isspace() for char in word):
+                    runs, room = True, room + 1
+                plain.append(word)
+                if runs and not read_only and len(plain) < room:
+                    found.append(word)   # an ambiguous option may have taken no value
+            if len(plain) >= room:
+                break
+        found += plain if runs and not read_only else []
     return found
 
 
@@ -3409,6 +5374,7 @@ _PS_HEADS = {"set-location": "cd", "sl": "cd", "chdir": "cd", "cd": "cd",
 # One of those names where a command can start, then the rest of its simple command.
 _PS_HEAD_RE = re.compile(r"(?<![\w./\\$-])(" + "|".join(sorted(map(re.escape, _PS_HEADS), key=len, reverse=True))
                          + r")(?![\w./\\-])([^;|&\n(){}]*)", re.IGNORECASE)
+_PS_COMPUTED_ROOT = re.compile(r"\([^;|&\n()]*\)([^;|&\n(){}]*)")
 # -Recurse and its abbreviations, its alias -s, and -Depth (which implies it).
 _PS_RECURSE_RE = re.compile(r"(?<=\s)-(?:r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?|s|depth)(?=[\s:]|$)", re.IGNORECASE)
 # A cmd.exe switch (/s, /q, /e:on) as its own word: /s and /e mean the whole tree.
@@ -3429,82 +5395,359 @@ _PS_MAX_STRINGS = 64
 _PS_RECURSE_PARAM_RE = re.compile(r"-(?:r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?|s)$", re.IGNORECASE)
 _PS_DEPTH_PARAM_RE = re.compile(r"-dep(?:t(?:h)?)?$", re.IGNORECASE)
 _GCI_PATH_PARAMS = ("path", "literalpath")
-_GCI_VALUE_PARAMS = ("filter", "include", "exclude", "attributes")
+_GCI_VALUE_PARAMS = ("filter", "include", "exclude", "attributes", "erroraction", "errorvariable", "outvariable",
+                     "warningaction", "warningvariable", "informationaction", "informationvariable", "outbuffer",
+                     "pipelinevariable", "progressaction", "ea", "ev", "ov", "wa", "wv", "ia", "iv", "ob", "pv")
 _GCI_SWITCH_PARAMS = ("force", "name", "file", "directory", "hidden", "readonly", "system",
-                      "followsymlink", "usetransaction")
+                      "followsymlink", "usetransaction", "verbose", "debug", "vb", "db")
 
 
 def _ps_listing_rest(arg_text: str) -> str | None:
-    """The arguments of a Get-ChildItem/gci/dir/ls listing rewritten for the Bash
-    scan's `ls`: -Recurse and -Depth become `--recursive`, -Path/-LiteralPath values
-    and positional words become the roots, and -Filter/-Include/-Exclude/-Depth
-    values (and other value parameters) are dropped so they are not read as paths.
-    Returns the text after `ls` (with a leading space), or None for a cmd.exe form
-    (`/s`, `/b`), which the caller rewrites the old way."""
+    """Translate recursive listings to ls. Keep possible roots when a parameter is
+    ambiguous, discard known option values, and leave cmd.exe switches to the caller."""
     if _CMD_SWITCH_RE.search(arg_text):
         return None
     try:
-        toks = shlex.split(arg_text, posix=True)
+        words = shlex.split(arg_text, posix=True)
     except ValueError:
         return None
+    toks = [part for tok in words for part in ([tok] if tok.startswith("-") else tok.split(",")) if part]
     roots: list[str] = []
-    recursive = False
+    recursive = uncertain = explicit = False
     i = 0
     while i < len(toks):
         tok = toks[i]
+        i += 1
         if not tok.startswith("-") or tok == "-":
             roots.append(tok)
-            i += 1
             continue
         head, _, attached = tok.partition(":")
         if _PS_RECURSE_PARAM_RE.fullmatch(head):
             recursive = True
-        elif _PS_DEPTH_PARAM_RE.fullmatch(head):
+            continue
+        if _PS_DEPTH_PARAM_RE.fullmatch(head):
             recursive = True
-            if not attached and i + 1 < len(toks) and re.fullmatch(r"\d+", toks[i + 1]):
+            if not attached and i < len(toks) and toks[i].isdecimal():
                 i += 1
-        else:
-            name = head[1:].casefold()
-            paths = [p for p in _GCI_PATH_PARAMS if p.startswith(name)]
-            values = [p for p in _GCI_VALUE_PARAMS if p.startswith(name)]
-            switches = [p for p in _GCI_SWITCH_PARAMS if p.startswith(name)]
-            if paths and not values and not switches:
-                if attached:
-                    roots.append(attached)
-                elif i + 1 < len(toks):
-                    roots.append(toks[i + 1])
-                    i += 1
-            elif switches and not values and not paths:
-                pass  # a switch takes no value
-            elif not attached and i + 1 < len(toks) and not toks[i + 1].startswith("-"):
-                # a value parameter (filter, include, exclude, ...) or an unknown one:
-                # drop its value so it is not read as a path (the safe reading).
+            continue
+        name = head[1:].casefold()
+        path = any(p.startswith(name) for p in _GCI_PATH_PARAMS)
+        value = any(p.startswith(name) for p in _GCI_VALUE_PARAMS)
+        switch = any(p.startswith(name) for p in _GCI_SWITCH_PARAMS)
+        if path and not (value or switch):
+            explicit = True
+            if attached:
+                roots.extend(attached.split(","))
+            elif i < len(toks):
+                roots.append(toks[i])
                 i += 1
-        i += 1
+        elif not attached and value and not switch and i < len(toks) and not toks[i].startswith("-"):
+            i += 1
+        elif not attached and not value and (path or not switch):
+            uncertain = True
     if recursive:
-        # A wildcard path under -Recurse/-Depth names files to match while the search
-        # walks from the pattern's parent directory, so root at that parent (cwd for a
-        # bare `*.md`): Get-ChildItem *.md -Recurse recurses the current directory.
+        if uncertain and not explicit:
+            roots.append(".")
+        # With -Recurse a wildcard selects files below its parent folder.
         roots = [(os.path.dirname(r) or ".") if _has_glob_char(r) else r for r in roots]
-    parts = (["--recursive"] if recursive else []) + roots
-    return (" " + " ".join(shlex.quote(part) for part in parts)) if parts else ""
+        roots.insert(0, "--recursive")
+    return "".join(" " + shlex.quote(part) for part in roots)
+
+
+_PS_ESCAPED_MARKS = frozenset("\"'#$;&|()<>{}")
+_PS_TOKEN_EDGES = frozenset(" \t\r\n;(){}|&,")
+_PS_PLAIN_RE = re.compile(r"[^\s;|&(){}#<`'\"$@\[!?-]+")
+_PS_HERE_RE = re.compile(r"@(['\"])[ \t]*\r?\n")
+_PS_VARIABLE_RE = re.compile(r"\$(?:\{[^}]*\}|[?$^]|[\w:]+)")
+_PS_TYPE_RE = re.compile(r"\[[\w.\[\], ]+")
+_PS_ATTRIBUTE_RE = re.compile(r"\[[A-Za-z][\w.]*\([^(){}\n]*\)\][ \t]*")
+# `Name = ` or `"Name" = ` in a `@{ ... }`
+_PS_KEY_RE = re.compile(r"""(?:[\w.-]+|"[^"\n$`]*"|'[^'\n]*'|\$[\w:.]+)[ \t]*=(?!=)[ \t]*""")
+_PS_PLAIN_SET_RE = re.compile(r"\$[\w:]+[ \t]*(?:[-+*/%]|\?\?)?=\Z")
+# `$x = ...`, `$a, $b = ...`, `$x["a"] = ...`, `"key" = ...`: PowerShell compares with -eq,
+# so a plain `=` in a statement sets something, and what follows it can be a command.
+_PS_SETS_RE = re.compile(r"""(?:[^;|&\n{}()"'=]|"[^"\n]*"|'[^'\n]*'|\([^;|&\n{}()"'=]*\))*=""")
+_PS_WEB_RE = re.compile(r"(?:irm|iwr|curl|wget|invoke-(?:restmethod|webrequest))(?:\.exe)?(?=[ \t])", re.IGNORECASE)
+# `Get-ChildItem | Remove-Item`: the listing hands everything in the folder to the next command.
+_PS_EMPTIES_RE = re.compile(
+    r"(?<![\w./$-])(?:get-childitem|gci|dir|ls)(?:[ \t]+(?:-exclude[ \t]+\S+|(?!-(?:fi|in|exclude\b))-[\w:$]+|\.{1,2}/?|(?:\./)?\*|"
+    r"\$PWD)(?![^\s|]))*[ \t]*\|[ \t]*(?:(?:where-object|where|sort-object|sort|select-object|select)(?![\w./-])"
+    r"[^|;{}\n]*(?:\{[^|;{}]*\}[^|;{}\n]*)?\|[ \t]*)*(?:remove-item|ri|rm|del|erase|rd|rmdir|move-item|mi|mv|move)(?![\w./-])", re.IGNORECASE)
+_PS_PROCESS_RE = re.compile(r"\[(?:System\.)?Diagnostics\.Process\]::Start\(", re.IGNORECASE)
+
+
+class _PowerShellText:
+    """One pass over a PowerShell line that writes it in Bash's quoting. Strings, here-strings
+    and escapes become Bash strings, a comment goes, and a statement that begins with a
+    value (`$x.Count`, `"text"`) begins with `echo`: PowerShell runs a variable or a string
+    only after `&` or `.`, and otherwise writes it out."""
+
+    def __init__(self, text: str):
+        self.text, self.i, self.depth = text, 0, 0
+
+    def inside(self) -> str:
+        """The code of a `$( ... )`, whose first character is next."""
+        return "$(" + self.nested(inner=True) + ")"
+
+    def nested(self, **kind) -> str:
+        """The statements in a pair of brackets whose first character is next."""
+        self.depth += 1
+        if self.depth > MAX_COMMAND_DEPTH * 4:
+            raise _Unreadable("the command is nested too deep to read")
+        code = self.code(**kind)
+        self.depth -= 1
+        return code
+
+    def cast_end(self) -> int:
+        """Where the types and attributes that begin here end (`[int]$n`, `[void][IO.File]::X()`,
+        `[CmdletBinding()]`), or this place when a value begins here."""
+        text, at = self.text, self.i
+        while text.startswith("[", at):
+            attribute = _PS_ATTRIBUTE_RE.match(text, at)
+            if attribute:
+                at = attribute.end()
+                continue
+            open_, end = 0, at
+            stop = _PS_TYPE_RE.match(text, at)
+            for end in range(at, stop.end() if stop else at):
+                open_ += (text[end] == "[") - (text[end] == "]")
+                if not open_:
+                    break
+            if not stop or open_:
+                break
+            end += 1
+            while text[end:end + 1] in (" ", "\t"):
+                end += 1
+            if text[end:end + 1] not in tuple("$\"'(@["):
+                break
+            at = end
+        return at
+
+    def variable(self) -> str:
+        """The variable or `$( ... )` at this place, or a plain `$`."""
+        if self.text.startswith("$(", self.i):
+            self.i += 2
+            return self.inside()
+        found = _PS_VARIABLE_RE.match(self.text, self.i)
+        self.i = found.end() if found else self.i + 1
+        if not found:
+            return "\\$"
+        return found[0] if re.fullmatch(r"\$[\w:]+|\$\{\w+\}", found[0]) else "${v}"
+
+    def string(self, end: int | None = None) -> str:
+        """A double-quoted string from its first character: to its closing quote, or to
+        `end`, where a here-string closes."""
+        text, out = self.text, []
+        size = len(text) if end is None else end
+        while self.i < size:
+            c, follower = text[self.i], text[self.i + 1:self.i + 2]
+            if c == "`" and follower:
+                out.append("\\" + follower if follower in "\"$`" else " " if follower in "nrt0" else follower)
+                self.i += 2
+            elif c == '"' and end is None:
+                self.i += 1
+                if follower != '"':
+                    return '"' + "".join(out) + '"'
+                out.append('\\"')
+                self.i += 1
+            elif c == "$":
+                out.append(self.variable())
+            else:
+                out.append('\\"' if c == '"' else c)
+                self.i += 1
+        if end is None:
+            raise _Unreadable("the command's quotes do not close")
+        return '"' + "".join(out) + '"'
+
+    def quoted(self) -> str:
+        """The string or here-string that begins here."""
+        text = self.text
+        here = _PS_HERE_RE.match(text, self.i)
+        if here:
+            end = text.find("\n" + here[1] + "@", here.end() - 1)
+            if end < 0:
+                raise _Unreadable("the command's quotes do not close")
+            self.i = here.end()
+            if here[1] == '"':
+                written = self.string(max(end, self.i))
+            else:
+                written = "'" + text[self.i:max(end, self.i)].replace("'", "'\\''") + "'"
+            self.i = end + 3
+            return written
+        if text[self.i] == '"':
+            self.i += 1
+            return self.string()
+        found = re.compile(r"'((?:[^']|'')*)'").match(text, self.i)
+        if found is None:
+            raise _Unreadable("the command's quotes do not close")
+        self.i = found.end()
+        return "'" + found[1].replace("''", "'\\''") + "'"
+
+    def code(self, inner: bool = False, table: bool = False) -> str:
+        """Statements, to the text's end, to the `)` that closes a `$(` or, for the values of
+        a `@{ ... }`, to its `}`."""
+        text, size, out = self.text, len(self.text), []
+        start, call, method, opened, computed, later = True, False, False, 0, [], []
+        web, blocks = False, 0                  # a web client's line; open script blocks
+        while self.i < size:
+            i, c = self.i, text[self.i]
+            edge = not i or text[i - 1] in _PS_TOKEN_EDGES
+            web = web or (edge and _PS_WEB_RE.match(text, i) is not None)
+            if c == "@" and text[i + 1:i + 2] == "(":
+                self.i += 1                     # `@( ... )`: its statements count
+                continue
+            key = table and start and not blocks and not opened and _PS_KEY_RE.match(text, i)
+            if key:
+                # A value is a statement of its own; a string or a number is only looked at.
+                self.i = key.end()
+                if text[self.i:self.i + 5] in ('"*/*"', "'*/*'"):
+                    self.i += 5                 # `Accept = "*/*"`: a content type, no path
+                start = re.match(r"[A-Za-z_&{.]", text[self.i:self.i + 1]) is not None
+                out.append("\n" if start else "\ntable-entry ")
+                continue
+            place = c == "@" and text[i + 1:i + 2] == "{"
+            if place or c in "$'\"" or (c == "@" and _PS_HERE_RE.match(text, i)):
+                sets = start and _PS_SETS_RE.match(text, i)
+                if sets and not place and not _PS_PLAIN_SET_RE.match(sets[0]) and "$(" not in sets[0] and c == "$":
+                    self.i = sets.end()         # `$x["a"] = ...`, `$a, $b = ...`
+                    out.append("${v} =")
+                    start = call = False
+                    continue
+                if start and not (method and c != "$") and (place or not sets):
+                    before = "".join(out[-3:]).rstrip()[-1:]
+                    out.append("\necho " if before in ("}", ")") else "echo ")
+                if place:
+                    self.i += 2                 # `-Headers @{ ... }`: one word, its values are read after the line
+                    later.append(self.nested(table=True))
+                    out.append("${v}")
+                else:
+                    out.append(self.variable() if c == "$" else self.quoted())
+                start = call = False
+                continue
+            if c in " \t\r":
+                out.append(c)
+            elif c in "\n;|})":
+                if (c == ")" and inner and not opened) or (c == "}" and table and not blocks):
+                    self.i += 1
+                    return "\n".join(["".join(out), *later])
+                web, blocks = False, blocks - (c == "}")
+                opened -= c == ")"
+                out.append(c)
+                if c == ")" and computed[-1:] == [opened]:
+                    computed.pop()
+                    out.append(" ${v} ")        # `& (...)`: the program is computed
+                start, call, method = True, False, False
+            elif c == "{":
+                out.append("{\n")               # what a block holds are statements of its own
+                start, call, method = True, False, False
+                web, blocks = False, blocks + 1
+            elif c == "(" and not start and web and text[i - 1] in " \t":
+                self.i += 1                     # `irm -Uri ($base + "/x") -Method Delete`: one word
+                later.append(self.nested(inner=True))
+                out.append("${v} ")
+                continue
+            elif c == "(":
+                out.append(c)
+                start, call, method = True, False, bool(re.match(r"[\w\]]", text[i - 1:i]))
+                computed += [opened] if text[:i].rstrip()[-1:] == "&" and text[:i].rstrip()[-2:] != "&&" else []
+                opened += 1
+            elif c == "&":
+                both = text.startswith("&&", i)
+                out.append("&&" if both else "&")
+                self.i += both
+                start, call = both, not both
+            elif c == "#" or text.startswith("<#", i):
+                block = c == "<"
+                if edge:
+                    end = text.find("#>" if block else "\n", i)
+                    self.i = size if end < 0 else end + 2 * block
+                    out.append(" ")
+                    continue
+                out.append("\\<\\#" if block else "\\#")
+                self.i += block
+                start = call = False
+            elif c == "`":
+                follower = text[i + 1:i + 2]
+                out.append("\\" + follower if follower in _PS_ESCAPED_MARKS else follower)
+                self.i += 1
+                start = call = False
+            elif edge and re.compile(r"--%(?=\s|\Z)").match(text, i):
+                tail = re.compile(r"[^|\n]*").match(text, i + 3)
+                out.append("--%" + re.sub(r"([\"'#;&()<>$`{}])", r"\\\1", tail[0]))
+                self.i = tail.end()
+                continue
+            elif start and c == "[" and self.cast_end() > i:
+                self.i = self.cast_end()
+                continue
+            elif c == "[" and _PS_PROCESS_RE.match(text, i):
+                self.i = _PS_PROCESS_RE.match(text, i).end()
+                self.depth += 1
+                out.append("start-process " + self.arguments() + "\n")
+                self.depth -= 1
+                start = False
+                continue
+            elif start and (c == "!" or re.compile(r"-not\b", re.I).match(text, i)):
+                out.append("! ")
+                self.i += 1 if c == "!" else 4
+                continue
+            elif start and re.compile(r"\.[ \t]+\$[\w:]+[ \t]+[A-Za-z]").match(text, i):
+                out.append("&")                 # `. $name words`: a call, as with `&`
+                start, call = False, True
+            elif start and c == "?" and (text[i + 1:i + 2] in " \t{"):
+                out.append("where-object ")
+                start = False
+            else:
+                found = _PS_PLAIN_RE.match(text, i)
+                out.append(found[0] if found else c)
+                self.i = found.end() if found else i + 1
+                start = call = False
+                continue
+            self.i += 1
+        if inner or table:
+            raise _Unreadable("a parenthesis or brace in this command does not close")
+        return "\n".join(["".join(out), *later])
+
+    def arguments(self) -> str:
+        """The arguments of a method call, as words: `("sf", "org list")`."""
+        out, opened = [], 1
+        while self.i < len(self.text):
+            c = self.text[self.i]
+            if c in "$'\"":
+                out.append(self.variable() if c == "$" else self.quoted())
+                continue
+            self.i += 1
+            opened += (c == "(") - (c == ")")
+            if not opened:
+                return "".join(out)
+            out.append(" " if c in ",()" else c)
+        raise _Unreadable("a parenthesis in this command does not close")
 
 
 def _powershell_as_bash(command: str) -> str:
     """A PowerShell command line rewritten as far as the Bash scan needs: path
-    separators as slashes, the backtick escape dropped (a backtick before a line
-    end joins the lines), and the listing, copy, remove, move and directory
-    cmdlets under the names the scan knows, with -Recurse (and cmd's /s and /e) as
-    --recursive and cmd's other switches dropped, so they are not read as paths. A
-    listing cmdlet (Get-ChildItem and its aliases) is read by _ps_listing_rest, so
-    its -Filter/-Include/-Exclude/-Depth values are not mistaken for its root."""
+    separators as slashes, its strings, comments, escapes and values in Bash's writing
+    (_PowerShellText; a backtick before a line end joins the lines), and the listing,
+    copy, remove, move and directory cmdlets under the names the scan knows, with
+    -Recurse (and cmd's /s and /e) as --recursive and cmd's other switches dropped, so
+    they are not read as paths. A listing cmdlet (Get-ChildItem and its aliases) is read
+    by _ps_listing_rest, so its -Filter/-Include/-Exclude/-Depth values are not mistaken
+    for its root."""
     def simple(match: re.Match) -> str:
         name = match.group(1).casefold()
         if _PS_HEADS[name] == "ls":
             listing = _ps_listing_rest(match.group(2))
             if listing is not None:
+                # Parentheses end the simple prefix. A computed listing root may be ".".
+                computed = _PS_COMPUTED_ROOT.match(match.string, match.end())
+                if computed and _PS_RECURSE_RE.search(computed[1]):
+                    return "ls --recursive ." + listing + " "
                 return "ls" + listing
-        rest = _PS_RECURSE_RE.sub("--recursive", match.group(2))
+        # -Path:clients and a,b are -Path clients and a b.
+        rest = re.sub(r"(?<=\s)(-[A-Za-z]+):(?!\$(?:true|false)\b)(?=\S)", r"\1 ", match.group(2), flags=re.IGNORECASE)
+        rest = _PS_RECURSE_RE.sub("--recursive", re.sub(r"\s*,\s*", " ", rest))
+        if _PS_HEADS[name] == "mv":
+            rest = re.sub(r"(?i)(?<=\s)-(?:literal)?path(?=\s)", "", rest)
+            rest = re.sub(r"(?i)(?<=\s)-destination(?=\s)", "--target-directory", rest)
         whole_tree = re.search(r"(?<=\s)/[se](?=\s|$)", rest, re.IGNORECASE)
         rest = _CMD_SWITCH_RE.sub(lambda m: "--recursive" if m.group(1).casefold() in ("s", "e") else "", rest)
         if whole_tree and name in _CMD_TREE_HEADS:
@@ -3512,10 +5755,14 @@ def _powershell_as_bash(command: str) -> str:
             # folder below the current one, so the current folder is searched too.
             rest += " ."
         return _PS_HEADS[name] + rest
-    text = re.sub(r"\r\n?", "\n", command.replace("\\", "/"))        # a lone carriage return ends a line too
-    text = re.sub(r"(#[^\n]*)`\n", r"\1\n", text)                    # so does the end of a comment
-    text = text.replace("`\n", " ").replace("`", "")
-    return _PS_HEAD_RE.sub(simple, text)
+    text = _join_lines(command, powershell=True).replace("\\", "/")
+    if not text.isascii():
+        from .connected_routes import _PS_CHARACTERS
+        text = text.translate(_PS_CHARACTERS)       # PowerShell takes curly quotes and long dashes too
+    text = _PS_EMPTIES_RE.sub(lambda m: m[0] + " *", _PowerShellText(text).code())
+    text = _PS_HEAD_RE.sub(simple, text)
+    # A quoted literal assignment can use the same value tracking as Bash.
+    return re.sub(r"""(?m)(^|[;|&])([ \t]*)\$([A-Za-z_]\w*)[ \t]*=[ \t]*(?=['"])""", r"\1\2\3=", text)
 
 
 def _powershell_commands(command: str) -> list[str]:
@@ -3533,10 +5780,10 @@ def _powershell_commands(command: str) -> list[str]:
             words = shlex.split(text, posix=True)
         except ValueError:
             words = [single or double for single, double in re.findall(r"'([^']*)'|\"([^\"]*)\"", text)]
+        shell = next((i for i, w in enumerate(words) if _basename(w) in ("powershell", "pwsh")), len(words))
         for i, word in enumerate(words):
             inner = None
-            if (word.casefold() in _PS_ENCODED_FLAGS and i + 1 < len(words)
-                    and any(_basename(w) in ("powershell", "pwsh") for w in words[:i])):
+            if word.casefold() in _PS_ENCODED_FLAGS and shell < i < len(words) - 1:
                 try:
                     inner = _powershell_as_bash(base64.b64decode(words[i + 1], validate=True).decode("utf-16-le"))
                 except (ValueError, UnicodeError):
@@ -3698,17 +5945,30 @@ def _oversized_reason(tool_name: str, tool_input: dict) -> str:
     if key:
         values = [tool_input.get(key), *(tool_input.get(k) for k in COMMAND_KEYS)]
     else:
-        values = itertools.chain(_string_values(tool_input), _command_strings(tool_input))
-    longest = max((len(v) for v in values if isinstance(v, str)), default=0)
+        values = itertools.chain(_string_values(tool_input, strict=True), _command_strings(tool_input))
+    try:
+        longest = max((len(v) for v in values if isinstance(v, str)), default=0)
+    except _Unreadable as exc:
+        return _command_block_message(_unreadable(str(exc)))
     if longest <= MAX_INPUT_CHARS:
         return ""
-    return (f"Build-only mode: {_too_long(longest)}; blocking to fail closed. Split the command, "
-            "or put the long text in a file under project/ and pass the file.")
+    return _unreadable(f"Build-only mode: {_too_long(longest)}; blocking to fail closed. Split the command, "
+                       "or put the long text in a file under project/ and pass the file.")
 
 
 class _call_budget:
-    """Start the time and glob budgets for one call, unless a call (main) has
-    already started them; the outermost user clears them."""
+    """Share work across checks in one hook call. The outermost caller clears all cached input."""
+
+    @staticmethod
+    def clear() -> None:
+        _read_code.cache_clear()
+        _filter_actions.cache_clear()
+        _glob_cache.clear()
+        _path_cache.clear()
+        _resolved_paths.clear()
+        _index_cache.clear()
+        _readings.clear()
+        _invocations.clear()
 
     def __enter__(self):
         global _deadline, _glob_matches
@@ -3716,8 +5976,7 @@ class _call_budget:
         if self.owner:
             _deadline = time.monotonic() + GATE_TIME_BUDGET
             _glob_matches = 0
-            _glob_cache.clear()
-            _index_cache.clear()
+            self.clear()
         return self
 
     def __exit__(self, *exc):
@@ -3725,8 +5984,7 @@ class _call_budget:
         if self.owner:
             _deadline = None
             _glob_matches = 0
-            _glob_cache.clear()
-            _index_cache.clear()
+            self.clear()
         return False
 
 
@@ -3803,6 +6061,63 @@ def _decide_root(tool_name: str, tool_input: dict, workspace: Path, cwd: Path, c
     return True, ""
 
 
+def _decide_search(tool_name: str, tool_input: dict, clients: Path, cwd: Path) -> tuple[bool, str]:
+    raw_path = tool_input.get("path")
+    root = _resolve(cwd, str(raw_path)) if raw_path else cwd
+    if _reaches(root, clients):
+        hint = NARROW_PATH_HINT if raw_path else (
+            f" With no path, {tool_name} searches the current directory, which contains clients/. "
+            "Pass a path, such as project/ or src/.")
+        return False, "Build-only mode: client context stays out of the AI session." + hint
+    pattern = str(tool_input.get("pattern") or "")
+    if tool_name == "Glob":
+        # A brace group ({clients,x}, {x,cl{i,j}ents}) is a set of alternatives:
+        # read each as a whole pathname (spaces kept), so an alternative rooted at
+        # or above clients/ is not hidden behind a literal-looking {..} prefix. A
+        # brace that does not resolve is read as a wildcard (_glob_alternatives).
+        alternatives = _glob_alternatives(pattern)
+        if any(_reaches(_glob_pattern_root(root, alt), clients) for alt in alternatives):
+            return False, ("Build-only mode: client context stays out of the AI session. This Glob pattern "
+                           "climbs (..) or is rooted at or above clients/." + NARROW_PATH_HINT)
+    glob_field = str(tool_input.get("glob") or "")
+    mentions_clients = "clients" in pattern.casefold() or "clients" in glob_field.casefold()
+    if mentions_clients and _reaches(cwd, clients):
+        return False, "Build-only mode: client context stays out of the AI session." + NARROW_PATH_HINT
+    return True, ""
+
+
+def _decide_file(tool_name: str, tool_input: dict, workspace: Path, cwd: Path, clients: Path,
+                 claude_dir: Path, org_rules: bool) -> tuple[bool, str]:
+    key = PATH_TOOLS[tool_name]
+    if not tool_input.get(key):
+        return True, ""
+    target = _resolve(cwd, str(tool_input[key]))
+    write = tool_name not in READ_TOOLS
+    if _is_within(target, clients):
+        return False, "Build-only mode: client context stays out of the AI session."
+    if write and _targets_guarded_file(target.as_posix()):
+        return False, ("Build-only mode: only the owner changes workspace.json, the hook configuration, or a "
+                       "client's consent and approval records.")
+    if write and not org_rules and _is_within(target, claude_dir) \
+            and not _is_within(target, claude_dir / "worktrees"):
+        # Connected file tools protect .claude. Each worktree copy gets its own check.
+        return False, "Build-only mode: only the owner changes the .claude hook configuration directory."
+    if write and (_is_within(target, _package_dir())
+                  or _TORQUE_INSTALL_RE.search(target.as_posix())):
+        return False, ("Build-only mode: the installed Torque package enforces this mode; "
+                       "only the owner changes it.")
+    if write and (_in_interpreter(target, True) or _is_shadow_path(target, workspace)):
+        return False, ("Build-only mode: this file could replace the gate at the hook's "
+                       "Python startup (a torque package, torque.py, a .pth file, "
+                       "sitecustomize/usercustomize, or the hook's Python installation); "
+                       "only the owner changes it.")
+    return True, ""
+
+
+def _path_decision(reason: str) -> tuple[bool, str]:
+    return (False, f"Build-only mode: {reason}.") if reason else (True, "")
+
+
 def _decide_root_for(tool_name: str, tool_input: dict, workspace: Path, cwd: Path, copy: bool, clients: Path,
                      org_rules: bool = True) -> tuple[bool, str]:
     """decide() for one root: the workspace, or (copy=True) a worktree copy of it
@@ -3816,45 +6131,35 @@ def _decide_root_for(tool_name: str, tool_input: dict, workspace: Path, cwd: Pat
                                 alone=_one_command(text, "Bash"))
             if reason:
                 return False, _command_block_message(reason)
-    if org_rules and (tool_name.startswith("mcp__") or tool_name in MCP_LIKE_TOOLS):
-        # Connected mode (org_rules False) classifies these calls itself.
-        reason = _mcp_org_reason(tool_name, tool_input)
-        if reason:
-            return False, reason
+        if org_rules:
+            reason = _mcp_org_reason(tool_name, tool_input)
+            if reason:
+                return False, reason
     if tool_name.startswith("mcp__"):
         reason = _mcp_path_reason(tool_name, tool_input, clients, claude_dir, workspace, cwd)
-        if reason:
-            return False, f"Build-only mode: {reason}."
-        return True, ""
+        return _path_decision(reason)
     if tool_name == "LSP":
         reason = _lsp_reason(tool_input, clients, claude_dir, workspace, cwd)
-        if reason:
-            return False, f"Build-only mode: {reason}."
-        return True, ""
+        return _path_decision(reason)
     if tool_name == "EnterWorktree":
         # A worktree copy's own pass has nothing to add: entering is checked
         # against the workspace that holds .claude/worktrees/.
         reason = "" if copy else _enter_worktree_reason(tool_input, workspace, cwd)
-        if reason:
-            return False, f"Build-only mode: {reason}."
-        return True, ""
+        return _path_decision(reason)
     command = tool_input.get("command")
     if tool_name not in SAFE_TOOLS and tool_name != "Bash" and not isinstance(command, str):
         command = next((tool_input[k] for k in COMMAND_KEYS if isinstance(tool_input.get(k), str)), None)
     if tool_name == "Bash" or (tool_name not in SAFE_TOOLS and isinstance(command, str)):
-        # Bash, and any other tool that runs a command string: Monitor runs in
-        # the Bash tool's shell; PowerShell gets the same best-effort scan on its
-        # command as the Bash scan can read it, and on the strings it can run.
-        texts = [str(command or "")]
-        alone = _one_command(texts[0], tool_name)
-        texts = [_without_message(texts[0])]
         powershell = "powershell" in tool_name.casefold()
-        line = _line_of(texts[0], powershell)
-        if powershell:
-            try:
-                texts = _powershell_commands(texts[0])
-            except ValueError as exc:
-                return False, _command_block_message(str(exc))
+        joined = _join_lines(str(command or ""), powershell)
+        alone = _one_command(joined, tool_name)
+        text = _without_message(joined)
+        # For Bash with comments or documents, let the reader remove data before classifying the line.
+        line = _line_of(text, powershell) if powershell or not ("<<" in text or "#" in text) else None
+        try:
+            texts = _powershell_commands(text) if powershell else [text]
+        except ValueError as exc:
+            return False, _command_block_message(_unreadable(str(exc)))
         for text in texts:
             reason = _scan_bash(text, clients, claude_dir, workspace, cwd, org_rules=org_rules, copy=copy,
                                 alone=alone, line=line)
@@ -3862,68 +6167,14 @@ def _decide_root_for(tool_name: str, tool_input: dict, workspace: Path, cwd: Pat
                 return False, _command_block_message(reason)
         return True, ""
     if tool_name in ("Grep", "Glob"):
-        raw_path = tool_input.get("path")
-        root = _resolve(cwd, str(raw_path)) if raw_path else cwd
-        if _reaches(root, clients):
-            hint = NARROW_PATH_HINT if raw_path else (
-                f" With no path, {tool_name} searches the current directory, which contains clients/. "
-                "Pass a path, such as project/ or src/.")
-            return False, "Build-only mode: client context stays out of the AI session." + hint
-        pattern = str(tool_input.get("pattern") or "")
-        if tool_name == "Glob":
-            # A brace group ({clients,x}, {x,cl{i,j}ents}) is a set of alternatives:
-            # read each as a whole pathname (spaces kept), so an alternative rooted at
-            # or above clients/ is not hidden behind a literal-looking {..} prefix. A
-            # brace that does not resolve is read as a wildcard (_glob_alternatives).
-            alternatives = _glob_alternatives(pattern)
-            if any(_reaches(_glob_pattern_root(root, alt), clients) for alt in alternatives):
-                return False, ("Build-only mode: client context stays out of the AI session. This Glob pattern "
-                               "climbs (..) or is rooted at or above clients/." + NARROW_PATH_HINT)
-        glob_field = str(tool_input.get("glob") or "")
-        mentions_clients = "clients" in pattern.casefold() or "clients" in glob_field.casefold()
-        if mentions_clients and _reaches(cwd, clients):
-            return False, "Build-only mode: client context stays out of the AI session." + NARROW_PATH_HINT
-        return True, ""
-    key = PATH_TOOLS.get(tool_name)
-    if key:
-        if not tool_input.get(key):
-            return True, ""
-        target = _resolve(cwd, str(tool_input[key]))
-        write = tool_name not in READ_TOOLS
-        if _is_within(target, clients):
-            return False, "Build-only mode: client context stays out of the AI session."
-        if write and _targets_guarded_file(target.as_posix()):
-            return False, ("Build-only mode: only the owner changes workspace.json, the hook configuration, or a "
-                           "client's consent and approval records.")
-        if write and not org_rules and _is_within(target, claude_dir) \
-                and not _is_within(target, claude_dir / "worktrees"):
-            # R51: the same protection _token_targets_claude_dir already gives a Bash
-            # write to anything under .claude/ (the hook configuration directory,
-            # including the connected-mode permission profile sidecar), for the file
-            # tools (Write, Edit, MultiEdit, NotebookEdit) that reach this branch.
-            # Connected-mode only (org_rules False): common.md's "build-only and full
-            # behavior do not change" -- build-only keeps exactly a15's file-tool
-            # behavior for .claude/. A worktree copy under .claude/worktrees/ is
-            # exempt: each copy gets its own _decide_root pass (copy=True), which
-            # already guards that copy's own contents on its own terms.
-            return False, "Build-only mode: only the owner changes the .claude hook configuration directory."
-        if write and (_is_within(target, _package_dir())
-                      or _TORQUE_INSTALL_RE.search(target.as_posix())):
-            return False, ("Build-only mode: the installed Torque package enforces this mode; "
-                           "only the owner changes it.")
-        if write and (_in_interpreter(target, True) or _is_shadow_path(target, workspace)):
-            return False, ("Build-only mode: this file could replace the gate at the hook's "
-                           "Python startup (a torque package, torque.py, a .pth file, "
-                           "sitecustomize/usercustomize, or the hook's Python installation); "
-                           "only the owner changes it.")
-        return True, ""
+        return _decide_search(tool_name, tool_input, clients, cwd)
+    if PATH_TOOLS.get(tool_name):
+        return _decide_file(tool_name, tool_input, workspace, cwd, clients, claude_dir, org_rules)
     if tool_name in SAFE_TOOLS:
         return True, ""
     if tool_name in MCP_LIKE_TOOLS:
         reason = _mcp_path_reason(tool_name, tool_input, clients, claude_dir, workspace, cwd)
-        if reason:
-            return False, f"Build-only mode: {reason}."
-        return True, ""
+        return _path_decision(reason)
     return False, (f"Build-only mode: {tool_name or 'this tool'} is not a tool this mode recognises, "
                    "so it is blocked. Use Bash, Read, Edit, Write, Grep or Glob, or ask the workspace "
                    "owner to run it.")
@@ -4111,18 +6362,20 @@ def _command_strings(value: object, depth: int = 0):
             yield from _command_strings(item, depth + 1)
 
 
-def _string_values(value: object, depth: int = 0):
+def _string_values(value: object, depth: int = 0, *, strict: bool = False):
     """Every string inside a tool_input (dict values and list items, nested)."""
     if depth > 8:
+        if strict:
+            raise _Unreadable("the tool input is nested too deeply to read")
         return
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
         for item in value.values():
-            yield from _string_values(item, depth + 1)
+            yield from _string_values(item, depth + 1, strict=strict)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from _string_values(item, depth + 1)
+            yield from _string_values(item, depth + 1, strict=strict)
 
 
 def _mcp_path_reason(tool_name: str, tool_input: dict, clients: Path, claude_dir: Path, workspace: Path,
@@ -4189,7 +6442,7 @@ def _is_workspace_marker(folder: Path) -> bool:
     return (folder / "clients").is_dir() and (folder / ".torque" / "templates.json").is_file()
 
 
-def _workspace_chain(start: Path) -> list[tuple[Path, str, bool]]:
+def _workspace_chain(start: Path, checked: set[Path] | None = None) -> list[tuple[Path, str, bool]]:
     """Every workspace from start upward, nearest first, as (folder, mode,
     mode_known). A folder counts when it has a workspace.json, or a real
     workspace marker (_is_workspace_marker) without one. mode_known is False
@@ -4198,12 +6451,15 @@ def _workspace_chain(start: Path) -> list[tuple[Path, str, bool]]:
     may have been removed); both are build-only. The search stops before the
     user's home directory (exclusive): home itself, and anything above it, is
     never treated as or searched for a workspace, since unrelated per-user
-    state (e.g. an older torque tooling directory) can live directly under home."""
+    state (e.g. an older torque tooling directory) can live directly under home.
+    During discovery, stop at a parent whose chain was already included."""
     home = _cf(str(_home_dir()))
     chain: list[tuple[Path, str, bool]] = []
     for folder in [start, *start.parents]:
-        if _cf(str(folder)) == home:
+        if _cf(str(folder)) == home or (checked is not None and folder in checked):
             break
+        if checked is not None:
+            checked.add(folder)
         config = folder / "workspace.json"
         if config.is_file():
             try:
@@ -4327,7 +6583,7 @@ def _touched_paths(tool_input: dict, cwd: Path) -> list[Path]:
         words.append(_uri_path(raw))
         if any(c in raw for c in " \t\n;&|<>"):
             try:
-                expanded = _expand_braces(_decode_ansi_c(_expand_home_in_command(raw)))
+                expanded = _expand_braces(_decode_ansi_c(_expand_home_in_command(_join_lines(raw))))
             except ValueError:
                 expanded = raw
             words += [_token_operand(t) for toks, _ in _segments_with_separators(expanded) for t in toks]
@@ -4380,25 +6636,25 @@ def _discovery_starts(cwd: Path, touched: list[Path]) -> list[Path]:
     return starts + touched
 
 
-def _gated_workspaces(cwd: Path, touched: list[Path]) -> list[Path]:
-    """Every build-only workspace at or above a discovery start (_discovery_starts)."""
-    gated: list[Path] = []
-    checked: set[str] = set()
+def _discover_workspaces(cwd: Path, touched: list[Path], wanted: str) -> list[Path]:
+    """Walk the shared ancestors of all paths only once, retaining every applicable root."""
+    found: list[Path] = []
+    checked: set[Path] = set()
     for start in _discovery_starts(cwd, touched):
-        key = _cf(str(start))
-        if key in checked:
+        if start in checked:
             continue
-        checked.add(key)
         try:
-            chain = _workspace_chain(start)
+            chain = _workspace_chain(start, checked)
         except OSError as exc:
             if _not_a_path(start, exc):
                 continue
             raise
-        for folder, mode, _ in chain:
-            if mode == "build-only" and folder not in gated:
-                gated.append(folder)
-    return gated
+        found.extend(folder for folder, mode, _ in chain if mode == wanted)
+    return found
+
+
+def _gated_workspaces(cwd: Path, touched: list[Path]) -> list[Path]:
+    return _discover_workspaces(cwd, touched, "build-only")
 
 
 _PROTECTED_NAMES = ("consent.json", "consent-evidence", "approvals", "binding.json", "control", "requests", "claims")
@@ -4465,6 +6721,10 @@ def _approval_file_reason(tool_name: str, tool_input: dict, cwd: Path, strict: b
     with a reason, and a spent budget is raised for the caller to block on."""
     try:
         return _approval_file_targets_reason(tool_name, tool_input, cwd, strict)
+    except _Unreadable as exc:
+        if strict:
+            return _command_block_message(_unreadable(str(exc)))
+        return _RECORD_REASON if _text_names_record(tool_input) else ""
     except BudgetExceeded:
         if strict:
             raise
@@ -4689,7 +6949,7 @@ def _approval_file_targets_reason(tool_name: str, tool_input: dict, cwd: Path, s
 # Per interpreter: letters that carry the code, letters that take a value (the rest of
 # the word or the next one), letters that take the rest of the word, letters that stop
 # option reading (python -m, php -f).
-_INLINE_OPTIONS = {"python": ("c", "WX", "", "m"), "perl": ("eE", "I", "iMmFCdDxV", ""),
+_INLINE_OPTIONS = {"osascript": ("e", "ls", "", ""), "python": ("c", "WX", "", "m"), "perl": ("eE", "I", "iMmFCdDxV", ""),
                    "ruby": ("e", "rIC", "EFTK0ix", ""), "php": ("r", "dcz", "", "f")}
 _NODE_VALUE_OPTIONS = ("-r", "--require", "--import", "--loader", "-C", "--conditions")
 # Runners: a command word that executes its next non-option word. Per runner, the
@@ -4703,17 +6963,16 @@ _RUNNERS = {
     "nohup": (set(), 0), "time": ({"-f", "-o", "--format", "--output"}, 0), "command": (set(), 0),
     "exec": ({"-a"}, 0), "builtin": (set(), 0), "setsid": (set(), 0), "unbuffer": (set(), 0),
     "stdbuf": ({"-i", "-o", "-e"}, 0), "timeout": ({"-s", "-k", "--signal", "--kill-after"}, 1),
-    "flock": ({"-w", "-E", "--timeout", "--conflict-exit-code"}, 1), "xargs": (
-        {"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--delimiter"}, 0),
+    "flock": ({"-w", "-E", "--timeout", "--conflict-exit-code"}, 1),
+    "xargs": ({"-" + key for key in _XARGS_SHORT_VALUES} | set(_XARGS_LONG_VALUES), 0),
     "winpty": (set(), 0), "wsl": ({"-d", "-u", "--distribution", "--user"}, 0), "arch": (set(), 0),
     "caffeinate": ({"-t", "-w"}, 0), "cmd": (set(), 0), "start": (set(), 0), "call": (set(), 0)}
-_PACKAGE_RUNNERS = {"uv": ("run", "tool", "x"), "poetry": ("run",), "pipenv": ("run",), "pipx": ("run",),
+_PACKAGE_RUNNERS = {"uv": ("run", "tool", "x"), "uvx": (), "poetry": ("run",), "pipenv": ("run",), "pipx": ("run",),
                     "pnpm": ("exec", "dlx"), "yarn": ("exec", "run"), "conda": ("run",), "rye": ("run",),
                     "hatch": ("run",), "npx": ()}
-_LEADERS = frozenset({"then", "do", "else", "elif", "if", "while", "until", "!", "{"})
+_LEADERS = _SHELL_KEYWORDS | {"{"}
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _REDIRECT_WORD_RE = re.compile(r"^(\d*|&)(>>?|<<<?|>&|<&)(.*)$", re.DOTALL)
-_CODE_LITERAL_RE = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?:[^`\\\n]|\\.)*)`")
 # An actual call that removes or moves a path, matched on code with its string literals
 # blanked, so a printed word such as 'rename' is not one.
 _CODE_REMOVER_RE = re.compile(
@@ -4814,7 +7073,7 @@ _RUNNER_CHDIR = {"env": frozenset({"-C", "--chdir"}), "sudo": frozenset({"-D", "
 def _expand_env_split(words: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """`env -S STRING` (also -SSTRING, --split-string STRING and =STRING) runs the
     words of STRING as the command: put them where the option stood."""
-    for _ in range(4):
+    for depth in range(MAX_COMMAND_DEPTH + 1):
         for k, word in enumerate(words):
             if _basename(word[0]) != "env":
                 continue
@@ -4823,6 +7082,8 @@ def _expand_env_split(words: list[tuple[str, str]]) -> list[tuple[str, str]]:
                 flag = words[j][0]
                 name = flag.split("=", 1)[0]
                 if name == "--split-string" or flag == "-S" or (flag.startswith("-S") and not flag.startswith("--")):
+                    if depth == MAX_COMMAND_DEPTH:
+                        raise _Unreadable("too many nested env split strings")
                     if "=" in flag and flag.startswith("--"):
                         text, used = flag.split("=", 1)[1], 1
                     elif flag.startswith("-S") and len(flag) > 2:
@@ -4869,40 +7130,37 @@ def _exec_index(words: list[tuple[str, str]], at: int = 0) -> tuple[int | None, 
             while at < len(words) and re.fullmatch(r"/\w", words[at][0]):
                 at += 1                                # cmd /c, start /b
             if name == "env":
+                if at < len(words) and words[at][0] == "-":
+                    at, here = _skip_options(words, at + 1, takes, _RUNNER_CHDIR[name])
+                    moves = moves or here
                 while at < len(words) and re.match(r"^[A-Za-z_]\w*=", words[at][0]):
                     at += 1
             at += operands
-        elif name in _PACKAGE_RUNNERS:
-            at, _ = _skip_options(words, at + 1, set())
-            subs = _PACKAGE_RUNNERS[name]
+        elif name in _PACKAGE_RUNNERS or (name == "npm" and at + 1 < len(words) and words[at + 1][0] in ("exec", "x")):
+            takes = {"--package", "-p"} if name in ("npx", "npm") else set()
+            if name in ("uv", "uvx", "pipx"):
+                takes = {"--from", "--spec", "--python", "--with", "--with-requirements", "--index-url"}
+            at, _ = _skip_options(words, at + 1, takes)
+            subs = _PACKAGE_RUNNERS.get(name, ("exec", "x"))
             if subs:
                 if at >= len(words) or words[at][0] not in subs:
                     return None, moves
-                at, _ = _skip_options(words, at + 1, set())
+                if name == "uv" and words[at][0] == "tool" and at + 1 < len(words) and words[at + 1][0] == "run":
+                    at += 1
+                at, _ = _skip_options(words, at + 1, takes)
         elif name == "find":
-            hits = [j for j in range(at + 1, len(words)) if words[j][0] in _FIND_EXEC]
-            moves = moves or any(words[j][0] in ("-execdir", "-okdir") for j in hits[:1])
-            at = hits[0] + 1 if hits else len(words)
+            action = next((j for j in range(at + 1, len(words)) if words[j][0] in _FIND_EXEC), None)
+            if action is None:
+                return None, moves
+            moves = moves or words[action][0] in ("-execdir", "-okdir")
+            at = action + 1
         else:
             return at, moves
     return None, moves
 
 
-def _drop_redirections(words: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """The words with each redirection (and its separate target) taken out."""
-    kept, i = [], 0
-    while i < len(words):
-        match = _REDIRECT_WORD_RE.match(words[i][0])
-        if match:
-            i += 1 if match.group(3) else 2
-        else:
-            kept.append(words[i])
-            i += 1
-    return kept
-
-
-def _inline_flag_code(family: str, args: list[str]) -> list[str]:
-    """The code strings an interpreter is given, read from its arguments as it reads
+def _interpreter_input(family: str, args: list[str]) -> tuple[list[str], str | None]:
+    """Inline code and script name ('-' for stdin), read from the arguments as an interpreter reads
     its options: they end at the script or module name, short flags may share a word
     (-Ic, -ne), and a code flag takes the rest of its word or the next word. Python
     runs only the first -c: what follows is its sys.argv. Node, perl, ruby and php may
@@ -4919,8 +7177,10 @@ def _inline_flag_code(family: str, args: list[str]) -> list[str]:
     while i < len(args):
         word = args[i]
         i += 1
-        if word == "--" or not word.startswith("-") or word == "-":
-            break
+        if word == "--":
+            return out, None if out else (args[i] if i < len(args) else "-")
+        if not word.startswith("-") or word == "-":
+            return out, None if out else word
         if family == "node":
             name, eq, rest = word.partition("=")
             if name in ("--eval", "--print"):
@@ -4938,24 +7198,24 @@ def _inline_flag_code(family: str, args: list[str]) -> list[str]:
         for at, letter in enumerate(word[1:], 2):
             rest = word[at:]
             if letter in stops:
-                return out
+                return out, value(rest) if family == "php" else None
             if letter in code:
                 out.append(value(rest))
                 if family == "python":
-                    return out
+                    return out, None
                 break
             if letter in takes:
                 value(rest)
                 break
             if letter in takes_rest:
                 break
-    return out
+    return out, None if out else "-"
 
 
 def _interpreter_family(name: str) -> str:
     if PY_LAUNCHER_RE.match(name):
         return "python"
-    if re.fullmatch(r"node(js)?", name):
+    if name in ("node", "nodejs", "bun", "tsx"):
         return "node"
     return name if name in _INLINE_OPTIONS else ""
 
@@ -4964,8 +7224,17 @@ def _inline_codes(words: list[tuple[str, str]], at: int) -> list[str]:
     """The inline-code strings the command that starts at `at` runs, when it is an
     interpreter. A redirection among its words (`python > out -c code`) is not one."""
     family = next((f for f in (_interpreter_family(_basename(shown)) for shown in words[at]) if f), "")
-    args = _drop_redirections(words[at + 1:])
-    return _inline_flag_code(family, [word[0] for word in args]) if family else []
+    if not family:
+        return []
+    args = []
+    rest = iter(words[at + 1:])
+    for word, _ in rest:
+        match = _REDIRECT_WORD_RE.match(word)
+        if not match:
+            args.append(word)
+        elif not match[3]:
+            next(rest, None)
+    return _interpreter_input(family, args)[0]
 
 
 _LOOSE_CD_CHARS = frozenset("$`*?[{~")
@@ -5032,55 +7301,35 @@ def _inline_code_calls(text: str, start: list[Path]) -> list[tuple[str, list[Pat
         for code in _inline_codes(entry, at):
             # A wrapper that changes the folder, or code that changes its own (os.chdir,
             # process.chdir, Dir.chdir, chdir), leaves the folder uncertain.
-            moved = moves or _CODE_CHDIR_RE.search(_blank_literals(code))
+            moved = moves or _CODE_CHDIR_RE.search(_read_code(code).blank)
             found.append((code, None if moved else state))
     return found
 
 
-def _code_literals(code: str) -> list[tuple[str, int, int]]:
-    """The quoted strings in a piece of code (a doubled backslash read as one), each
-    with where it starts and ends."""
-    return [(next(group for group in match.groups() if group is not None).replace("\\\\", "\\"),
-             match.start(), match.end()) for match in _CODE_LITERAL_RE.finditer(code)]
-
-
-def _blank_literals(code: str) -> str:
-    """The code with the inside of each quoted string blanked (same length)."""
-    return _CODE_LITERAL_RE.sub(lambda m: m.group(0)[0] + "_" * (len(m.group(0)) - 2) + m.group(0)[-1], code)
-
-
-def _removal_arguments(code: str) -> list[tuple[int, int]]:
-    """Where the arguments of each call that removes or moves a path stand in the code:
-    from the call's parenthesis to its matching one (a perl call without parentheses
-    runs to the next `;`). Found on the code with its strings blanked, so a printed
-    word such as 'rename' is no call and a parenthesis in a string does not count."""
-    blank = _blank_literals(code)
-    spans = []
-    for call in _CODE_REMOVER_RE.finditer(blank):
-        begin = call.end() - 1
-        if blank[begin] == "(":
-            depth, end = 0, len(blank)
-            for at in range(begin, len(blank)):
-                depth += (blank[at] == "(") - (blank[at] == ")")
-                if depth == 0:
-                    end = at
-                    break
-        else:
-            end = blank.find(";", begin)
-            end = len(blank) if end < 0 else end
-        spans.append((begin, end))
-    return spans
+def _record_literals(code: str):
+    """Mark literals inside a path removal or rename, in a single pass over the masked code."""
+    blank, literals, _ = _read_code(code)
+    starts = {call.end() - 1 for call in _CODE_REMOVER_RE.finditer(blank)}
+    depth = last = 0
+    perl = False
+    for literal, begin, end in literals:
+        if starts:
+            for at in range(last, begin + 1):
+                if blank[at] == "(" and (depth or at in starts):
+                    depth += 1
+                elif blank[at] == ")" and depth:
+                    depth -= 1
+                elif blank[at] == ";":
+                    perl = False
+                elif at in starts:
+                    perl = True  # A Perl call without parentheses runs to the next semicolon.
+        yield literal, perl or depth > 0
+        last = end
 
 
 def _inline_code_names_record(code: str, cwds: list[Path]) -> bool:
-    """True when a literal path in inline code names a protected record or the approval
-    key, or (as an argument of a call that removes or renames a path) a folder that
-    holds records, resolved from each cwd the way a command's path operands are.
-    `print('clients')` names no path, `print('rename')` is no call, and a folder named
-    beside a removal of something else is not its argument."""
-    removals = _removal_arguments(code)
-    for literal, begin, end in _code_literals(code):
-        removed = any(first <= begin and end <= last for first, last in removals)
+    """Check literal record paths and keys. Only a removal also protects their parent folders."""
+    for literal, removed in _record_literals(code):
         if APPROVAL_KEY_RE.search(literal):
             return True
         for here in cwds:
@@ -5092,99 +7341,88 @@ def _inline_code_names_record(code: str, cwds: list[Path]) -> bool:
     return False
 
 
-def _command_targets_records(command: str, cwd: Path, strict: bool) -> bool:
-    """True when a shell command, read by the build-only scan's own reader
-    (_read_commands: nested bash -c and eval strings, substitutions, braces,
-    ANSI-C quoting, values set earlier in the command, cd, pushd and popd), names
-    a protected record or the approval key, or removes or moves a folder that
-    holds records. A path built from a variable the command does not set names a
-    record when one of the folders from cwd up to the workspace root, put in the
-    variable's place, makes it one (as build-only reads such a path). After a
-    change to a folder the gate cannot know ("$X", cd -), a command that removes
-    or writes is refused when the workspace holds records at all."""
-    roots: list[Path] | None = None
+# Record protection applies in every mode. Keep a separate scope for each
+# nested text and defer code with an unknown working folder until all possible
+# folders are known. A cached Git removal only untracks the record.
+class _RecordText:
+    def __init__(self, start: list[Path]):
+        self.folders = list(start)
+        self.pending: list[str] = []
+        self.carry = False
 
+    def code(self, code: str, folders: list[Path] | None) -> bool:
+        if folders is None:
+            self.pending.append(code)
+            return False
+        return _inline_code_names_record(code, folders)
+
+    def removes(self, toks: list[str], sep: str) -> bool:
+        # A grouping character may split a remover from the rest of its operands.
+        removes = self.carry or any(_basename(tok) in _REMOVERS for tok in toks)
+        self.carry = removes and sep in _GROUPING_CHARS
+        return removes
+
+
+def _command_targets_records(command: str, cwd: Path, strict: bool) -> bool:
+    """Protect record names, approval keys and folders containing records across both splits."""
+    @lru_cache(maxsize=1)
     def workspaces() -> list[Path]:
-        nonlocal roots
-        if roots is None:
-            roots = _workspace_roots(cwd, strict)
-        return roots
-    # A grouping character (`$(...)`, a backtick, a brace the reader does not
-    # expand) splits one command into several segments; the words after it are
-    # still arguments of the remover before it, so a removal carries across until
-    # a real separator. One entry per text being read: nested texts carry their own.
-    carry: list[bool] = []
-    codes: list[list[str]] = []       # per text: inline code run from an unknown folder
-    seen: list[list[Path]] = []       # per text: the folders its segments run from
-    for kind, item in _read_commands(command, cwd, cwd):
+        return _workspace_roots(cwd, strict)
+
+    def protected(tok: str, here: Path, removes: bool) -> bool:
+        paths = named = _token_paths(tok, here)[0]
+        operand = _token_operand(tok)
+        if _PARAM_RE.search(operand) and workspaces():
+            named = paths + _token_paths(tok, here, workspaces()[-1])[0]
+        if any(APPROVAL_KEY_RE.search(t.as_posix()) or _protected_record(t) for t in named):
+            return True
+        # Try parent folders for $D/clients. Doing so for a bare $f would refuse every file loop.
+        literal = _PARAM_RE.sub("", operand).strip("/\\.")
+        return removes and any(_holds_records(t) for t in (named if literal else paths))
+
+    stack: list[_RecordText] = []
+    checked = set()
+    for kind, item in _read_commands(_without_message(_join_lines(command)), cwd, cwd):
         if kind == "error":
-            # The reader could not read a text (brace expansion past the length limit,
-            # a PowerShell command it cannot decode), so it never yields that text's
-            # segments. Raise into _approval_file_reason's handling: strict modes block;
-            # full mode blocks when the call's text names a record (_text_names_record).
-            raise ValueError(item)
+            raise _Unreadable(item)
         if kind == "text":
-            carry.append(False)
-            # Inline code (python -c, node -e, perl -e, ...) is read from the whole text,
-            # quote-aware (the segment splitter cuts a `python -c "open('clients/...')"`
-            # word apart at its ( and ;), by one reading that finds each interpreter in
-            # its command's executable position (_exec_index: not `echo python -c x`),
-            # takes its code and tracks the folder a cd leads to. A literal path in the
-            # code that names a protected record or the approval key refuses the call in
-            # every mode; code that names none passes in full mode, and `python -m torque`
-            # has no such flag. Code run from a folder the text does not spell out is
-            # checked from every folder the segments below report. Nested bash -c, eval
-            # and powershell inner texts arrive here as their own text events.
-            loose = []
-            for code, folders in _inline_code_calls(item[0], list(item[1])):
-                if folders is None:
-                    loose.append(code)
-                elif _inline_code_names_record(code, folders):
-                    return True
-            codes.append(loose)
-            seen.append(list(item[1]))
-        elif kind == "end":
-            carry.pop()
-            seen_cwds = seen.pop()
-            for code in codes.pop():
-                # Code run from a folder the text does not spell out (cd "$X"): checked
-                # from every folder seen, and a literal that spells a record's own name
-                # is refused when the workspace holds records, as a write is after such a cd.
-                if _inline_code_names_record(code, seen_cwds) or (
-                        any(_cf(re.split(r"[/\\]", lit)[-1].lstrip("<>+| ")) in _RECORD_NAMES for lit, _, _ in _code_literals(code))
-                        and any(_holds_records(root) for root in workspaces())):
-                    return True
-        elif kind == "segment":
-            toks, sep, cwds, unknown = item
-            seen[-1] += [here for here in cwds if here not in seen[-1]]
-            if _is_cached_git_rm(toks):
-                # Untracking a record from git's index does not remove, write or even
-                # read it: the file (and its content) stay exactly as they were.
-                carry[-1] = False
-                continue
-            removes = carry[-1] or any(_basename(tok) in _REMOVERS for tok in toks)
-            carry[-1] = removes and sep in _GROUPING_CHARS
-            if removes:
-                # A brace group the reader does not expand ({x,{y,clients}}) can leave
-                # the word x,clients.
-                toks = toks + [part for tok in toks if "," in tok for part in tok.split(",") if part]
-            writes = removes or any(re.match(r"^(\d+|&)?>", tok) for tok in toks) \
-                or any(_basename(tok) in _WRITE_VERBS for tok in toks)
-            if unknown and writes and any(_holds_records(root) for root in workspaces()):
+            text, start = item
+            scope = _RecordText(start)
+            stack.append(scope)
+            # This reading also preserves Windows paths and tracks conditional directory changes.
+            if any(scope.code(code, folders) for code, folders in _inline_code_calls(text, list(start))):
                 return True
+        elif kind == "end":
+            scope = stack.pop()
+            for code in scope.pending:
+                if _inline_code_names_record(code, scope.folders):
+                    return True
+                names = (_cf(re.split(r"[/\\]", lit)[-1].lstrip("<>+| ")) for lit, _, _ in _read_code(code).literals)
+                if any(name in _RECORD_NAMES for name in names) and any(_holds_records(r) for r in workspaces()):
+                    return True
+        elif kind == "code":
+            code, folders, unknown = item
+            if stack[-1].code(code, None if unknown else folders):
+                return True
+        elif kind in ("segment", "legacy"):
+            toks, sep, cwds, unknown = item
+            scope = stack[-1]
+            scope.folders.extend(here for here in cwds if here not in scope.folders)
+            if _is_cached_git_rm(toks):
+                scope.carry = False
+                continue
+            removes = scope.removes(toks, sep)
+            if removes:
+                # A partially expanded brace group can leave a word such as x,clients.
+                toks = toks + [part for tok in toks if "," in tok for part in tok.split(",") if part]
+            if unknown and kind == "segment" and (removes or _invocation(toks).writes):
+                if any(_holds_records(r) for r in workspaces()):
+                    return True
             for here in cwds:
-                for tok in toks:
-                    paths = _token_paths(tok, here)[0]
-                    named = paths
-                    if _PARAM_RE.search(_token_operand(tok)) and workspaces():
-                        named = paths + _token_paths(tok, here, workspaces()[-1])[0]
-                    if any(APPROVAL_KEY_RE.search(t.as_posix()) or _protected_record(t) for t in named):
-                        return True
-                    # A removal whose word has literal text besides its expansions (rm -rf ${D}clients,
-                    # $D/clients) is checked on what the expansions could stand for too. A bare variable
-                    # (rm -f "$f" in a loop over files) is not: every word would then reach the workspace root.
-                    literal = _PARAM_RE.sub("", _token_operand(tok)).strip("/\\.")
-                    if removes and any(_holds_records(t) for t in (named if literal else paths)):
+                key = (tuple(toks), here, removes)
+                if key not in checked:
+                    checked.add(key)
+                    if any(protected(tok, here, removes) for tok in dict.fromkeys(toks)):
                         return True
     return False
 
@@ -5201,23 +7439,7 @@ def _workspace_roots(start: Path, strict: bool = False) -> list[Path]:
 
 
 def _connected_workspaces(cwd: Path, touched: list[Path]) -> list[Path]:
-    """Connected workspaces at or above a discovery start (_discovery_starts),
-    found the same way as build-only ones."""
-    found: list[Path] = []
-    checked: set[str] = set()
-    for start in _discovery_starts(cwd, touched):
-        key = _cf(str(start))
-        if key in checked:
-            continue
-        checked.add(key)
-        try:
-            chain = _workspace_chain(start)
-        except OSError as exc:
-            if _not_a_path(start, exc):
-                continue
-            raise
-        found += [folder for folder, mode, _ in chain if mode == "connected" and folder not in found]
-    return found
+    return _discover_workspaces(cwd, touched, "connected")
 
 
 def main() -> int:

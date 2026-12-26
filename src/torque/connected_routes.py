@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from functools import wraps
+from functools import lru_cache, wraps
 import os
 import re
 import shlex
@@ -210,7 +210,7 @@ REVERT_READ = {"show", "preview", "discard"}
 TORQUE_READ_ROUTES = {"advisory", "logs", "inspect"}
 TORQUE_BROWSER_ROUTES = {"browser", "qa"}
 TORQUE_WRITE_ELSE = {"probes", "ai-regression"}
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+SHELLS = g.SHELL_HEADS
 # Interpreters, runners and other Salesforce tools. Any program not in
 # LOCAL_COMMANDS is unverifiable already; these name the common cases.
 INTERPRETERS = re.compile(r"^(python[0-9.]*|pythonw|py|pypy[0-9.]*|node|nodejs|deno|bun|ruby|irb|perl|php|lua|"
@@ -226,8 +226,7 @@ RUNNERS = {"eval", "source", ".", "xargs", "parallel", "watch", "npx", "npm", "p
 BENIGN_WRAPPERS = {"command", "builtin", "exec", "time", "nice", "nohup", "stdbuf", "timeout", "caffeinate",
                    "noglob", "nocorrect"}
 # Other programs that can write to a Salesforce org on their own.
-SALESFORCE_TOOLS = {"cci", "cumulusci", "force", "vlocity", "jsforce", "sfdmu", "sfp", "sfpowerscripts",
-                    "sfdx-hardis", "hardis"}
+SALESFORCE_TOOLS = g.SALESFORCE_TOOLS
 NETWORK = {"curl", "wget", "http", "https", "xh", "httpie", "aria2c"}
 SF_HOSTS = re.compile(r"(salesforce\.com|force\.com|salesforce-setup\.com|cloudforce\.com|database\.com|"
                       r"site\.com|salesforce-sites\.com|visualforce\.com|lightning\.com|sfdc\.net)",
@@ -341,6 +340,8 @@ _UNMASK = {ord(mark): c for table in (_PLAIN, _FILLED, _INERT) for c, mark in ta
 _LITERAL_MARK = re.compile(r"\uefff([0-9a-f]{4})")
 _WORD_BREAK = frozenset(" \t\r\n;|&()<>")
 _HEREDOC_OPERATOR = re.compile(r"<(?:\\\n)*<(?!(?:\\\n)*<)")
+
+
 class _Delimiter(str):
     quoted: bool
 
@@ -350,7 +351,7 @@ class _Delimiter(str):
         return delimiter
 
 
-def _heredoc(command: str, i: int) -> tuple[str, bool] | None:
+def _heredoc(command: str, i: int) -> tuple[_Delimiter, bool] | None:
     """(delimiter, leading tabs dropped) of the here-document the `<<` at `i` opens, or
     None when no word follows it. The delimiter is the word after `<<` with its quoting
     removed, as Bash takes it, whatever characters it holds: `<<E`, `<<-E`, `<< 'E F'`,
@@ -409,6 +410,8 @@ def _heredoc(command: str, i: int) -> tuple[str, bool] | None:
             out.append(c)
             j += 1
     return (_Delimiter("".join(out), quoted), bool(tabs)) if j > start else None
+
+
 _FILLED_MARKS = frozenset(_FILLED.values())
 _LOOSE_CHARS = _EXPANSION_CHARS | _GLOB_CHARS
 
@@ -512,9 +515,6 @@ def _sealed(text: str) -> str:
 _ansi_c = g._ansi_c
 
 
-_CASE_WORD = re.compile(r"(case|esac)(?![A-Za-z0-9_./-])")
-
-
 def _closing(command: str, j: int, close: str) -> int | None:
     """The index just past the `close` character that ends what starts at `j` (a `${`
     expansion, an ANSI-C string, a backtick span), skipping escaped characters."""
@@ -604,6 +604,94 @@ def _parameter_end(command: str, i: int, quoted: bool) -> int | None:
 _JOINING = ("$", "<", ">", "=")
 
 
+_SUBSCRIPT = re.compile(r"(?:\$|(?<![\w$])[A-Za-z_]\w*)\[[^\[\]\n]*\]")
+# zsh's glob flags and qualifiers: `(#i)y*`, `*.txt(#q.)`
+_GLOB_FLAG = re.compile(r"\(#[A-Za-z][^\s()'\"`$\\;&|<>]*\)")
+_PATTERN_OPENERS = frozenset("@?*+")
+_WORD_BEFORE = re.compile(r"[^\s;&|(){}]+[ \t]*\Z")
+
+
+@lru_cache(maxsize=256)
+def _arithmetic_spans(command: str) -> dict[int, int]:
+    """Where arithmetic may begin, and where it ends: `(( ... ))` whose two pairs of
+    parentheses close together (else it is a subshell in a subshell, as in Bash), `$[ ... ]`
+    and an index. In it `<<` shifts a number and `#` names a base: neither opens anything."""
+    spans = {}
+    if "((" in command:
+        opened, last = [], (-1, -1)
+        for mark in re.finditer(r"[()]", command):
+            if mark[0] == "(":
+                opened.append(mark.start())
+            elif opened:
+                pair = (opened.pop(), mark.start())
+                if last == (pair[0] + 1, pair[1] - 1):
+                    spans[pair[0]] = pair[1] + 1
+                last = pair
+    if "[" in command:
+        spans.update((found.start(), found.end()) for found in _SUBSCRIPT.finditer(command) if "<<" in found[0])
+    return spans
+
+
+def _opens_pattern(command: str, i: int, test: bool = False) -> bool:
+    """The `(` at `i` belongs to a pattern: `@(a|b)`, `rm !(*.md)`, or any of a `[[ ... ]]` that
+    opens no substitution (`[[ $x =~ (<<EOF) ]]`): no here-document begins in it. A `!` where a
+    command starts turns its result round, and the `(` after it opens a subshell."""
+    before = command[i - 1:i] if i else ""
+    if test:
+        return before not in ("$", "<", ">")
+    if before != "!":
+        return before in _PATTERN_OPENERS
+    earlier = _WORD_BEFORE.search(command, max(0, i - 80), i - 1)
+    return earlier is not None and earlier[0].strip() not in _KEYWORDS
+
+
+def _in_pattern(command: str, i: int, test: bool, patterns: list) -> bool:
+    """The `#` at `i` follows a `(` or `|` of a pattern and is one of its characters: in
+    `[[ $x =~ ^(#|$) ]]`, `@(#*|*.bak)` and zsh's `(#i)y*`. After a space it is a comment
+    in a test too, as in Bash."""
+    before = command[i - 1:i]
+    if before == "(" and _GLOB_FLAG.match(command, i - 1):
+        return True
+    return before in ("(", "|") and (test or any(patterns))
+
+
+def _test_goes_on(command: str, i: int, test: bool) -> bool:
+    """Whether the word at `i` stands in a `[[ ... ]]`: that opens one and `]]` closes it."""
+    if test:
+        return not (command.startswith("]]", i) and (command[i + 2:i + 3] or " ") in _WORD_BREAK)
+    return command.startswith("[[", i) and command[i + 2:i + 3] in (" ", "\t", "\n")
+
+
+def _document_end(command: str, start: int, delimiter: _Delimiter, tabs: bool,
+                  tails: list[str] | None = None, continuations: list[int] | None = None) -> tuple[int, int]:
+    """Return the end of the body and the start of the next command. Only an
+    unquoted delimiter permits continued lines in the body."""
+    def closes(line: str) -> bool:
+        return (line.lstrip("\t") if tabs else line).rstrip("\r") == delimiter
+
+    joined = []
+    size = len(command)
+    while start < size:
+        stop = command.find("\n", start)
+        stop = size if stop < 0 else stop
+        line = command[start:stop]
+        after = min(stop + 1, size)
+        if not delimiter.quoted and (tails is not None or continuations is not None):
+            if (len(line) - len(line.rstrip("\\"))) % 2 and stop < size:
+                if continuations is not None:
+                    continuations.append(stop - 1)
+                if tails is not None:
+                    joined.append(line[:-1])
+            elif joined:
+                if closes("".join(joined) + line):
+                    tails.append(command[after:])
+                joined.clear()
+        if closes(line):
+            return start, after
+        start = after
+    return size, size
+
+
 def _substitution_end(command: str, i: int) -> int | None:
     """The index just past the `)` that closes the `$(` at `i`, or None when it does
     not close. The substitution is read as Bash reads it: with quotes of its own, and
@@ -613,6 +701,8 @@ def _substitution_end(command: str, i: int) -> int | None:
     depth, quote, j, size = 0, "", i + 1, len(command)
     word_start, cases, opened = False, [], []
     joins: list = []        # for each open parenthesis: the word it stands in goes on after it closes
+    patterns: list = []     # for each open parenthesis: it belongs to an extended pattern
+    spans, counted, test = _arithmetic_spans(command), 0, False
     while j < size:
         c = command[j]
         after = _after_continuations(command, j + 1)
@@ -644,21 +734,15 @@ def _substitution_end(command: str, i: int) -> int | None:
         elif quote:
             quote = "" if c == '"' else quote
             word_start = False
-        elif c == "#" and word_start:
+        elif c == "#" and word_start and j >= counted and not _in_pattern(command, j, test, patterns):
             j = command.find("\n", j)                   # a comment: nothing in it ends anything
             if j < 0:
                 return None
             continue
         elif c == "\n" and opened:
             j += 1
-            for delimiter, tabs in opened:              # the bodies of the here-documents opened on this line
-                while j < size:
-                    stop = command.find("\n", j)
-                    stop = size if stop < 0 else stop
-                    line = command[j:stop]
-                    j = min(stop + 1, size)
-                    if (line.lstrip("\t") if tabs else line).rstrip("\r") == delimiter:
-                        break
+            for delimiter, tabs in opened:
+                _, j = _document_end(command, j, delimiter, tabs)
             opened, word_start = [], True
             continue
         elif c == "$" and follower == "'":
@@ -667,8 +751,7 @@ def _substitution_end(command: str, i: int) -> int | None:
                 return None
             j, word_start = inner, False
             continue
-        elif word_start and _case_word(command, j):
-            word = _case_word(command, j)
+        elif word_start and (word := _case_word(command, j)):
             if word[0] == "case":
                 cases.append(depth)
             elif cases:
@@ -676,7 +759,9 @@ def _substitution_end(command: str, i: int) -> int | None:
             j, word_start = word[1], False
             continue
         else:
-            if c == "<":
+            counted = max(counted, spans.get(j, 0))
+            test = _test_goes_on(command, j, test) if word_start else test
+            if c == "<" and j >= counted and not (patterns and patterns[-1]):
                 found = _heredoc(command, j)
                 if found:
                     opened.append(found)
@@ -686,10 +771,12 @@ def _substitution_end(command: str, i: int) -> int | None:
             elif c == "(":
                 depth += 1
                 joins.append(_before_continuations(command, j) in _JOINING)
+                patterns.append(_opens_pattern(command, j, test))
             elif c == ")" and not (cases and cases[-1] == depth):       # not the end of a case pattern
                 depth -= 1
                 if depth == 0:
                     return j + 1
+                patterns.pop()
                 if joins.pop():
                     word_start = False      # it closed a process substitution or an array: the word goes on
         j += 1
@@ -760,15 +847,17 @@ def _descriptor_end(command: str, i: int) -> int | None:
     return j if command[j:j + 1] in ("<", ">") else None
 
 
-def _scan(command: str, _join: bool = False, _tails: list[str] | None = None) -> tuple[str, list, int | None, int]:
+def _scan(command: str, _join: bool = False, _tails: list[str] | None = None,
+          _continuations: list[int] | None = None, _ranges: list[tuple[int, int, bool | None, bool]] | None = None,
+          _shell_only: bool = False) -> tuple[str, list, int | None, int]:
     """(the command with its plain, filled-in and inert characters marked (see above),
     where its command substitutions start, where a quote left open began, where the
     last whole line ends), from one pass, so all agree on what is
     quoted. The line is read the way Bash reads quoting: single and double quotes, the backslash, ANSI-C
     quoting, a comment from an unquoted `#` that begins a word to the line end (a
     backslash before that line end does not continue it), and the body of a
-    here-document. What is in a comment or a body is still split into words: cmd.exe
-    runs the words after a `#`, and a body can be a script handed to a shell."""
+    here-document. By default even comments and bodies supply words to the connected
+    checks. The build-only reader separates them before it checks program positions."""
     out, quote, i, size = [], "", 0, len(command)
     quote_start, unfinished, completed = None, None, 0
     word_start = True       # where an unquoted # begins a comment
@@ -778,6 +867,8 @@ def _scan(command: str, _join: bool = False, _tails: list[str] | None = None) ->
     expansion = 0           # where the `${...}` being read ends: no comment or here-document begins inside one
     joins: list = []        # for each open parenthesis: the word it stands in goes on after it closes
     cases: list = []        # for each open `case`: how many parentheses were open where it began
+    patterns: list = []     # for each open parenthesis: it belongs to an extended pattern
+    spans, test, unclosed = _arithmetic_spans(command), False, 0
     while i < size:
         c = command[i]
         after = _after_continuations(command, i + 1)
@@ -798,6 +889,8 @@ def _scan(command: str, _join: bool = False, _tails: list[str] | None = None) ->
             if command[i] == "\n":
                 # A continuation. Not so before CR LF: there the backslash makes the CR an
                 # ordinary character, and the LF still ends the command.
+                if _continuations is not None:
+                    _continuations.append(i - 1)
                 i += 1
                 continue
             out.append(c + _PLAIN.get(command[i], _literal(command[i])))
@@ -848,10 +941,20 @@ def _scan(command: str, _join: bool = False, _tails: list[str] | None = None) ->
                 word_start = False
                 i += 1
                 continue
-            if c == "#" and word_start and i >= expansion:
+            expansion = max(expansion, spans.get(i, 0))
+            test = _test_goes_on(command, i, test) if word_start else test
+            if c == "#" and word_start and (i < expansion or _in_pattern(command, i, test, patterns)):
+                out.append(_PLAIN[c])
+                word_start = False
+                i += 1
+                continue
+            if c == "#" and word_start:
                 stop = command.find("\n", i)
                 stop = size if stop < 0 else stop
-                out.append(_inert(command[i:stop]))
+                if _ranges is not None:
+                    _ranges.append((i, stop, None, False))
+                elif not _shell_only:
+                    out.append(_inert(command[i:stop]))
                 i = stop
                 continue
             if word_start and c in "ce" and _case_word(command, i):
@@ -864,31 +967,22 @@ def _scan(command: str, _join: bool = False, _tails: list[str] | None = None) ->
                 out.append(c)
                 i += 1
                 for delimiter, tabs in opened:
-                    body, joined, continued = i, "", False
-                    while i < size:
-                        stop = command.find("\n", i)
-                        stop = size if stop < 0 else stop
-                        line = command[i:stop]
-                        out.append(_inert(line) + command[stop:stop + 1])
-                        # The shell expands a substitution in a body (unless its delimiter is quoted).
-                        starts += [(i + found.start(), found.group()) for found in _BODY_SUBSTITUTION.finditer(line)]
-                        i = min(stop + 1, size)
-                        if _tails is not None and not getattr(delimiter, "quoted", True):
-                            # Bash joins escaped line ends before testing an unquoted delimiter.
-                            joined += line
-                            if (len(line) - len(line.rstrip("\\"))) % 2 and stop < size:
-                                joined, continued = joined[:-1], True
-                            else:
-                                if continued and (joined.lstrip("\t") if tabs else joined).rstrip("\r") == delimiter:
-                                    _tails.append(command[i:])
-                                joined, continued = "", False
-                        if (line.lstrip("\t") if tabs else line).rstrip("\r") == delimiter:
-                            break
-                    starts += [(body + found.start(), found.group())
-                               for found in _BODY_SUBSTITUTION.finditer(command[body:i]) if "\\\n" in found.group()]
+                    body = i
+                    end, i = _document_end(command, body, delimiter, tabs, _tails, _continuations)
+                    if _ranges is not None:
+                        _ranges.append((body, end, delimiter.quoted, tabs))
+                    elif not _shell_only:
+                        raw = command[body:i]
+                        out.append(_inert(raw))
+                        # Preserve the original order, with continued substitutions last.
+                        continued = []
+                        for mark in _BODY_SUBSTITUTION.finditer(raw):
+                            target = continued if "\\\n" in mark[0] else starts
+                            target.append((body + mark.start(), mark[0]))
+                        starts.extend(continued)
                 opened, word_start = [], True
                 continue
-            if c == "<" and i >= expansion:
+            if c == "<" and i >= expansion and not (patterns and patterns[-1]):
                 found = _heredoc(command, i)
                 if found:
                     opened.append(found)
@@ -914,6 +1008,9 @@ def _scan(command: str, _join: bool = False, _tails: list[str] | None = None) ->
                     # A substitution belongs to the outer command. Keep the old reading
                     # too, so its body and ordinary local commands still have their routes.
                     stop = _substitution_end(command, i)
+                    unclosed += stop is None
+                    if unclosed > 64:       # each one is read to the text's end; no shell runs such a line
+                        raise ValueError("a command substitution did not close")
                     if stop is not None:
                         out.append(("$" if c == "$" else _FILLED[c]) + '"' + _sealed(command[after:stop]) + '"')
                         i, word_start = stop, False
@@ -971,8 +1068,11 @@ def _scan(command: str, _join: bool = False, _tails: list[str] | None = None) ->
             elif c == "(":
                 before = _before_continuations(command, i)
                 joins.append(before in _JOINING or (before == "(" and bool(joins) and joins[-1]))
-            elif c == ")" and not (cases and cases[-1] == len(joins)) and joins and joins.pop():
-                word_start = False      # it closed a substitution or an array: the word goes on (_JOINING)
+                patterns.append(_opens_pattern(command, i, test))
+            elif c == ")" and not (cases and cases[-1] == len(joins)) and joins:
+                patterns.pop()
+                if joins.pop():
+                    word_start = False      # it closed a substitution or an array: the word goes on (_JOINING)
         i += 1
     return ("".join(out), starts,
             unfinished if unfinished is not None else quote_start if quote else None, completed)
@@ -1026,6 +1126,11 @@ def _is_assignment(tok: str) -> bool:
 def _filled(tok: str) -> bool:
     """A variable or a command substitution inside double quotes fills in this word."""
     return bool(_FILLED_MARKS & set(_raw(tok)))
+
+
+def _as_filled(tok: str) -> str:
+    """The word with a `$` for every place the shell fills in, and plain characters as such."""
+    return "".join("$" if c in _FILLED_MARKS else c for c in _raw(tok)).translate(_UNMASK)
 
 
 def _adds_words(words: list[str]) -> bool:
@@ -1126,13 +1231,15 @@ def _brace_expand(raw: str) -> list[str]:
     return [raw]
 
 
-def _tokens(command: str, _join: bool = False) -> list[str] | None:
+def _tokens(command: str, _join: bool = False, _shell_only: bool = False) -> list[str] | None:
     """Quote-aware words and operator tokens, or None when the quoting does not parse.
     Each is a _Word: a str that remembers how it was written."""
     # Quoting any part of a word prevents reserved-word recognition; quoting a
     # name or its equals sign prevents assignment recognition. Keep that fact
     # before shlex removes the quotes and backslashes, also for empty quotes.
-    text, out, quote, i = _mask(command, _join).replace(_QUOTED, _QUOTED + "L"), [], "", 0
+    text = _scan(command, _join, _shell_only=True)[0] if _shell_only else _mask(command, _join)
+    text = text.replace(_QUOTED, _QUOTED + "L")
+    out, quote, i = [], "", 0
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
@@ -1224,25 +1331,8 @@ def _one_command(command: str) -> bool:
     return parsed is not None and len(parsed[0]) == 1 and not parsed[1]
 
 
-def _topic(rest: list[str]) -> tuple[str, ...]:
-    words = []
-    for tok in rest:
-        if tok.startswith("-"):
-            break
-        words.append(tok)
-    return tuple(words)
-
-
 def _match(topic: tuple[str, ...], table) -> bool:
     return any(topic[:len(key)] == key for key in table)
-
-
-def _sf_org_flags(topic: tuple[str, ...]) -> set[str]:
-    """-v names the Dev Hub only for package and org creation commands; elsewhere
-    (data update record -v "Name=A") it carries values."""
-    if topic[:1] in (("package",), ("package1",), ("org",)):
-        return set(g.ORG_FLAGS)
-    return set(g.ORG_FLAGS) - {"-v"}
 
 
 def _container_mode() -> bool:
@@ -1426,24 +1516,72 @@ def _org_identity_query(options: list[str]) -> bool:
     return bool(fields) and set(fields) <= ORG_IDENTITY_FIELDS and len(set(fields)) == len(fields)
 
 
+# Read options only up to a bare --. Keep later arguments for the command and
+# path checks. A REST call counts as a read only with a fixed endpoint and
+# a known GET method, including after decoding query parameters.
+def _sf_rest_route(rest: list[str], org: str | None, detail: str) -> Route:
+    path = _rest_path(rest)
+    custom = _rest_custom(path)  # A custom Apex endpoint can change data even on GET.
+    # A single question mark separates a URL query. Other expansions can change the endpoint.
+    filled = any((_LOOSE_CHARS - {"?"}) & set(_raw(w)) or _filled(w) for w in rest)
+    override = re.search(r"[?&;]_httpmethod=", _decoded(path or ""), re.IGNORECASE)
+    read = path is not None and _rest_get(rest) and not (custom or filled or override)
+    kind = "read" if read else "org_write"
+    return Route(kind if org else "no_org", org, detail, data=rest_data_class(path) if read else None)
+
+
+def _sf_read_route(words: tuple[str, ...], topic: tuple[str, ...], rest: list[str], options: list[str],
+                   org: str | None, detail: str) -> Route | None:
+    """Recognize complete read names, including their colon spellings and data classes."""
+    for data, name in SF_READ_NAMES:
+        if len(words) == len(name) and set(words) == set(name):
+            if name == ("apex", "tail", "log"):
+                if not any(flag in options for flag in ("-s", "--skip-trace-flag", "--skiptraceflag")):
+                    continue             # trace flag setup changes the org
+            elif name in (("data", "query"), ("data", "soql", "query")):
+                from urllib.parse import quote
+                queries = _flag_values(options, {"-q", "--query"})
+                if queries and rest_data_class("/query?q=" + quote(queries[-1], safe="")) == "debug_logs":
+                    data = "debug_logs"
+                elif _org_identity_query(rest[len(topic):]):
+                    data = ORG_IDENTITY
+            elif name == ("data", "get", "record"):
+                objects = _flag_values(options, {"-s", "--sobject", "--sobjecttype"})
+                if objects and objects[-1].casefold() == "apexlog":
+                    data = "debug_logs"
+            # sf query data, sf data:query: the same read in another spelling.
+            return Route("read" if org else "no_org", org, detail, data=data)
+    if ":" in topic[0] and topic[0] in SFDX_READ:
+        data = ("records" if topic[0] in SFDX_RECORD_READS else "debug_logs" if topic[0] in SFDX_LOG_READS
+                else None)
+        return Route("read" if org else "no_org", org, detail, data=data)
+    return None
+
+
 def _sf(rest: list[str], detail: str) -> Route:
     route = _sf_route(rest, detail)
-    if route.kind in ("read", "check_only", "org_write", "no_org", "unverifiable") and _attached_short(rest):
+    if route.kind in ("read", "check_only", "org_write", "no_org", "unverifiable") and _attached_short(_sf_options(rest)):
         return Route("admin", route.org, detail + " (an option with its value attached, or short options written "
                                                   "together: write each option and its value as separate words)")
     return route
 
 
+def _sf_options(rest: list[str]) -> list[str]:
+    """Only words before a bare -- can supply options or their values."""
+    return rest[:rest.index("--")] if "--" in rest else rest
+
+
 def _sf_route(rest: list[str], detail: str) -> Route:
     rest = _sf_read_words(rest)
-    topic = _topic(rest)
-    orgs = org_values(rest, _sf_org_flags(topic))
+    topic = g._sf_topic(rest)
+    options = _sf_options(rest)
+    orgs = org_values(options, g._sf_org_flags(topic))
     org = orgs[0] if len(orgs) == 1 else None
     # A flag before the command words (sf --json org list): the CLI wants the command
     # first, but the gate does not rely on that. Every word after the flag is read,
     # and such a line is never local work.
     late = () if topic else tuple(tok for tok in rest if not tok.startswith("-"))
-    refused = _sf_refused(topic or late, rest, anywhere=bool(late))
+    refused = _sf_refused(topic or late, options, anywhere=bool(late))
     if refused:
         # A credential or all-orgs command stays refused even with --help: it is kept
         # out of the session as a whole, whatever its flags.
@@ -1464,28 +1602,9 @@ def _sf_route(rest: list[str], detail: str) -> Route:
     if not topic:
         return Route("local", None, detail) if not orgs else Route("org_write", org, detail)
     words = tuple(part for word in topic for part in word.casefold().split(":") if part and part != "force")
-    for data, name in SF_READ_NAMES:
-        if len(words) == len(name) and set(words) == set(name):
-            if name == ("apex", "tail", "log"):
-                if not any(flag in rest for flag in ("-s", "--skip-trace-flag", "--skiptraceflag")):
-                    continue             # trace flag setup changes the org
-            elif name in (("data", "query"), ("data", "soql", "query")):
-                from urllib.parse import quote
-                queries = _flag_values(rest, {"-q", "--query"})
-                if queries and rest_data_class("/query?q=" + quote(queries[-1], safe="")) == "debug_logs":
-                    data = "debug_logs"
-                elif _org_identity_query(rest[len(topic):]):
-                    data = ORG_IDENTITY
-            elif name == ("data", "get", "record"):
-                objects = _flag_values(rest, {"-s", "--sobject", "--sobjecttype"})
-                if objects and objects[-1].casefold() == "apexlog":
-                    data = "debug_logs"
-            # sf query data, sf data:query: the same read in another spelling.
-            return Route("read" if org else "no_org", org, detail, data=data)
-    if ":" in topic[0] and topic[0] in SFDX_READ:
-        data = ("records" if topic[0] in SFDX_RECORD_READS else "debug_logs" if topic[0] in SFDX_LOG_READS
-                else None)
-        return Route("read" if org else "no_org", org, detail, data=data)
+    read = _sf_read_route(words, topic, rest, options, org, detail)
+    if read is not None:
+        return read
     if ":" in topic[0]:
         topic = ()      # a colon spelling the tables below do not hold: a write, unless it is incomplete
     if _match(topic, SF_ADMIN):
@@ -1498,17 +1617,8 @@ def _sf_route(rest: list[str], detail: str) -> Route:
             return Route("unverifiable", None, detail)
         return Route("local", None, detail)
     if topic[:3] == ("api", "request", "rest"):
-        # A custom Apex REST endpoint can change data on any method; a request file sets its own method.
-        custom = _rest_custom(_rest_path(rest))
-        # A path or a method the shell fills in ("/sobjects/Contact/describe$suffix") is
-        # not the one the gate reads: it can be a row, a query, or a custom endpoint.
-        # The `?` of an unquoted URL is left alone: as a glob it stands for one character,
-        # so it can only become a path that is no endpoint.
-        filled = any((_LOOSE_CHARS - {"?"}) & set(_raw(w)) or _filled(w) for w in rest)
-        path = _rest_path(rest)
-        kind = "read" if _rest_get(rest) and not custom and not filled and path is not None else "org_write"
-        return Route(kind if org else "no_org", org, detail, data=rest_data_class(path) if kind == "read" else None)
-    if topic[:3] == ("project", "deploy", "start") and "--dry-run" in rest:
+        return _sf_rest_route(rest, org, detail)
+    if topic[:3] == ("project", "deploy", "start") and "--dry-run" in options:
         return Route("check_only" if org else "no_org", org, detail)
     if _match(topic, SF_CHECK_ONLY):
         return Route("check_only" if org else "no_org", org, detail)
@@ -1720,7 +1830,7 @@ def _guarded(rest: list[str], workspaces: list[str], detail: str, client: str | 
     A lane names its org with --target-org and nothing else, as its own parser does."""
     # The command's own words. Words after a comment mark are not among them (in the
     # reading where they run at all, they are stray arguments); its options still count.
-    words = tuple(_topic(rest[1:]))
+    words = g._sf_topic(rest[1:])
     words = words[:next((i for i, word in enumerate(words) if word.startswith("#")), len(words))]
     names = {tok.split("=", 1)[0] for tok in rest if tok.startswith("-")}
     if names & {"-h", "--help"}:
@@ -2089,7 +2199,7 @@ def _with_run_time_words(words: list[str], route: Route, detail: str, launcher: 
             or not (_adds_words(words[1:]) or (launcher and _cmd_fills(words[1:]))):
         return [route]
     routes = [route, Route("unverifiable", route.org, detail + _ADDS_WORDS_NOTE, route.client)]
-    names = _sf_org_flags(_topic(words[1:])) if launcher else TORQUE_ORG_FLAGS
+    names = g._sf_org_flags(g._sf_topic(words[1:])) if launcher else TORQUE_ORG_FLAGS
     # An unquoted substitution can add org options to the outer command. Read the
     # literal options in its words as candidates, since its output can split again.
     for word in words[1:]:
@@ -2208,30 +2318,8 @@ def _segment_core(words: list[str], depth: int) -> list[Route]:
         if script.strip():
             found += [r for r in _powershell_routes(script, depth + 1) if r.kind != "local"]
         return list(dict.fromkeys([Route("unverifiable", None, detail), *found]))
-    if head in SHELLS:
+    if g._is_shell(head):
         inner = g._shell_c_strings(words)
-        i, given, no_run = 0, False, False
-        while i < len(rest) and rest[i].startswith(("-", "+")):
-            word = str(rest[i])
-            if word in ("-", "--"):
-                i += 1
-                break
-            if word in ("--help", "--version", "--dump-strings", "--dump-po-strings"):
-                no_run = True
-                break
-            short = word[1:] if not word.startswith("--") else ""
-            given = given or (word.startswith("-") and "c" in short)
-            if "n" in short:
-                no_run = word.startswith("-")
-            no_run = no_run or (word.startswith("-") and "D" in short)
-            # Other options can precede or follow -c. Its command is the first
-            # remaining argument; -o and --rcfile consume their values.
-            valued = word in ("--rcfile", "--init-file")
-            optional = bool(set("oO") & set(short))
-            i += 2 if i + 1 < len(rest) and (valued or (optional and
-                not rest[i + 1].startswith(("-", "+")))) else 1
-        if given and not no_run and i < len(rest) and rest[i] not in inner:
-            inner.append(rest[i])
         if inner:
             # A shell running a string is still an interpreter the host must ask about;
             # the calls inside it are classified too.
@@ -2276,6 +2364,9 @@ def _segment_core(words: list[str], depth: int) -> list[Route]:
         if head == "aria2c" and any(w.startswith("--on-") for w in rest):
             # aria2c's event hooks (`--on-download-complete=COMMAND`) run a command
             return [Route("unverifiable", None, detail + " (an option that names a program or a command to run)")]
+        hidden = g.web_request_hidden(head, [_as_filled(w) for w in rest])
+        if hidden:
+            return [Route("unverifiable", None, f"{detail} (this web request {hidden})")]
         if head in NETWORK:
             return [Route("local", None, detail)]
     if head == "find" and any(w in ("-exec", "-execdir", "-ok", "-okdir") for w in rest):

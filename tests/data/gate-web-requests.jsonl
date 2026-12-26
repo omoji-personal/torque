@@ -1,0 +1,144 @@
+{"tool": "Bash", "command": "curl -X DELETE \"$URL\"", "hidden": true}
+{"tool": "Bash", "command": "curl \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "curl -K req.txt", "hidden": true}
+{"tool": "Bash", "command": "curl --config req.txt", "hidden": true}
+{"tool": "Bash", "command": "cat req.txt | curl -K -", "hidden": true}
+{"tool": "Bash", "command": "wget -i list.txt", "hidden": false}
+{"tool": "Bash", "command": "wget --input-file=list.txt", "hidden": false}
+{"tool": "Bash", "command": "aria2c -i list.txt", "hidden": false}
+{"tool": "Bash", "command": "cat ids | xargs -I{} curl -X DELETE https://{}/x", "hidden": true}
+{"tool": "Bash", "command": "cat urls | xargs curl -X DELETE", "hidden": true}
+{"tool": "Bash", "command": "curl -X DELETE \"$(cat url.txt)\"", "hidden": true}
+{"tool": "Bash", "command": "curl -X DELETE $(cat url.txt)", "hidden": true}
+{"tool": "Bash", "command": "curl -X DELETE `cat url.txt`", "hidden": true}
+{"tool": "Bash", "command": "curl --url \"$U\" -d x=1", "hidden": true}
+{"tool": "Bash", "command": "curl -d x=1 https:\/\/$H/services/data", "hidden": true}
+{"tool": "Bash", "command": "curl -T a.csv \"${BASE}/jobs/1/batches\"", "hidden": true}
+{"tool": "Bash", "command": "http DELETE \"$API/sobjects/Account/1\"", "hidden": true}
+{"tool": "Bash", "command": "http --json POST \"$API/x\" a=b", "hidden": true}
+{"tool": "Bash", "command": "xh delete $API/x", "hidden": true}
+{"tool": "Bash", "command": "wget --method=DELETE \"$API/x\"", "hidden": true}
+{"tool": "Bash", "command": "wget --post-file=b.json $API/x", "hidden": true}
+{"tool": "Bash", "command": "curl -sX DELETE -H \"Authorization: Bearer $T\" -- \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "HOST=https://acme.my.salesforce.com; curl -X DELETE \"$HOST/services/data/v65.0/sobjects/Contact/003\"", "hidden": true}
+{"tool": "Bash", "command": "while read u; do curl -X DELETE \"$u\"; done < urls.txt", "hidden": true}
+{"tool": "Bash", "command": "for id in 1 2; do curl -X DELETE \"$BASE/$id\"; done", "hidden": true}
+{"tool": "Bash", "command": "curl -XDELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "timeout 5 curl -X POST \"$U\" -d \u0040b.json", "hidden": true}
+{"tool": "Bash", "command": "env A=1 curl \"$U\"", "hidden": false}
+{"tool": "Bash", "command": "bash -c 'curl -X DELETE \"$1\"' _ \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl https:\/\/$USER:$PW\u0040$H/x", "hidden": false}
+{"tool": "Bash", "command": "curl \"${ARGS[\u0040]}\"", "hidden": true}
+{"tool": "Bash", "command": "curl $OPTS \"$URL\"", "hidden": true}
+{"tool": "Bash", "command": "curl -s \"$\u0040\"", "hidden": true}
+{"tool": "Bash", "command": "api() { curl -s -H \"$AUTH\" \"$\u0040\"; }; api -X DELETE x", "hidden": true}
+{"tool": "Bash", "command": "curl --reques DELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl --data-bin \u0040b \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl -s \"$U\" -X \"$M\"", "hidden": true}
+{"tool": "Bash", "command": "curl --expand-url \"https://{{H}}/x\" --variable %H -X DELETE", "hidden": true}
+{"tool": "Bash", "command": "curl https://example.com --next -X DELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl -X DELETE https://acme%2emy%2eexample.com/x", "hidden": true}
+{"tool": "Bash", "command": "curl -d x \"https://$H.my.example.com/x\"", "hidden": true}
+{"tool": "Bash", "command": "curl -s \"$SF/services/data/v65.0/query?q=SELECT+Id\"", "hidden": true}
+{"tool": "Bash", "command": "curl -s https:\/\/$H/services/async/65.0/job", "hidden": true}
+{"tool": "Bash", "command": "curl -X POST --url \u0040list.txt", "hidden": true}
+{"tool": "Bash", "command": "wget -e method=DELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "wget --config=rc", "hidden": true}
+{"tool": "Bash", "command": "http \"$M\" \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "https PUT $H/x a=b", "hidden": true}
+{"tool": "Bash", "command": "curl -X DELETE \"${U:-http://localhost}/x\"", "hidden": true}
+{"tool": "Bash", "command": "curl -vX DELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl -sSLd \u0040b \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl.exe -X DELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "/usr/bin/curl -X DELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl -X DELETE --connect-to \"::$H\" https://example.com", "hidden": true}
+{"tool": "Bash", "command": "URL=$(jq -r .u f.json); curl -X PATCH \"$URL\" -d \u0040b", "hidden": true}
+{"tool": "Bash", "command": "sh -c \"curl -X DELETE $U\"", "hidden": true}
+{"tool": "Bash", "command": "time curl -X DELETE \"$U\"", "hidden": true}
+{"tool": "Bash", "command": "curl -X DELETE \"$U\" | jq .", "hidden": true}
+{"tool": "Bash", "command": "X=$(curl -X DELETE \"$U\")", "hidden": true}
+{"tool": "Bash", "command": "if curl -X DELETE \"$U\"; then echo ok; fi", "hidden": true}
+{"tool": "PowerShell", "command": "Invoke-RestMethod -Method Delete -Uri $url", "hidden": true}
+{"tool": "PowerShell", "command": "irm $url -Method Post -Body $b", "hidden": true}
+{"tool": "PowerShell", "command": "iwr -Uri \"$base/x\" -Method:Patch", "hidden": true}
+{"tool": "PowerShell", "command": "Invoke-RestMethod \u0040params", "hidden": true}
+{"tool": "PowerShell", "command": "Invoke-WebRequest -Me Put -Ur $u", "hidden": true}
+{"tool": "PowerShell", "command": "curl -Method Delete -Uri $u", "hidden": true}
+{"tool": "PowerShell", "command": "curl.exe -X DELETE $u", "hidden": true}
+{"tool": "PowerShell", "command": "irm \"$sf/services/data/v65.0/limits\"", "hidden": true}
+{"tool": "PowerShell", "command": "$r = Invoke-RestMethod -Method Post -Uri $u", "hidden": true}
+{"tool": "PowerShell", "command": "Invoke-RestMethod -Uri ($b + \"/x\") -Method Delete", "hidden": true}
+{"tool": "Bash", "command": "curl -s https://example.com/api", "hidden": false}
+{"tool": "Bash", "command": "curl -s http://localhost:$PORT/health", "hidden": false}
+{"tool": "Bash", "command": "curl -s \"http://localhost:${PORT}/x/$ID\"", "hidden": false}
+{"tool": "Bash", "command": "curl -H \"Authorization: Bearer $T\" https://api.example.com/x", "hidden": false}
+{"tool": "Bash", "command": "curl -d \"$BODY\" https://api.example.com/x", "hidden": false}
+{"tool": "Bash", "command": "curl -o \"$OUT\" https://example.com/a.tgz", "hidden": false}
+{"tool": "Bash", "command": "curl \"https://api.example.com/v1/$ID?x=$Y\"", "hidden": false}
+{"tool": "Bash", "command": "curl --version", "hidden": false}
+{"tool": "Bash", "command": "curl --help", "hidden": false}
+{"tool": "Bash", "command": "wget -O \"$F\" https://example.com/a", "hidden": false}
+{"tool": "Bash", "command": "http GET https://api.example.com/x q==$Q", "hidden": false}
+{"tool": "Bash", "command": "curl -w '%{http_code}' https://example.com", "hidden": false}
+{"tool": "Bash", "command": "curl -sSf -m 5 -A \"$UA\" example.com", "hidden": false}
+{"tool": "Bash", "command": "B=https://api.example.com; curl \"$B/x\"", "hidden": false}
+{"tool": "Bash", "command": "curl -u \"$U:$P\" https://api.example.com", "hidden": false}
+{"tool": "Bash", "command": "for p in a b; do curl -s https://example.com/$p; done", "hidden": false}
+{"tool": "Bash", "command": "wget --version", "hidden": false}
+{"tool": "Bash", "command": "curl -F \"f=\u0040$F\" https://api.example.com/up", "hidden": false}
+{"tool": "Bash", "command": "curl -fsS localhost:3000/health", "hidden": false}
+{"tool": "Bash", "command": "curl -G https://example.com --data-urlencode \"q=$Q\"", "hidden": false}
+{"tool": "Bash", "command": "curl $OPTS https://example.com/x", "hidden": false}
+{"tool": "Bash", "command": "curl -s -H \"$AUTH\" \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "curl -X GET \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "curl -I \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "curl -G \"$URL\" -d q=1", "hidden": false}
+{"tool": "Bash", "command": "curl -fsSL \"$URL\" -o out.tgz", "hidden": false}
+{"tool": "Bash", "command": "curl -X POST http://localhost:$PORT/x -d \u0040b.json", "hidden": false}
+{"tool": "Bash", "command": "curl -X POST \"http://127.0.0.1:${PORT}/x\"", "hidden": false}
+{"tool": "Bash", "command": "curl -X POST http://[::1]:8080/x", "hidden": false}
+{"tool": "Bash", "command": "wget \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "wget -qO- \"$URL\" | jq .", "hidden": false}
+{"tool": "Bash", "command": "wget -e robots=off https://example.com", "hidden": false}
+{"tool": "Bash", "command": "http :3000/x a=b", "hidden": false}
+{"tool": "Bash", "command": "http GET \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "http POST localhost:8000/x a=$B", "hidden": false}
+{"tool": "Bash", "command": "curl -X DELETE https://api.example.com/v1/$ID", "hidden": false}
+{"tool": "Bash", "command": "curl --max-time 5 --retry 3 -X POST https://api.example.com -H \"$H\" -d \"$D\"", "hidden": false}
+{"tool": "Bash", "command": "curl --data-urlencode \"q=$Q\" --get \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "curl -sX POST https:\/\/u:$PW\u0040api.example.com/x", "hidden": false}
+{"tool": "Bash", "command": "curl -T \"$F\" https://up.example.com/", "hidden": false}
+{"tool": "Bash", "command": "xh get \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "echo \"curl -X DELETE $URL\"", "hidden": false}
+{"tool": "Bash", "command": "grep -n \"curl -X DELETE\" README.md", "hidden": false}
+{"tool": "Bash", "command": "curl -T a.txt file:///tmp/x", "hidden": false}
+{"tool": "PowerShell", "command": "Invoke-WebRequest https://example.com -OutFile $f", "hidden": false}
+{"tool": "PowerShell", "command": "irm https://api.example.com/$id -Method Delete", "hidden": false}
+{"tool": "PowerShell", "command": "iwr $url -OutFile a.zip", "hidden": false}
+{"tool": "PowerShell", "command": "Invoke-RestMethod -Uri $url", "hidden": false}
+{"tool": "PowerShell", "command": "Invoke-WebRequest -UseBasicParsing $url", "hidden": false}
+{"tool": "PowerShell", "command": "irm -Method Get $url", "hidden": false}
+{"tool": "PowerShell", "command": "Invoke-RestMethod -Uri \"$base/items\" -Headers \u0040{Authorization = \"Bearer $token\"} -Method Post -Body $json -ContentType \"application/json\"", "hidden": true}
+{"tool": "PowerShell", "command": "Invoke-WebRequest -Headers \u0040{ \"X-Api-Key\" = $key } -Method Delete -Uri \"$api/items/7\"", "hidden": true}
+{"tool": "Bash", "command": "http -h DELETE \"$API/items/7\"", "hidden": true}
+{"tool": "Bash", "command": "xh -h POST \"$BASE_URL/records\" name=test", "hidden": true}
+{"tool": "Bash", "command": "curl --netrc -X DELETE \"$BASE_URL/items/42\"", "hidden": true}
+{"tool": "Bash", "command": "curl --parallel -X DELETE \"$BASE_URL/items/1\" \"$BASE_URL/items/2\"", "hidden": true}
+{"tool": "Bash", "command": "curl --netrc https://api.example.com/items -d \u0040project/body.json", "hidden": false}
+{"tool": "Bash", "command": "curl $CURL_OPTS \"$API_URL/items/42\"", "hidden": true}
+{"tool": "Bash", "command": "curl -X POST \"https://api.example.com$ENDPOINT\" -d \u0040project/body.json", "hidden": false}
+{"tool": "Bash", "command": "curl -X POST \"https://acme.my$X/services\" -d a=1", "hidden": true}
+{"tool": "Bash", "command": "curl $OPTS https://api.example.com/x", "hidden": false}
+{"tool": "Bash", "command": "curl \"$A\" \"$B\"", "hidden": true}
+{"tool": "Bash", "command": "curl -fsS \"$URL\" -o out.json", "hidden": false}
+{"tool": "Bash", "command": "curl --crlf -T f.txt \"$URL\"", "hidden": true}
+{"tool": "Bash", "command": "wget --hsts \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "http \"$URL\" a=b", "hidden": true}
+{"tool": "Bash", "command": "http --help", "hidden": false}
+{"tool": "Bash", "command": "curl --get --data-urlencode \"q=a\" \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "curl --head \"$URL\"", "hidden": false}
+{"tool": "Bash", "command": "curl --header \"X: y\" -X DELETE \"$URL\"", "hidden": true}
+{"tool": "PowerShell", "command": "Invoke-RestMethod -Uri \"$base/x\" -Method Delete -Headers \u0040{ A = \"b\" }", "hidden": true}
+{"tool": "PowerShell", "command": "irm ($base + \"/x\") -Method Delete", "hidden": true}
+{"tool": "PowerShell", "command": "iwr -Method Post -Uri ($a) -Body \u0040{a=1}", "hidden": true}
+{"tool": "PowerShell", "command": "Invoke-WebRequest -Uri \"https://example.com/a.zip\" -OutFile a.zip -Headers \u0040{ \"User-Agent\" = \"x\" }", "hidden": false}

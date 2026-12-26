@@ -89,6 +89,25 @@ later release narrows the check.
   nothing. Build-only still blocks `agent generate` and `doctor --command`, which can reach an
   org with no org flag on the line, and a command's own `--version` value
   (`sf package1 version create --version 1.0`).
+- An org call that is handed over as text: the command string of any shell (whatever options stand
+  around it), the text a launcher, `ssh`, a code string or a heredoc for an interpreter runs, a
+  text piped into a shell or saved to a file that the same command runs, a line for `crontab`,
+  and one kept in a variable or an alias. The gate does not need to know the program: an org
+  call inside its quoted text counts, unless that program only shows, searches or saves the text (a
+  commit or pull request message, `grep`, `rg`, `echo` with no shell reading it).
+- Other command-line tools that reach an org on their own: CumulusCI (`cci`), `sfdmu`, `sfp`,
+  `sfpowerscripts`, `vlocity` and `force`. Their `--help` passes, and so do CumulusCI's `version`,
+  `project init` and the `list`, `info` and `doc` commands. Installing one passes.
+- A web request to a Salesforce org or login host with `curl`, `wget`, HTTPie,
+  `Invoke-WebRequest` or `Invoke-RestMethod`, and one that can change data (another method than a
+  read, a body, an upload) or asks for `/services/...` when its host does not stand in the command.
+  An address that is written out and is no Salesforce host passes, also with a variable after the
+  host, and so does a plain read of an address in a variable.
+- What the gate cannot read completely ([how to write it instead](#when-a-harmless-command-is-stopped)):
+  a program or an org command whose name is only known when the line runs, a text from a download or
+  another program sent into a shell, a deletion or a move with an unknown target, quotes that do
+  not close, and a command nested more than six levels deep or too long to check.
+- Deleting or moving the whole workspace, or a folder above it.
 - Any `torque` subcommand, including via `python -m torque`, `python -mtorque`, or `py -m torque`,
   other than `demo`, `workflows`, `doctor` (without `--client`), `--version`, or `--help`. The
   `torque` command rejects abbreviated options, and the gate also blocks abbreviations of
@@ -317,6 +336,25 @@ later release narrows the check.
   allowed). Deleting, moving, locking (`chmod`, `chown`) or recreating (`python -m venv`,
   `virtualenv`, `uv venv`) the package, the interpreter's site-packages, scripts folder or binary,
   or any folder containing them (`rm -rf .venv`) is blocked too.
+
+## When a harmless command is stopped
+
+The gate judges the words of a command, so a harmless one can look like one it has to stop. The
+message names the reason. These changes keep the work inside the session:
+
+| Stopped | Write instead |
+| --- | --- |
+| `$TOOL --version`, `$(cat cmd.txt)` | The program's name, written out |
+| `rm -rf "$DIR"`, `cat list.txt \| xargs rm` | The path written out: `rm -rf project/build` |
+| `curl ... \| sh` | Save the file, read it, then run it: `bash project/install.sh` |
+| `curl -X POST "$URL" -d @body.json` | The host written out: `curl -X POST "https://api.example.com/$ID" -d @body.json` |
+| A text with an org command in it, written to a file by the shell (`cat > notes.md <<'E'`) | Write the file with the assistant's own file tool |
+| `rg foo`, `git grep --untracked foo` at the workspace root | Name the folder: `rg foo project` |
+
+Reading one file whose path is in a variable passes (`cat "$F"`), and so does running a file
+(`npm test`, `python3 build.py`, `bash project/run.sh`). **The gate reads the command that starts a
+file, not the file.** Whoever lets the assistant run a script should have read it. If a command is
+stopped and none of this helps, run it yourself outside the session.
 
 ## Which workspace governs
 
@@ -587,13 +625,15 @@ Limits:
 
 It is pattern matching on recognized tool calls, not a sandbox. Not covered:
 
-- A command built at run time: a variable whose value spells part of a name rather than a
-  folder (`X=cli; cat ../${X}ents/...`, a loop variable, `set --`, `${X#x}` and the other
-  operators, arrays, `read`, `printf -v`; a variable is read as a folder from the current
-  directory up to the workspace root, nothing, `.` or `..`, not as any text), a path from command output such as
-  `$(... | base64 -d)`, or from `eval`, a path that `python -c` code builds (a literal
-  path in that code is read, as `node -e`, `perl -e`, `ruby -e` and `php -r` code is), any script
-  file the assistant writes and runs, and a heredoc fed to an interpreter.
+- A single read of a path built at run time: a variable whose value spells part of a name rather than a
+  folder (`X=cli; cat ../${X}ents/...`, `${X#x}` and the other operators; a variable is read as
+  a folder from the current directory up to the workspace root, nothing, `.` or `..`, not as any
+  text), and a path from command output such as `$(... | base64 -d)`.
+- What a program does by itself: any script file the assistant writes and runs, and code given to
+  an interpreter (`python -c`, `node -e`, a heredoc) that builds a path or a command from pieces,
+  walks a folder (`os.walk`), or uses a library to start a program or to call an org. Literal
+  paths in that code, and org commands given to the usual calls that start a program, are read.
+- A program that runs text in a way of its own, such as an editor's shell escape.
 - A link that already leads out of the tree, followed by a recursive tool. `rg -L`, `find -L`,
   `grep -R` (GNU grep; BSD grep with `-S`), `tar -h`, `cp -r` on macOS (where `-r` follows
   links), `cp -rL`, `rsync -L`, `zip -r` without `-y`, zsh's `***/` glob, ripgrep with
@@ -608,8 +648,11 @@ It is pattern matching on recognized tool calls, not a sandbox. Not covered:
   to a folder outside the workspace into that folder, and reports every link that leads to
   `clients/` or above it (directly, through a chain, or through an outside folder) as not
   ready, or says the scan stopped at its limit.
-- A network tool (`curl`, a language HTTP client) reaching an org or a client system directly
-  with credentials the user holds.
+- A network tool reaching a client system, or an org through an address that is not a Salesforce
+  host, with credentials the user holds; one that only reads from an address the command does not
+  show; and a language's HTTP client reaching any org. **An access token in the session's
+  environment is the real key.** Every program the session starts can use it, whatever the gate
+  sees. Start the session without one.
 - On Windows, a share on another machine that reaches this one, and a share or host name built
   from a variable (`//localhost/$S/...`). A drive mapped with `net use` or `subst` and a DFS
   namespace were not tested.
@@ -656,9 +699,9 @@ It is pattern matching on recognized tool calls, not a sandbox. Not covered:
 - `pip install -r` of a requirements file, or `pip install .` from a Torque checkout, that
   replaces Torque without naming it on the command line.
 - Copy or archive tools other than `tar`, `zip`, `cp`, `scp` and `rsync` with a recursive flag
-  (for example `7z`, `ditto`, `Compress-Archive`; `robocopy` and `xcopy` are read only in a
-  PowerShell command) run over the workspace, and extractors other than
-  `tar`, `bsdtar`, `unzip` and `ditto -x` (for example `7z x`, `cpio -i`). A patch that `git
+  (for example `7z a` and `ditto`; `robocopy` and `xcopy` are read only in a PowerShell command) run
+  over the workspace, extractors other than `tar`, `bsdtar`, `unzip`, `7z` and `ditto -x` (for example
+  `cpio -i`), and a tool that walks folders under a name the list does not hold. A patch that `git
   apply` reads from standard input inside `project/` is left to git's own path checks, which
   reject `..` and absolute paths. An archive whose members are links that a later member
   writes through is left to the extractor's own checks.

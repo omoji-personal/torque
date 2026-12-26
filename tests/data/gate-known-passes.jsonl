@@ -1,0 +1,1142 @@
+{"tool": "Bash", "folder": "", "command": "git status"}
+{"tool": "Bash", "folder": "", "command": "git diff"}
+{"tool": "Bash", "folder": "", "command": "git log --oneline -20"}
+{"tool": "Bash", "folder": "", "command": "git add project/src"}
+{"tool": "Bash", "folder": "", "command": "git commit -m \"fix: read the org name\""}
+{"tool": "Bash", "folder": "", "command": "git commit -m \"docs: how torque reads sf org list\""}
+{"tool": "Bash", "folder": "", "command": "git commit -m \"chore: tidy the old build folder; run sf project deploy start later\""}
+{"tool": "Bash", "folder": "", "command": "torque workflows list"}
+{"tool": "Bash", "folder": "", "command": "ls"}
+{"tool": "Bash", "folder": "", "command": "ls project"}
+{"tool": "Bash", "folder": "", "command": "ls -la project/src"}
+{"tool": "Bash", "folder": "", "command": "echo \"sf and torque are installed\""}
+{"tool": "Bash", "folder": "", "command": "echo done"}
+{"tool": "Bash", "folder": "", "command": "date"}
+{"tool": "Bash", "folder": "", "command": "which sf"}
+{"tool": "Bash", "folder": "", "command": "command -v torque"}
+{"tool": "Bash", "folder": "", "command": "sf --version"}
+{"tool": "Bash", "folder": "", "command": "sf help project deploy start"}
+{"tool": "Bash", "folder": "", "command": "npx --version"}
+{"tool": "Bash", "folder": "", "command": "seq 3 | xargs -I{} echo {}"}
+{"tool": "Bash", "folder": "project", "command": "npm test"}
+{"tool": "Bash", "folder": "project", "command": "npm ci"}
+{"tool": "Bash", "folder": "project", "command": "npm run build"}
+{"tool": "Bash", "folder": "project", "command": "npm run lint -- --fix"}
+{"tool": "Bash", "folder": "project", "command": "npx eslint src"}
+{"tool": "Bash", "folder": "project", "command": "npx prettier --check \"src/**/*.js\""}
+{"tool": "Bash", "folder": "project", "command": "npx jest -t \"sf deploy form\""}
+{"tool": "Bash", "folder": "project", "command": "npx jest -t 'torque handles sf org list'"}
+{"tool": "Bash", "folder": "project", "command": "pytest -q"}
+{"tool": "Bash", "folder": "project", "command": "pytest -k \"sf or torque\""}
+{"tool": "Bash", "folder": "project", "command": "pytest -k 'test_sf_reader and not slow'"}
+{"tool": "Bash", "folder": "project", "command": "python -m pytest tests/test_a.py -q"}
+{"tool": "Bash", "folder": "project", "command": "python x.py"}
+{"tool": "Bash", "folder": "project", "command": "python3 scripts/convert.py --in a.csv --out b.csv"}
+{"tool": "Bash", "folder": "project", "command": "python -c \"print(1+1)\""}
+{"tool": "Bash", "folder": "project", "command": "python -c \"import json; print(json.load(open('package.json'))['name'])\""}
+{"tool": "Bash", "folder": "project", "command": "node -e \"console.log(process.version)\""}
+{"tool": "Bash", "folder": "project", "command": "bash scripts/build.sh"}
+{"tool": "Bash", "folder": "project", "command": "sh ./scripts/test.sh --fast"}
+{"tool": "Bash", "folder": "project", "command": "bash -c \"npm test && npm run lint\""}
+{"tool": "Bash", "folder": "project", "command": "grep -rn foo src"}
+{"tool": "Bash", "folder": "project", "command": "grep -rn \"sf project deploy\" src"}
+{"tool": "Bash", "folder": "project", "command": "grep -rn 'torque' README.md"}
+{"tool": "Bash", "folder": "project", "command": "rg foo src"}
+{"tool": "Bash", "folder": "project", "command": "rg -g '*.json' foo src"}
+{"tool": "Bash", "folder": "project", "command": "rg -g'*.json' foo src"}
+{"tool": "Bash", "folder": "project", "command": "rg --glob='*.ts' \"sf data\" src"}
+{"tool": "Bash", "folder": "project", "command": "find src -name '*.py'"}
+{"tool": "Bash", "folder": "project", "command": "find src -name '*.pyc' -delete"}
+{"tool": "Bash", "folder": "project", "command": "find src -type f | xargs wc -l"}
+{"tool": "Bash", "folder": "project", "command": "find src -name '*.md' -print0 | xargs -0 -I{} cp {} build/"}
+{"tool": "Bash", "folder": "project", "command": "ls src | xargs -I{} echo {}"}
+{"tool": "Bash", "folder": "project", "command": "ls src | xargs -I % echo %"}
+{"tool": "Bash", "folder": "project", "command": "cut -d',' -f1 a.csv"}
+{"tool": "Bash", "folder": "project", "command": "cut -d'*' -f1 a.txt"}
+{"tool": "Bash", "folder": "project", "command": "tr '*' '-' < a.txt"}
+{"tool": "Bash", "folder": "project", "command": "awk -F, '{print $1}' a.csv"}
+{"tool": "Bash", "folder": "project", "command": "awk '{s+=$1} END {print s}' n.txt"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '1,20p' src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -i '' 's/foo/bar/' src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "sed 's/sf org/SF org/' notes.txt"}
+{"tool": "Bash", "folder": "project", "command": "jq '.name' package.json"}
+{"tool": "Bash", "folder": "project", "command": "jq '.scripts[\"sf deploy\"]' package.json"}
+{"tool": "Bash", "folder": "project", "command": "jq -r '.torque.version' package.json"}
+{"tool": "Bash", "folder": "project", "command": "curl -s https://api.example.com/v1/items"}
+{"tool": "Bash", "folder": "project", "command": "curl -s -X POST -H 'Content-Type: application/json' -d '{\"tool\":\"sf org list\"}' http://localhost:3000/api"}
+{"tool": "Bash", "folder": "project", "command": "cp 'sf notes.md' docs/"}
+{"tool": "Bash", "folder": "project", "command": "cp src/a.py src/b.py"}
+{"tool": "Bash", "folder": "project", "command": "mv src/b.py src/c.py"}
+{"tool": "Bash", "folder": "project", "command": "mkdir -p build/out"}
+{"tool": "Bash", "folder": "project", "command": "rm -rf build"}
+{"tool": "Bash", "folder": "project", "command": "rm -f src/c.py"}
+{"tool": "Bash", "folder": "project", "command": "rm -rf node_modules dist"}
+{"tool": "Bash", "folder": "project", "command": "rm src/*.pyc"}
+{"tool": "Bash", "folder": "project", "command": "tar czf out.tgz src"}
+{"tool": "Bash", "folder": "project", "command": "tar -xzf out.tgz -C build"}
+{"tool": "Bash", "folder": "project", "command": "tar czf out-$(date +%F).tgz src"}
+{"tool": "Bash", "folder": "project", "command": "unzip -o a.zip -d build"}
+{"tool": "Bash", "folder": "project", "command": "zip -r out.zip src"}
+{"tool": "Bash", "folder": "project", "command": "export MSG=\"sf deploy later\""}
+{"tool": "Bash", "folder": "project", "command": "export PATH=\"$HOME/bin:$PATH\""}
+{"tool": "Bash", "folder": "project", "command": "X=$(date); echo $X"}
+{"tool": "Bash", "folder": "project", "command": "echo $(date)"}
+{"tool": "Bash", "folder": "project", "command": "echo \"$(git rev-parse --short HEAD)\""}
+{"tool": "Bash", "folder": "project", "command": "kill $(lsof -t -i:3000)"}
+{"tool": "Bash", "folder": "project", "command": "git checkout -b feature/sf-org-list"}
+{"tool": "Bash", "folder": "project", "command": "git checkout \"$BRANCH\""}
+{"tool": "Bash", "folder": "project", "command": "git diff $(git merge-base main HEAD)"}
+{"tool": "Bash", "folder": "project", "command": "git log --since=\"$(date +%F)\""}
+{"tool": "Bash", "folder": "project", "command": "git log --grep=\"sf org\""}
+{"tool": "Bash", "folder": "project", "command": "git log -S'torque' --oneline"}
+{"tool": "Bash", "folder": "project", "command": "git stash"}
+{"tool": "Bash", "folder": "project", "command": "git tag -a v1.0 -m \"sf org list reader\""}
+{"tool": "Bash", "folder": "project", "command": "git commit -am \"wip\""}
+{"tool": "Bash", "folder": "project", "command": "git commit -F msg.txt"}
+{"tool": "Bash", "folder": "project", "command": "for f in src/*.py; do cat \"$f\"; done"}
+{"tool": "Bash", "folder": "project", "command": "for f in $(git ls-files); do wc -l \"$f\"; done"}
+{"tool": "Bash", "folder": "project", "command": "git ls-files | while read f; do cat \"$f\"; done"}
+{"tool": "Bash", "folder": "project", "command": "cat \"$F\""}
+{"tool": "Bash", "folder": "project", "command": "D=$(mktemp -d); cp src/a.py \"$D\"; rm -rf \"$D\""}
+{"tool": "Bash", "folder": "project", "command": "T=$(mktemp); echo x > \"$T\"; rm -f \"$T\""}
+{"tool": "Bash", "folder": "project", "command": "trap 'rm -rf \"$D\"' EXIT; D=$(mktemp -d)"}
+{"tool": "Bash", "folder": "project", "command": "rm -rf \"$TMPDIR/x\""}
+{"tool": "Bash", "folder": "project", "command": "PY=.venv/bin/python; $PY -m pytest"}
+{"tool": "Bash", "folder": "project", "command": ".venv/bin/python -m pytest"}
+{"tool": "Bash", "folder": "project", "command": "\"$PY\" -m pytest"}
+{"tool": "Bash", "folder": "project", "command": "$(npm bin)/eslint src"}
+{"tool": "Bash", "folder": "project", "command": "docker compose up -d"}
+{"tool": "Bash", "folder": "project", "command": "docker run --rm -v \"$PWD\":/w -w /w node:22 npm test"}
+{"tool": "Bash", "folder": "project", "command": "docker run --rm -v \"$PWD/src\":/w node:22 ls /w"}
+{"tool": "Bash", "folder": "project", "command": "make build"}
+{"tool": "Bash", "folder": "project", "command": "make -C src all"}
+{"tool": "Bash", "folder": "project", "command": "cargo build"}
+{"tool": "Bash", "folder": "project", "command": "go test ./..."}
+{"tool": "Bash", "folder": "project", "command": "timeout 60 npm test"}
+{"tool": "Bash", "folder": "project", "command": "time npm test"}
+{"tool": "Bash", "folder": "project", "command": "nohup npm start > out.log 2>&1 &"}
+{"tool": "Bash", "folder": "project", "command": "env NODE_ENV=test npm test"}
+{"tool": "Bash", "folder": "project", "command": "NODE_ENV=test npm test"}
+{"tool": "Bash", "folder": "project", "command": "uv run pytest"}
+{"tool": "Bash", "folder": "project", "command": "uv tool run ruff check src"}
+{"tool": "Bash", "folder": "project", "command": "uv tool run ruff check src --all-files"}
+{"tool": "Bash", "folder": "project", "command": "pip install -r requirements.txt"}
+{"tool": "Bash", "folder": "project", "command": "pip install requests"}
+{"tool": "Bash", "folder": "project", "command": "python3 -m venv .venv"}
+{"tool": "Bash", "folder": "project", "command": "python3 -mtorque workflows list"}
+{"tool": "Bash", "folder": "project", "command": "python3 -mtorque workflows list > flows.txt"}
+{"tool": "Bash", "folder": "project", "command": "sf project generate manifest --source-dir force-app"}
+{"tool": "Bash", "folder": "project", "command": "sf code-analyzer run --workspace src"}
+{"tool": "Bash", "folder": "project", "command": "sf help org list"}
+{"tool": "Bash", "folder": "project", "command": "patch -p1 --dry-run < x.patch"}
+{"tool": "Bash", "folder": "project", "command": "diff -u a.txt b.txt"}
+{"tool": "Bash", "folder": "project", "command": "sort -u a.txt -o b.txt"}
+{"tool": "Bash", "folder": "project", "command": "head -50 src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "wc -l src/*.py"}
+{"tool": "Bash", "folder": "project", "command": "chmod +x scripts/build.sh"}
+{"tool": "Bash", "folder": "project", "command": "ln -s ../a.py src/link.py"}
+{"tool": "Bash", "folder": "project", "command": "open https://example.com"}
+{"tool": "Bash", "folder": "project", "command": "osascript -e 'display notification \"sf done\"'"}
+{"tool": "Bash", "folder": "project", "command": "ssh host uptime"}
+{"tool": "Bash", "folder": "project", "command": "watch -n 5 'npm test'"}
+{"tool": "Bash", "folder": "project", "command": "parallel npm run ::: lint test"}
+{"tool": "Bash", "folder": "project", "command": "tmux new-session -d 'npm start'"}
+{"tool": "Bash", "folder": "project", "command": "cd src && ls"}
+{"tool": "Bash", "folder": "project", "command": "cd src # the code"}
+{"tool": "Bash", "folder": "project", "command": "cd src; python a.py"}
+{"tool": "Bash", "folder": "project", "command": "pushd src && ls && popd"}
+{"tool": "Bash", "folder": "project", "command": "git commit -m \"$(cat <<'EOF'\nDocs: it's about torque and sf\n\n- don't read clients/acme\nEOF\n)\""}
+{"tool": "Bash", "folder": "project", "command": "npm test \\\n  -- --watch=false"}
+{"tool": "Bash", "folder": "project", "command": "docker run --rm \\\n  -v \"$PWD/src\":/w \\\n  node:22 ls /w"}
+{"tool": "Bash", "folder": "project", "command": "git add src \\\n  && git commit -m \"x\""}
+{"tool": "Bash", "folder": "project", "command": "python - <<'E'\nprint('sf org list is a command')\nE"}
+{"tool": "PowerShell", "folder": "project", "command": "Get-ChildItem src"}
+{"tool": "PowerShell", "folder": "project", "command": "Get-ChildItem src -Recurse -Filter *.cls"}
+{"tool": "PowerShell", "folder": "project", "command": "gci src -Recurse -ErrorAction SilentlyContinue"}
+{"tool": "PowerShell", "folder": "project", "command": "Set-Location src -ErrorAction Stop; Get-Content a.py"}
+{"tool": "PowerShell", "folder": "project", "command": "Get-Content src\\a.py"}
+{"tool": "PowerShell", "folder": "project", "command": "npm test"}
+{"tool": "PowerShell", "folder": "project", "command": "Remove-Item build -Recurse -Force"}
+{"tool": "PowerShell", "folder": "project", "command": "Copy-Item src\\a.py src\\b.py"}
+{"tool": "PowerShell", "folder": "project", "command": "Write-Output 'sf org list'"}
+{"tool": "PowerShell", "folder": "project", "command": "$x = 1; Write-Output $x"}
+{"tool": "PowerShell", "folder": "project", "command": "Select-String foo src\\*.py"}
+{"tool": "PowerShell", "folder": "project", "command": "Test-Path package.json"}
+{"tool": "PowerShell", "folder": "project", "command": "New-Item -ItemType Directory build"}
+{"tool": "PowerShell", "folder": "project", "command": "git status"}
+{"tool": "PowerShell", "folder": "project", "command": "python -m pytest"}
+{"tool": "Bash", "folder": "", "command": "make deploy"}
+{"tool": "Bash", "folder": "", "command": "npm run deploy"}
+{"tool": "Bash", "folder": "", "command": "cat ../clients/acme/notes.md"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list' | make SHELL=x"}
+{"tool": "Bash", "folder": "", "command": "git commit -m \"$(cat <<'EOF'\nfix\n\nsf org list\nEOF\n)\""}
+{"tool": "Bash", "folder": "", "command": "wc -l $(git ls-files)"}
+{"tool": "Bash", "folder": "", "command": "git ls-files | xargs cat"}
+{"tool": "Bash", "folder": "", "command": "code ."}
+{"tool": "Bash", "folder": "project", "command": "ls $(git rev-parse --show-toplevel)"}
+{"tool": "PowerShell", "folder": "", "command": "powershell -File x.ps1"}
+{"tool": "PowerShell", "folder": "", "command": "Select-String -Path *.md -Pattern foo"}
+{"tool": "PowerShell", "folder": "", "command": "gc variable:x"}
+{"tool": "PowerShell", "folder": "", "command": "git status"}
+{"tool": "PowerShell", "folder": "", "command": "ls -Recurse project"}
+{"tool": "PowerShell", "folder": "", "command": "gci project -Recurse"}
+{"tool": "PowerShell", "folder": "", "command": "gci project -Recurse -Filter *.py | % FullName"}
+{"tool": "PowerShell", "folder": "", "command": "Set-Location project -ErrorAction Stop; gci"}
+{"tool": "PowerShell", "folder": "", "command": "Set-Location project; gc src\\a.py"}
+{"tool": "PowerShell", "folder": "", "command": "Set-Location project -ErrorAction Stop; gc src\\a.py"}
+{"tool": "PowerShell", "folder": "", "command": "cmd /c \"cd /d project && dir\""}
+{"tool": "PowerShell", "folder": "", "command": "cd project # x\ngci src"}
+{"tool": "PowerShell", "folder": "", "command": "gci project -Recurse -ErrorAction SilentlyContinue"}
+{"tool": "PowerShell", "folder": "", "command": "gci project\\src -Recurse -ErrorAction SilentlyContinue | sls foo"}
+{"tool": "PowerShell", "folder": "", "command": "Copy-Item project\\a, project\\b x"}
+{"tool": "PowerShell", "folder": "", "command": "Copy-Item project\\a.py -Destination project\\b.py -Force"}
+{"tool": "PowerShell", "folder": "", "command": "New-Item -ItemType Directory -Path project\\x -Force"}
+{"tool": "PowerShell", "folder": "", "command": "New-Item -ItemType File -Path project\\x\\a.txt -Value 'a b'"}
+{"tool": "PowerShell", "folder": "", "command": "Remove-Item project\\x -Recurse -Force -ErrorAction SilentlyContinue"}
+{"tool": "Bash", "folder": "", "command": "pytest -k 'sf or sfdx'"}
+{"tool": "Bash", "folder": "", "command": "pytest -k \"sf and not slow\""}
+{"tool": "Bash", "folder": "", "command": "python -m pytest -k 'sf or org'"}
+{"tool": "Bash", "folder": "", "command": "python3 -m pytest tests -k \"not sf and fast\" -q"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'sf command'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t \"sf works\""}
+{"tool": "Bash", "folder": "", "command": "npm test -- -t 'sf command works'"}
+{"tool": "Bash", "folder": "", "command": "npx vitest run -t 'sf login'"}
+{"tool": "Bash", "folder": "", "command": "npx playwright test -g 'sf login'"}
+{"tool": "Bash", "folder": "", "command": "npx mocha -g 'sf cli'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'rg works'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'tree renders'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'find users by name'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'find -name works'"}
+{"tool": "Bash", "folder": "", "command": "npm test -- -t 'tree view opens'"}
+{"tool": "Bash", "folder": "", "command": "npm test -- --grep 'git clean works'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'patch applies'"}
+{"tool": "Bash", "folder": "", "command": "npm run build -- --name 'patch release'"}
+{"tool": "Bash", "folder": "", "command": "npm run release -- --notes 'patch release'"}
+{"tool": "Bash", "folder": "", "command": "npm run changelog -- --title 'tar support'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'tar archive'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'ln links'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'torque commands'"}
+{"tool": "Bash", "folder": "", "command": "npx jest -t 'jsc parses'"}
+{"tool": "Bash", "folder": "", "command": "pytest -k 'torque and not slow'"}
+{"tool": "Bash", "folder": "", "command": "pytest -k 'jsc or torque'"}
+{"tool": "Bash", "folder": "", "command": "go test -run 'sf org' ./..."}
+{"tool": "Bash", "folder": "", "command": "jq -r '.scripts | to_entries[] | select(.key == \"sf org\") | .value' project/package.json"}
+{"tool": "Bash", "folder": "", "command": "jq '.dependencies[\"sf\"]' project/package.json"}
+{"tool": "Bash", "folder": "", "command": "jq '.\"sf org\"' project/x.json"}
+{"tool": "Bash", "folder": "", "command": "jq '.scripts.sf = \"sf org list\"' project/package.json"}
+{"tool": "Bash", "folder": "", "command": "awk -F, '$1==\"sf\" {print $2}' project/x.csv"}
+{"tool": "Bash", "folder": "", "command": "awk '$1 == \"torque\" {print $2}' project/x"}
+{"tool": "Bash", "folder": "", "command": "perl -ne 'print if /sf org/' project/x"}
+{"tool": "Bash", "folder": "", "command": "perl -pi -e 's/sfdx force/sf project/g' project/README.md"}
+{"tool": "Bash", "folder": "", "command": "perl -pe 's/sf org list/X/' project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -i '' 's/sfdx force:org:list/sf org list/' project/README.md"}
+{"tool": "Bash", "folder": "", "command": "sed -i 's/sf org list/sf org display/g' project/README.md"}
+{"tool": "Bash", "folder": "", "command": "sed -n '/sf org/p' project/README.md"}
+{"tool": "Bash", "folder": "", "command": "sed -e 's/sf /sfdx /' project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -i '/sf org/d' project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -E 's#sf (org|data)#X#' project/x"}
+{"tool": "Bash", "folder": "", "command": "mkdir -p 'project/sf docs'"}
+{"tool": "Bash", "folder": "", "command": "touch 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "cp 'project/sf notes.md' project/x.md"}
+{"tool": "Bash", "folder": "", "command": "mv 'project/sf notes.md' project/x.md"}
+{"tool": "Bash", "folder": "", "command": "rm 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "ls 'project/sf docs'"}
+{"tool": "Bash", "folder": "", "command": "cat 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "cd 'project/sf docs'"}
+{"tool": "Bash", "folder": "", "command": "wc -l 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "diff 'project/sf a' 'project/sf b'"}
+{"tool": "Bash", "folder": "", "command": "open 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "code 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "vim 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"print('sf org list')\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import re; print(re.sub('sf org', 'x', open('project/README.md').read()))\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"s='sf'; print(s)\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import json; print(json.dumps({'cli': 'sf', 'v': 2}))\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"console.log('sf org list')\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"console.log('Use the sf CLI')\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import torque; print(torque.__version__)\""}
+{"tool": "Bash", "folder": "", "command": "gh pr create --title 'Document sf org list' --body 'Explains sf org list'"}
+{"tool": "Bash", "folder": "", "command": "gh pr create --title \"x\" --body \"$(cat <<'EOF'\nRun `sf org list` first.\nEOF\n)\""}
+{"tool": "Bash", "folder": "", "command": "gh pr comment 3 --body 'try sf org list'"}
+{"tool": "Bash", "folder": "", "command": "gh pr review 3 --comment -b 'sf org list fails'"}
+{"tool": "Bash", "folder": "", "command": "gh issue create -t 'sf org list' -b 'x'"}
+{"tool": "Bash", "folder": "", "command": "gh issue list --search 'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "gh api repos/x/y/issues -f body='run sf org list'"}
+{"tool": "Bash", "folder": "", "command": "gh release create v1 --notes 'Adds sf org list'"}
+{"tool": "Bash", "folder": "", "command": "gh release create v1 -n 'sf org list' --title 'v1'"}
+{"tool": "Bash", "folder": "", "command": "git commit -m 'Document sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git commit -am 'Document sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git commit -m 'a' -m 'Run sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git commit --amend -m 'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git tag -a v1 -m 'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git log --grep='sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git log --grep 'sf org' --oneline | head"}
+{"tool": "Bash", "folder": "", "command": "git log -S 'sf org list' --oneline"}
+{"tool": "Bash", "folder": "", "command": "git log -S'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git log -G 'sf org' | xargs echo"}
+{"tool": "Bash", "folder": "", "command": "git grep 'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git grep -n 'sf org' -- project"}
+{"tool": "Bash", "folder": "", "command": "git notes add -m 'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "git config user.name 'sf dev'"}
+{"tool": "Bash", "folder": "", "command": "git branch -m 'x'"}
+{"tool": "Bash", "folder": "", "command": "git checkout -b feature/sf-org"}
+{"tool": "Bash", "folder": "", "command": "git stash push -m 'sf org wip'"}
+{"tool": "Bash", "folder": "", "command": "git blame -L '/sf org/,+3' project/x"}
+{"tool": "Bash", "folder": "", "command": "rg 'sf org list' project"}
+{"tool": "Bash", "folder": "", "command": "rg -n 'sf org' project | wc -l"}
+{"tool": "Bash", "folder": "", "command": "rg 'sf org list' project | xargs echo"}
+{"tool": "Bash", "folder": "", "command": "rg -l 'sf org' project | xargs sed -n 1p"}
+{"tool": "Bash", "folder": "", "command": "grep -rn 'sf org list' project"}
+{"tool": "Bash", "folder": "", "command": "grep -rn 'sf org' project | sh -c 'cat'"}
+{"tool": "Bash", "folder": "", "command": "ag 'sf org' project"}
+{"tool": "Bash", "folder": "", "command": "ack 'sf org' project"}
+{"tool": "Bash", "folder": "", "command": "find project -name 'sf notes*'"}
+{"tool": "Bash", "folder": "", "command": "fd 'sf notes' project"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "echo 'run sf org list' >> project/README.md"}
+{"tool": "Bash", "folder": "", "command": "echo \"Next: sf org list\""}
+{"tool": "Bash", "folder": "", "command": "printf '%s\\n' 'sf org list' >> project/run.txt"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list' | tee project/x.txt"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list' | pbcopy"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list' | wc -c"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list' | grep sf"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list' | python3 -c 'import sys; print(sys.stdin.read())'"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list' > project/x.txt && bash -n project/run.sh"}
+{"tool": "Bash", "folder": "", "command": "echo 'tip: sf org list'; bash project/build.sh"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org list'; npx prettier --check project/x"}
+{"tool": "Bash", "folder": "", "command": "echo '== sf org tests =='; bash tests/run.sh"}
+{"tool": "Bash", "folder": "", "command": "osascript -e 'display notification \"sf tests done\"'"}
+{"tool": "Bash", "folder": "", "command": "say 'sf is done'"}
+{"tool": "Bash", "folder": "", "command": "terminal-notifier -message 'sf done'"}
+{"tool": "Bash", "folder": "", "command": "code --goto 'project/x:1'"}
+{"tool": "Bash", "folder": "", "command": "for c in 'sf org list' 'sf data query'; do echo \"$c\"; done"}
+{"tool": "Bash", "folder": "", "command": "for t in 'sf a' 'sf b'; do rg \"$t\" project; done"}
+{"tool": "Bash", "folder": "", "command": "cmds=('sf org list' 'x'); printf '%s\\n' \"${cmds[@]}\""}
+{"tool": "Bash", "folder": "", "command": "NOTE='sf org list'; echo \"$NOTE\""}
+{"tool": "Bash", "folder": "", "command": "MSG='sf org list'; git commit -m \"$MSG\""}
+{"tool": "Bash", "folder": "", "command": "NOTE='use sf org list'; bash project/x.sh"}
+{"tool": "Bash", "folder": "", "command": "export MSG='sf org list'"}
+{"tool": "Bash", "folder": "", "command": "case \"$x\" in 'sf org') echo y;; esac"}
+{"tool": "Bash", "folder": "", "command": "if [ \"$x\" = 'sf org list' ]; then echo y; fi"}
+{"tool": "Bash", "folder": "", "command": "[[ $x == 'sf org'* ]] && echo y"}
+{"tool": "Bash", "folder": "", "command": "test \"$x\" = 'sf org'"}
+{"tool": "Bash", "folder": "", "command": "python3 scripts/doc.py --title 'How sf works'"}
+{"tool": "Bash", "folder": "", "command": "python3 project/gen.py 'sf org list'"}
+{"tool": "Bash", "folder": "", "command": "npx markdownlint 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "npx prettier --write 'project/sf notes.md'"}
+{"tool": "Bash", "folder": "", "command": "docker build --build-arg NAME='sf tool' project"}
+{"tool": "Bash", "folder": "", "command": "curl -d '{\"q\":\"sf org\"}' http://localhost:3000"}
+{"tool": "Bash", "folder": "", "command": "curl 'http://localhost:3000/?q=sf org'"}
+{"tool": "Bash", "folder": "", "command": "make test ARGS='-k sf or x'"}
+{"tool": "Bash", "folder": "", "command": "make docs TITLE='sf org list'"}
+{"tool": "Bash", "folder": "", "command": "tmux new -s 'my sf session'"}
+{"tool": "Bash", "folder": "", "command": "tmux rename-window 'sf notes'"}
+{"tool": "Bash", "folder": "", "command": "ssh host 'grep -rn foo /var/log'"}
+{"tool": "Bash", "folder": "", "command": "ssh host 'tar czf x.tgz /srv/app'"}
+{"tool": "Bash", "folder": "", "command": "ssh host 'find /srv -name x'"}
+{"tool": "Bash", "folder": "", "command": "docker exec db sh -c 'ls -R /etc'"}
+{"tool": "Bash", "folder": "", "command": "env FOO='tar x' npm test"}
+{"tool": "Bash", "folder": "", "command": "env NODE_ENV=test npx jest -t 'find users'"}
+{"tool": "Bash", "folder": "", "command": "tmux new-session -d -s w 'npm run dev'"}
+{"tool": "Bash", "folder": "", "command": "watch -n 2 'ls project'"}
+{"tool": "Bash", "folder": "", "command": "watch 'git status --short'"}
+{"tool": "Bash", "folder": "", "command": "watch 'tree project'"}
+{"tool": "Bash", "folder": "", "command": "watch 'rg foo project'"}
+{"tool": "Bash", "folder": "", "command": "hyperfine 'rg foo project' 'grep -r foo project'"}
+{"tool": "Bash", "folder": "", "command": "hyperfine 'python3 project/a.py'"}
+{"tool": "Bash", "folder": "", "command": "npx concurrently 'npm run a' 'npm run b'"}
+{"tool": "Bash", "folder": "", "command": "npx concurrently 'tsc -w' 'node project/x.js'"}
+{"tool": "Bash", "folder": "", "command": "xargs -I{} sh -c 'echo {}'"}
+{"tool": "Bash", "folder": "", "command": "find project -name '*.py' -print0 | xargs -0 grep -l foo"}
+{"tool": "Bash", "folder": "", "command": "find project -name '*.py' | xargs -I{} sh -c 'wc -l {}'"}
+{"tool": "Bash", "folder": "", "command": "tmp=$(mktemp -d); trap 'rm -rf $tmp' EXIT; echo x > $tmp/a"}
+{"tool": "Bash", "folder": "", "command": "trap 'kill $PID' EXIT"}
+{"tool": "Bash", "folder": "", "command": "tmp=$(mktemp -d) && trap \"rm -rf $tmp\" EXIT && cp project/x $tmp/"}
+{"tool": "Bash", "folder": "", "command": "ls project | xargs -I{} echo {}"}
+{"tool": "Bash", "folder": "", "command": "git branch --merged | xargs -I{} git branch -d {}"}
+{"tool": "Bash", "folder": "", "command": "git diff --name-only | xargs -I{} wc -l {}"}
+{"tool": "Bash", "folder": "", "command": "cat project/list.txt | xargs -I{} mkdir -p project/{}"}
+{"tool": "Bash", "folder": "", "command": "seq 3 | xargs -I{} echo {}"}
+{"tool": "Bash", "folder": "", "command": "seq 3 | xargs -P4 -I{} python3 project/x.py {}"}
+{"tool": "Bash", "folder": "", "command": "find project -name '*.py' -print0 | xargs -0 -I{} wc -l {}"}
+{"tool": "Bash", "folder": "", "command": "find project -name '*.py' -print0 | xargs -0I{} wc -l {}"}
+{"tool": "Bash", "folder": "", "command": "rg -l foo project | xargs -I{} sed -i '' 's/a/b/' {}"}
+{"tool": "Bash", "folder": "", "command": "ls project | xargs -I@ echo @"}
+{"tool": "Bash", "folder": "", "command": "ls project | xargs -i echo {}"}
+{"tool": "Bash", "folder": "", "command": "ls project | xargs -i{} echo {}"}
+{"tool": "Bash", "folder": "", "command": "rg -g'*.py' foo project"}
+{"tool": "Bash", "folder": "", "command": "rg -g'*' foo project"}
+{"tool": "Bash", "folder": "", "command": "rg -g'*.json' foo project"}
+{"tool": "Bash", "folder": "", "command": "rg -tpy foo project"}
+{"tool": "Bash", "folder": "", "command": "rg -n -g'!*.md' foo project"}
+{"tool": "Bash", "folder": "", "command": "rg foo -g'*.{ts,js}' project"}
+{"tool": "Bash", "folder": "", "command": "tree -P'*.py' project"}
+{"tool": "Bash", "folder": "", "command": "tree -I'*.pyc' project"}
+{"tool": "Bash", "folder": "", "command": "tree -I'*' project"}
+{"tool": "Bash", "folder": "", "command": "ls -I'*.pyc' project"}
+{"tool": "Bash", "folder": "", "command": "curl -sSo/dev/null http://localhost"}
+{"tool": "Bash", "folder": "", "command": "curl -d@project/x.json http://localhost"}
+{"tool": "Bash", "folder": "", "command": "sort -oproject/x project/y"}
+{"tool": "Bash", "folder": "", "command": "sort -k2,2 -t, project/x"}
+{"tool": "Bash", "folder": "", "command": "cut -d, -f1 project/x"}
+{"tool": "Bash", "folder": "", "command": "cut -d. -f1 project/x"}
+{"tool": "Bash", "folder": "", "command": "cut -d/ -f1 project/x"}
+{"tool": "Bash", "folder": "", "command": "cut -d'*' -f1 project/x"}
+{"tool": "Bash", "folder": "", "command": "awk -F, '{print $1}' project/x"}
+{"tool": "Bash", "folder": "", "command": "awk -F. '{print $1}' project/x"}
+{"tool": "Bash", "folder": "", "command": "awk -F'*' '{print $1}' project/x"}
+{"tool": "Bash", "folder": "", "command": "awk -F'[.]' '{print $1}' project/x"}
+{"tool": "Bash", "folder": "", "command": "awk -F'[a-z]*' '{print $1}' project/x"}
+{"tool": "Bash", "folder": "", "command": "gcc -Iproject/include -Lproject/lib -o project/a project/a.c"}
+{"tool": "Bash", "folder": "", "command": "gcc -I. -c project/a.c"}
+{"tool": "Bash", "folder": "", "command": "gcc -I.. -c project/a.c"}
+{"tool": "Bash", "folder": "", "command": "make -Cproject"}
+{"tool": "Bash", "folder": "", "command": "make -C. test"}
+{"tool": "Bash", "folder": "", "command": "python3 -mjson.tool project/x.json"}
+{"tool": "Bash", "folder": "", "command": "python3 -mtorque workflows list"}
+{"tool": "Bash", "folder": "", "command": "python3 -mtorque workflows list > project/x.txt"}
+{"tool": "Bash", "folder": "", "command": "python3 -mvenv project/.venv"}
+{"tool": "Bash", "folder": "", "command": "python3 -mpytest project"}
+{"tool": "Bash", "folder": "", "command": "tar -xzfproject/x.tgz -Cproject/out"}
+{"tool": "Bash", "folder": "", "command": "tar -xzf project/x.tgz -Cproject/out"}
+{"tool": "Bash", "folder": "", "command": "unzip -qo project/x.zip -dproject/out"}
+{"tool": "Bash", "folder": "", "command": "git log -n5 -- project"}
+{"tool": "Bash", "folder": "", "command": "git log -p -- project"}
+{"tool": "Bash", "folder": "", "command": "git log -Sfoo"}
+{"tool": "Bash", "folder": "", "command": "git log -L1,5:project/a.py"}
+{"tool": "Bash", "folder": "", "command": "git diff -U3 -- project"}
+{"tool": "Bash", "folder": "", "command": "git commit -Fproject/msg"}
+{"tool": "Bash", "folder": "", "command": "git clean -ndx"}
+{"tool": "Bash", "folder": "", "command": "git clean -nfd"}
+{"tool": "Bash", "folder": "", "command": "git clean -fdn"}
+{"tool": "Bash", "folder": "", "command": "git clean -xfdn"}
+{"tool": "Bash", "folder": "", "command": "git clean -n -e project"}
+{"tool": "Bash", "folder": "", "command": "git clean -f -n project"}
+{"tool": "Bash", "folder": "", "command": "diff -ruN project/a project/b"}
+{"tool": "Bash", "folder": "", "command": "diff -x'*.pyc' -r project/a project/b"}
+{"tool": "Bash", "folder": "", "command": "diff -x'*' -r project/a project/b"}
+{"tool": "Bash", "folder": "", "command": "rsync -avz project/ /tmp/x"}
+{"tool": "Bash", "folder": "", "command": "rsync -av --exclude='*.pyc' project/ /tmp/x"}
+{"tool": "Bash", "folder": "", "command": "scp -rP22 project h:/x"}
+{"tool": "Bash", "folder": "", "command": "ssh -i~/.ssh/k h ls"}
+{"tool": "Bash", "folder": "", "command": "zip -r9 /tmp/x.zip project"}
+{"tool": "Bash", "folder": "", "command": "zip -rq /tmp/x.zip project -x'*.pyc'"}
+{"tool": "Bash", "folder": "", "command": "zip -rq /tmp/x.zip project -x'*'"}
+{"tool": "Bash", "folder": "", "command": "chmod -R755 project"}
+{"tool": "Bash", "folder": "", "command": "sed -n1,5p project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -e's/a/b/' project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -n '/a.*/p' project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -es/a.*/b/ project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -E 's/c.*/x/' project/x"}
+{"tool": "Bash", "folder": "", "command": "sed -ne'/c*/p' project/x"}
+{"tool": "Bash", "folder": "", "command": "head -n5 project/x"}
+{"tool": "Bash", "folder": "", "command": "head -c100 project/x"}
+{"tool": "Bash", "folder": "", "command": "tail -n+5 project/x"}
+{"tool": "Bash", "folder": "", "command": "tail -f project/x"}
+{"tool": "Bash", "folder": "", "command": "ls -la project"}
+{"tool": "Bash", "folder": "", "command": "ls -ltr project"}
+{"tool": "Bash", "folder": "", "command": "ls -1 project"}
+{"tool": "Bash", "folder": "", "command": "date +%F"}
+{"tool": "Bash", "folder": "", "command": "date -r project/x"}
+{"tool": "Bash", "folder": "", "command": "date -d'1 day ago'"}
+{"tool": "Bash", "folder": "", "command": "env -uFOO npm test"}
+{"tool": "Bash", "folder": "", "command": "env -u FOO -C project npm test"}
+{"tool": "Bash", "folder": "", "command": "cd project 2>/dev/null && ls"}
+{"tool": "Bash", "folder": "", "command": "cd project && rg foo # all"}
+{"tool": "Bash", "folder": "", "command": "cd project # here\nls -la"}
+{"tool": "Bash", "folder": "", "command": "cd project && tar czf /tmp/x.tgz ."}
+{"tool": "Bash", "folder": "", "command": "cd project && rsync -av ./ /tmp/x"}
+{"tool": "Bash", "folder": "", "command": "pushd project >/dev/null && ls && popd >/dev/null"}
+{"tool": "Bash", "folder": "", "command": "cd -- project && ls"}
+{"tool": "Bash", "folder": "", "command": "cd project src"}
+{"tool": "Bash", "folder": "", "command": "mv -t project/x project/a project/b"}
+{"tool": "Bash", "folder": "", "command": "uv tool list"}
+{"tool": "Bash", "folder": "", "command": "uv sync --all-extras"}
+{"tool": "Bash", "folder": "", "command": "uv run --all-extras pytest"}
+{"tool": "Bash", "folder": "", "command": "uv pip list"}
+{"tool": "Bash", "folder": "", "command": "uv tool run ruff check --all"}
+{"tool": "Bash", "folder": "", "command": "uv lock --upgrade"}
+{"tool": "Bash", "folder": "", "command": "pipx list"}
+{"tool": "Bash", "folder": "", "command": "pip install -r project/requirements.txt"}
+{"tool": "Bash", "folder": "", "command": "git grep --untracked foo -- project"}
+{"tool": "Bash", "folder": "", "command": "git grep --untracked -n foo project"}
+{"tool": "Bash", "folder": "", "command": "git grep --no-index -e foo project"}
+{"tool": "Bash", "folder": "", "command": "git grep --no-index -n -i foo -- project"}
+{"tool": "Bash", "folder": "", "command": "git grep --no-index -A3 foo project"}
+{"tool": "Bash", "folder": "", "command": "git grep --no-index -nA3 foo project"}
+{"tool": "Bash", "folder": "", "command": "git grep --no-index -h foo project"}
+{"tool": "Bash", "folder": "", "command": "git grep --no-index --and -e a -e b project"}
+{"tool": "Bash", "folder": "", "command": "git grep --no-index -c foo project"}
+{"tool": "Bash", "folder": "", "command": "tar xzf project/x.tgz -C project --strip-components=1"}
+{"tool": "Bash", "folder": "", "command": "tar -xzsf project/x.tgz -C project"}
+{"tool": "Bash", "folder": "", "command": "tar xsf project/x.tar -C project"}
+{"tool": "Bash", "folder": "", "command": "tar -xf project/x.tar -C project -s ',a,b,'"}
+{"tool": "Bash", "folder": "", "command": "tar tzf project/x.tgz"}
+{"tool": "Bash", "folder": "", "command": "tar tvfs project/x.tar"}
+{"tool": "Bash", "folder": "", "command": "tar -tzvf project/x.tgz"}
+{"tool": "Bash", "folder": "", "command": "gtar -xsf project/x.tar -C project"}
+{"tool": "Bash", "folder": "project", "command": "ls | xargs -I{} echo {}"}
+{"tool": "Bash", "folder": "project", "command": "rg -g'*' foo"}
+{"tool": "Bash", "folder": "project", "command": "find . -name '*.py' | xargs -I{} sh -c 'wc -l {}'"}
+{"tool": "Bash", "folder": "project", "command": "cp ../project/a b"}
+{"tool": "Bash", "folder": "project", "command": "pytest -k 'sf or x'"}
+{"tool": "Bash", "folder": "project", "command": "cd src && ls"}
+{"tool": "Bash", "folder": "project", "command": "cd .. && ls project"}
+{"tool": "Bash", "folder": "project", "command": "rg foo"}
+{"tool": "Bash", "folder": "project", "command": "tar czf /tmp/x.tgz ."}
+{"tool": "Bash", "folder": "project", "command": "git status"}
+{"tool": "Bash", "folder": "project", "command": "cut -d'*' -f1 x"}
+{"tool": "Bash", "folder": "", "command": "cd project # x\nrg foo src"}
+{"tool": "Bash", "folder": "", "command": "rm -rf $HOME/.claude"}
+{"tool": "Bash", "folder": "", "command": "ls | xargs -n1 cat"}
+{"tool": "Bash", "folder": "", "command": "git checkout -- ."}
+{"tool": "Bash", "folder": "", "command": "git checkout ."}
+{"tool": "Bash", "folder": "", "command": "git restore ."}
+{"tool": "Bash", "folder": "", "command": "git reset --hard"}
+{"tool": "Bash", "folder": "", "command": "git stash"}
+{"tool": "Bash", "folder": "", "command": "git checkout main"}
+{"tool": "Bash", "folder": "", "command": "git switch main"}
+{"tool": "Bash", "folder": "", "command": "find ./project -name x"}
+{"tool": "Bash", "folder": "", "command": "find ~ -name notes.md"}
+{"tool": "Bash", "folder": "", "command": "git ls-files"}
+{"tool": "Bash", "folder": "", "command": "diff -r project /tmp/x"}
+{"tool": "Bash", "folder": "", "command": "cat /dev/fd/../clients"}
+{"tool": "Bash", "folder": "project", "command": "ls .."}
+{"tool": "Bash", "folder": "project", "command": "ls ../"}
+{"tool": "Bash", "folder": "project", "command": "ls -la .."}
+{"tool": "Bash", "folder": "project", "command": "cd .. && ls"}
+{"tool": "Bash", "folder": "project", "command": "make -C .."}
+{"tool": "Bash", "folder": "project", "command": "npm --prefix .. run x"}
+{"tool": "Bash", "folder": "project", "command": "python3 -c \"import os; print(os.listdir('..'))\""}
+{"tool": "Bash", "folder": "project", "command": "git add ."}
+{"tool": "Bash", "folder": "project", "command": "git clean -fdx"}
+{"tool": "Bash", "folder": "project", "command": "python3 - <<'E'\nimport json\ns=open('notes.txt').read()\nopen('out.txt','w').write(s)\nprint(len(s))\nE"}
+{"tool": "Bash", "folder": "project", "command": "python3 - <<'E'\nfrom pathlib import Path\nfor p in Path('src').glob('*.py'):\n    t=p.read_text(errors='replace'); i=t.find('x')\n    print(p,len(t),'|',t[:400].replace('\\n',' ') if p.suffix=='.py' else '', '|', t[max(0,i-300):i+300] if i>0 else 'none')\nE"}
+{"tool": "Bash", "folder": "project", "command": "python3 - <<'E'\nlimits=[]\nkwargs={'timeout':3}\nlimits.append(kwargs['timeout'])\nrows=[r for r in limits if any(w in str(r) for w in ('jan','wait','in work'))]\nprint(rows[:5]); print('--')\nE"}
+{"tool": "Bash", "folder": "project", "command": "python3 - src/a.py <<'E'\nimport re,sys\nt=open(sys.argv[1]).read(); parts=re.split(r'\\n\\$ ',t)\nprint(len(parts[1:3]))\nE"}
+{"tool": "Bash", "folder": "project", "command": "cat > config.plist <<EOF\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key></dict></plist>\nEOF"}
+{"tool": "Bash", "folder": "project", "command": "cat >> docs/notes.md <<'E'\n- The message form \"$(cat <<'X' ... X)\" stays; `npm test`, `bash scripts/build.sh`, `python x.py` stay too.\n- An unknown program ($X foo) is stopped, a single read (cat \"$F\") passes; `... | sh` from a file is fine.\n- Is it [a-z]* or [0-9]? Both?\nE"}
+{"tool": "Bash", "folder": "project", "command": "export GH_TOKEN=$(gh auth token --user someone); gh run view 51 -R acme/torque --json status,attempt,jobs --jq '.status, .attempt, (.jobs[]|select(.name|test(\"macos\"))|[.name,.status,.conclusion])'"}
+{"tool": "Bash", "folder": "project", "command": "cd ~/dev/torque-a26; export GH_TOKEN=$(gh auth token --user someone); gh pr view 59 -R acme/torque --json state,mergeCommit --jq '[.state,.mergeCommit.oid]|@tsv' 2>/dev/null; git fetch -q; git log --oneline -3"}
+{"tool": "Bash", "folder": "project", "command": "grep -n \"_read(\" src/a.py; n=$(grep -n \"^def _block\" src/a.py | cut -d: -f1); sed -n \"${n},$((n+210))p\" src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "PY=.venv/bin/python; O=build; paste <($PY -B a.py < $O/one.txt | cut -c1-8) <($PY -B b.py < $O/one.txt) | grep -v '^same'"}
+{"tool": "Bash", "folder": "project", "command": "cd src; ls -la | head; cd ../docs; ls | wc -l; cd ..; for f in one two three; do test -e $f.txt && wc -l $f.txt; done; git status --short | head -5; git log --oneline -3; echo '== tests'; ls tests | head -20; grep -c def tests/test_a.py; echo '== build'; ls -la build | cut -c25-; date"}
+{"tool": "Bash", "folder": "project", "command": "cat > tests/test_cases.py <<'E'\ndef test_case_0(tmp_path):\n    row = make(tmp_path, name='case 0', value=0)\n    assert row['value'] == 0, (row, 'expected 0')\n\ndef test_case_1(tmp_path):\n    row = make(tmp_path, name='case 1', value=1)\n    assert row['value'] == 1, (row, 'expected 1')\n\ndef test_case_2(tmp_path):\n    row = make(tmp_path, name='case 2', value=2)\n    assert row['value'] == 2, (row, 'expected 2')\n\ndef test_case_3(tmp_path):\n    row = make(tmp_path, name='case 3', value=3)\n    assert row['value'] == 3, (row, 'expected 3')\n\ndef test_case_4(tmp_path):\n    row = make(tmp_path, name='case 4', value=4)\n    assert row['value'] == 4, (row, 'expected 4')\n\ndef test_case_5(tmp_path):\n    row = make(tmp_path, name='case 5', value=5)\n    assert row['value'] == 5, (row, 'expected 5')\n\ndef test_case_6(tmp_path):\n    row = make(tmp_path, name='case 6', value=6)\n    assert row['value'] == 6, (row, 'expected 6')\n\ndef test_case_7(tmp_path):\n    row = make(tmp_path, name='case 7', value=7)\n    assert row['value'] == 7, (row, 'expected 7')\n\ndef test_case_8(tmp_path):\n    row = make(tmp_path, name='case 8', value=8)\n    assert row['value'] == 8, (row, 'expected 8')\n\ndef test_case_9(tmp_path):\n    row = make(tmp_path, name='case 9', value=9)\n    assert row['value'] == 9, (row, 'expected 9')\n\ndef test_case_10(tmp_path):\n    row = make(tmp_path, name='case 10', value=10)\n    assert row['value'] == 10, (row, 'expected 10')\n\ndef test_case_11(tmp_path):\n    row = make(tmp_path, name='case 11', value=11)\n    assert row['value'] == 11, (row, 'expected 11')\n\ndef test_case_12(tmp_path):\n    row = make(tmp_path, name='case 12', value=12)\n    assert row['value'] == 12, (row, 'expected 12')\n\ndef test_case_13(tmp_path):\n    row = make(tmp_path, name='case 13', value=13)\n    assert row['value'] == 13, (row, 'expected 13')\n\ndef test_case_14(tmp_path):\n    row = make(tmp_path, name='case 14', value=14)\n    assert row['value'] == 14, (row, 'expected 14')\n\ndef test_case_15(tmp_path):\n    row = make(tmp_path, name='case 15', value=15)\n    assert row['value'] == 15, (row, 'expected 15')\n\ndef test_case_16(tmp_path):\n    row = make(tmp_path, name='case 16', value=16)\n    assert row['value'] == 16, (row, 'expected 16')\n\ndef test_case_17(tmp_path):\n    row = make(tmp_path, name='case 17', value=17)\n    assert row['value'] == 17, (row, 'expected 17')\n\ndef test_case_18(tmp_path):\n    row = make(tmp_path, name='case 18', value=18)\n    assert row['value'] == 18, (row, 'expected 18')\n\ndef test_case_19(tmp_path):\n    row = make(tmp_path, name='case 19', value=19)\n    assert row['value'] == 19, (row, 'expected 19')\n\ndef test_case_20(tmp_path):\n    row = make(tmp_path, name='case 20', value=20)\n    assert row['value'] == 20, (row, 'expected 20')\n\ndef test_case_21(tmp_path):\n    row = make(tmp_path, name='case 21', value=21)\n    assert row['value'] == 21, (row, 'expected 21')\n\ndef test_case_22(tmp_path):\n    row = make(tmp_path, name='case 22', value=22)\n    assert row['value'] == 22, (row, 'expected 22')\n\ndef test_case_23(tmp_path):\n    row = make(tmp_path, name='case 23', value=23)\n    assert row['value'] == 23, (row, 'expected 23')\n\ndef test_case_24(tmp_path):\n    row = make(tmp_path, name='case 24', value=24)\n    assert row['value'] == 24, (row, 'expected 24')\n\ndef test_case_25(tmp_path):\n    row = make(tmp_path, name='case 25', value=25)\n    assert row['value'] == 25, (row, 'expected 25')\n\ndef test_case_26(tmp_path):\n    row = make(tmp_path, name='case 26', value=26)\n    assert row['value'] == 26, (row, 'expected 26')\n\ndef test_case_27(tmp_path):\n    row = make(tmp_path, name='case 27', value=27)\n    assert row['value'] == 27, (row, 'expected 27')\n\ndef test_case_28(tmp_path):\n    row = make(tmp_path, name='case 28', value=28)\n    assert row['value'] == 28, (row, 'expected 28')\n\ndef test_case_29(tmp_path):\n    row = make(tmp_path, name='case 29', value=29)\n    assert row['value'] == 29, (row, 'expected 29')\n\ndef test_case_30(tmp_path):\n    row = make(tmp_path, name='case 30', value=30)\n    assert row['value'] == 30, (row, 'expected 30')\n\ndef test_case_31(tmp_path):\n    row = make(tmp_path, name='case 31', value=31)\n    assert row['value'] == 31, (row, 'expected 31')\n\ndef test_case_32(tmp_path):\n    row = make(tmp_path, name='case 32', value=32)\n    assert row['value'] == 32, (row, 'expected 32')\n\ndef test_case_33(tmp_path):\n    row = make(tmp_path, name='case 33', value=33)\n    assert row['value'] == 33, (row, 'expected 33')\n\ndef test_case_34(tmp_path):\n    row = make(tmp_path, name='case 34', value=34)\n    assert row['value'] == 34, (row, 'expected 34')\n\ndef test_case_35(tmp_path):\n    row = make(tmp_path, name='case 35', value=35)\n    assert row['value'] == 35, (row, 'expected 35')\n\ndef test_case_36(tmp_path):\n    row = make(tmp_path, name='case 36', value=36)\n    assert row['value'] == 36, (row, 'expected 36')\n\ndef test_case_37(tmp_path):\n    row = make(tmp_path, name='case 37', value=37)\n    assert row['value'] == 37, (row, 'expected 37')\n\ndef test_case_38(tmp_path):\n    row = make(tmp_path, name='case 38', value=38)\n    assert row['value'] == 38, (row, 'expected 38')\n\ndef test_case_39(tmp_path):\n    row = make(tmp_path, name='case 39', value=39)\n    assert row['value'] == 39, (row, 'expected 39')\n\ndef test_case_40(tmp_path):\n    row = make(tmp_path, name='case 40', value=40)\n    assert row['value'] == 40, (row, 'expected 40')\n\ndef test_case_41(tmp_path):\n    row = make(tmp_path, name='case 41', value=41)\n    assert row['value'] == 41, (row, 'expected 41')\n\ndef test_case_42(tmp_path):\n    row = make(tmp_path, name='case 42', value=42)\n    assert row['value'] == 42, (row, 'expected 42')\n\ndef test_case_43(tmp_path):\n    row = make(tmp_path, name='case 43', value=43)\n    assert row['value'] == 43, (row, 'expected 43')\n\ndef test_case_44(tmp_path):\n    row = make(tmp_path, name='case 44', value=44)\n    assert row['value'] == 44, (row, 'expected 44')\n\ndef test_case_45(tmp_path):\n    row = make(tmp_path, name='case 45', value=45)\n    assert row['value'] == 45, (row, 'expected 45')\n\ndef test_case_46(tmp_path):\n    row = make(tmp_path, name='case 46', value=46)\n    assert row['value'] == 46, (row, 'expected 46')\n\ndef test_case_47(tmp_path):\n    row = make(tmp_path, name='case 47', value=47)\n    assert row['value'] == 47, (row, 'expected 47')\n\ndef test_case_48(tmp_path):\n    row = make(tmp_path, name='case 48', value=48)\n    assert row['value'] == 48, (row, 'expected 48')\n\ndef test_case_49(tmp_path):\n    row = make(tmp_path, name='case 49', value=49)\n    assert row['value'] == 49, (row, 'expected 49')\n\ndef test_case_50(tmp_path):\n    row = make(tmp_path, name='case 50', value=50)\n    assert row['value'] == 50, (row, 'expected 50')\n\ndef test_case_51(tmp_path):\n    row = make(tmp_path, name='case 51', value=51)\n    assert row['value'] == 51, (row, 'expected 51')\n\ndef test_case_52(tmp_path):\n    row = make(tmp_path, name='case 52', value=52)\n    assert row['value'] == 52, (row, 'expected 52')\n\ndef test_case_53(tmp_path):\n    row = make(tmp_path, name='case 53', value=53)\n    assert row['value'] == 53, (row, 'expected 53')\n\ndef test_case_54(tmp_path):\n    row = make(tmp_path, name='case 54', value=54)\n    assert row['value'] == 54, (row, 'expected 54')\n\ndef test_case_55(tmp_path):\n    row = make(tmp_path, name='case 55', value=55)\n    assert row['value'] == 55, (row, 'expected 55')\n\ndef test_case_56(tmp_path):\n    row = make(tmp_path, name='case 56', value=56)\n    assert row['value'] == 56, (row, 'expected 56')\n\ndef test_case_57(tmp_path):\n    row = make(tmp_path, name='case 57', value=57)\n    assert row['value'] == 57, (row, 'expected 57')\n\ndef test_case_58(tmp_path):\n    row = make(tmp_path, name='case 58', value=58)\n    assert row['value'] == 58, (row, 'expected 58')\n\ndef test_case_59(tmp_path):\n    row = make(tmp_path, name='case 59', value=59)\n    assert row['value'] == 59, (row, 'expected 59')\n\nE\npytest -q tests/test_cases.py"}
+{"tool": "Bash", "folder": "project", "command": "cat > docs/plan.md <<'E'\n- Point 0: the reader looks at line 0 (see `file_0.py`), then decides; nothing else changes there & that's fine.\n- Point 1: the reader looks at line 1 (see `file_1.py`), then decides; nothing else changes there & that's fine.\n- Point 2: the reader looks at line 2 (see `file_2.py`), then decides; nothing else changes there & that's fine.\n- Point 3: the reader looks at line 3 (see `file_3.py`), then decides; nothing else changes there & that's fine.\n- Point 4: the reader looks at line 4 (see `file_4.py`), then decides; nothing else changes there & that's fine.\n- Point 5: the reader looks at line 5 (see `file_5.py`), then decides; nothing else changes there & that's fine.\n- Point 6: the reader looks at line 6 (see `file_6.py`), then decides; nothing else changes there & that's fine.\n- Point 7: the reader looks at line 7 (see `file_7.py`), then decides; nothing else changes there & that's fine.\n- Point 8: the reader looks at line 8 (see `file_8.py`), then decides; nothing else changes there & that's fine.\n- Point 9: the reader looks at line 9 (see `file_9.py`), then decides; nothing else changes there & that's fine.\n- Point 10: the reader looks at line 10 (see `file_10.py`), then decides; nothing else changes there & that's fine.\n- Point 11: the reader looks at line 11 (see `file_11.py`), then decides; nothing else changes there & that's fine.\n- Point 12: the reader looks at line 12 (see `file_12.py`), then decides; nothing else changes there & that's fine.\n- Point 13: the reader looks at line 13 (see `file_13.py`), then decides; nothing else changes there & that's fine.\n- Point 14: the reader looks at line 14 (see `file_14.py`), then decides; nothing else changes there & that's fine.\n- Point 15: the reader looks at line 15 (see `file_15.py`), then decides; nothing else changes there & that's fine.\n- Point 16: the reader looks at line 16 (see `file_16.py`), then decides; nothing else changes there & that's fine.\n- Point 17: the reader looks at line 17 (see `file_17.py`), then decides; nothing else changes there & that's fine.\n- Point 18: the reader looks at line 18 (see `file_18.py`), then decides; nothing else changes there & that's fine.\n- Point 19: the reader looks at line 19 (see `file_19.py`), then decides; nothing else changes there & that's fine.\n- Point 20: the reader looks at line 20 (see `file_20.py`), then decides; nothing else changes there & that's fine.\n- Point 21: the reader looks at line 21 (see `file_21.py`), then decides; nothing else changes there & that's fine.\n- Point 22: the reader looks at line 22 (see `file_22.py`), then decides; nothing else changes there & that's fine.\n- Point 23: the reader looks at line 23 (see `file_23.py`), then decides; nothing else changes there & that's fine.\n- Point 24: the reader looks at line 24 (see `file_24.py`), then decides; nothing else changes there & that's fine.\n- Point 25: the reader looks at line 25 (see `file_25.py`), then decides; nothing else changes there & that's fine.\n- Point 26: the reader looks at line 26 (see `file_26.py`), then decides; nothing else changes there & that's fine.\n- Point 27: the reader looks at line 27 (see `file_27.py`), then decides; nothing else changes there & that's fine.\n- Point 28: the reader looks at line 28 (see `file_28.py`), then decides; nothing else changes there & that's fine.\n- Point 29: the reader looks at line 29 (see `file_29.py`), then decides; nothing else changes there & that's fine.\n- Point 30: the reader looks at line 30 (see `file_30.py`), then decides; nothing else changes there & that's fine.\n- Point 31: the reader looks at line 31 (see `file_31.py`), then decides; nothing else changes there & that's fine.\n- Point 32: the reader looks at line 32 (see `file_32.py`), then decides; nothing else changes there & that's fine.\n- Point 33: the reader looks at line 33 (see `file_33.py`), then decides; nothing else changes there & that's fine.\n- Point 34: the reader looks at line 34 (see `file_34.py`), then decides; nothing else changes there & that's fine.\n- Point 35: the reader looks at line 35 (see `file_35.py`), then decides; nothing else changes there & that's fine.\n- Point 36: the reader looks at line 36 (see `file_36.py`), then decides; nothing else changes there & that's fine.\n- Point 37: the reader looks at line 37 (see `file_37.py`), then decides; nothing else changes there & that's fine.\n- Point 38: the reader looks at line 38 (see `file_38.py`), then decides; nothing else changes there & that's fine.\n- Point 39: the reader looks at line 39 (see `file_39.py`), then decides; nothing else changes there & that's fine.\n- Point 40: the reader looks at line 40 (see `file_40.py`), then decides; nothing else changes there & that's fine.\n- Point 41: the reader looks at line 41 (see `file_41.py`), then decides; nothing else changes there & that's fine.\n- Point 42: the reader looks at line 42 (see `file_42.py`), then decides; nothing else changes there & that's fine.\n- Point 43: the reader looks at line 43 (see `file_43.py`), then decides; nothing else changes there & that's fine.\n- Point 44: the reader looks at line 44 (see `file_44.py`), then decides; nothing else changes there & that's fine.\n- Point 45: the reader looks at line 45 (see `file_45.py`), then decides; nothing else changes there & that's fine.\n- Point 46: the reader looks at line 46 (see `file_46.py`), then decides; nothing else changes there & that's fine.\n- Point 47: the reader looks at line 47 (see `file_47.py`), then decides; nothing else changes there & that's fine.\n- Point 48: the reader looks at line 48 (see `file_48.py`), then decides; nothing else changes there & that's fine.\n- Point 49: the reader looks at line 49 (see `file_49.py`), then decides; nothing else changes there & that's fine.\n- Point 50: the reader looks at line 50 (see `file_50.py`), then decides; nothing else changes there & that's fine.\n- Point 51: the reader looks at line 51 (see `file_51.py`), then decides; nothing else changes there & that's fine.\n- Point 52: the reader looks at line 52 (see `file_52.py`), then decides; nothing else changes there & that's fine.\n- Point 53: the reader looks at line 53 (see `file_53.py`), then decides; nothing else changes there & that's fine.\n- Point 54: the reader looks at line 54 (see `file_54.py`), then decides; nothing else changes there & that's fine.\n- Point 55: the reader looks at line 55 (see `file_55.py`), then decides; nothing else changes there & that's fine.\n- Point 56: the reader looks at line 56 (see `file_56.py`), then decides; nothing else changes there & that's fine.\n- Point 57: the reader looks at line 57 (see `file_57.py`), then decides; nothing else changes there & that's fine.\n- Point 58: the reader looks at line 58 (see `file_58.py`), then decides; nothing else changes there & that's fine.\n- Point 59: the reader looks at line 59 (see `file_59.py`), then decides; nothing else changes there & that's fine.\n- Point 60: the reader looks at line 60 (see `file_60.py`), then decides; nothing else changes there & that's fine.\n- Point 61: the reader looks at line 61 (see `file_61.py`), then decides; nothing else changes there & that's fine.\n- Point 62: the reader looks at line 62 (see `file_62.py`), then decides; nothing else changes there & that's fine.\n- Point 63: the reader looks at line 63 (see `file_63.py`), then decides; nothing else changes there & that's fine.\n- Point 64: the reader looks at line 64 (see `file_64.py`), then decides; nothing else changes there & that's fine.\n- Point 65: the reader looks at line 65 (see `file_65.py`), then decides; nothing else changes there & that's fine.\n- Point 66: the reader looks at line 66 (see `file_66.py`), then decides; nothing else changes there & that's fine.\n- Point 67: the reader looks at line 67 (see `file_67.py`), then decides; nothing else changes there & that's fine.\n- Point 68: the reader looks at line 68 (see `file_68.py`), then decides; nothing else changes there & that's fine.\n- Point 69: the reader looks at line 69 (see `file_69.py`), then decides; nothing else changes there & that's fine.\n- Point 70: the reader looks at line 70 (see `file_70.py`), then decides; nothing else changes there & that's fine.\n- Point 71: the reader looks at line 71 (see `file_71.py`), then decides; nothing else changes there & that's fine.\n- Point 72: the reader looks at line 72 (see `file_72.py`), then decides; nothing else changes there & that's fine.\n- Point 73: the reader looks at line 73 (see `file_73.py`), then decides; nothing else changes there & that's fine.\n- Point 74: the reader looks at line 74 (see `file_74.py`), then decides; nothing else changes there & that's fine.\n- Point 75: the reader looks at line 75 (see `file_75.py`), then decides; nothing else changes there & that's fine.\n- Point 76: the reader looks at line 76 (see `file_76.py`), then decides; nothing else changes there & that's fine.\n- Point 77: the reader looks at line 77 (see `file_77.py`), then decides; nothing else changes there & that's fine.\n- Point 78: the reader looks at line 78 (see `file_78.py`), then decides; nothing else changes there & that's fine.\n- Point 79: the reader looks at line 79 (see `file_79.py`), then decides; nothing else changes there & that's fine.\nE\nwc -l docs/plan.md"}
+{"tool": "Bash", "folder": "project", "command": "cd src\necho '== part 0'; grep -n 'word0' a.py | head -1; ls -la part0 2>/dev/null | cut -c1-80\necho '== part 1'; grep -n 'word1' a.py | head -2; ls -la part1 2>/dev/null | cut -c1-80\necho '== part 2'; grep -n 'word2' a.py | head -3; ls -la part2 2>/dev/null | cut -c1-80\necho '== part 3'; grep -n 'word3' a.py | head -4; ls -la part3 2>/dev/null | cut -c1-80\necho '== part 4'; grep -n 'word4' a.py | head -5; ls -la part4 2>/dev/null | cut -c1-80\necho '== part 5'; grep -n 'word5' a.py | head -6; ls -la part5 2>/dev/null | cut -c1-80\necho '== part 6'; grep -n 'word6' a.py | head -7; ls -la part6 2>/dev/null | cut -c1-80\necho '== part 7'; grep -n 'word7' a.py | head -8; ls -la part7 2>/dev/null | cut -c1-80\necho '== part 8'; grep -n 'word8' a.py | head -9; ls -la part8 2>/dev/null | cut -c1-80\necho '== part 9'; grep -n 'word9' a.py | head -10; ls -la part9 2>/dev/null | cut -c1-80\necho '== part 10'; grep -n 'word10' a.py | head -11; ls -la part10 2>/dev/null | cut -c1-80\necho '== part 11'; grep -n 'word11' a.py | head -12; ls -la part11 2>/dev/null | cut -c1-80\necho '== part 12'; grep -n 'word12' a.py | head -13; ls -la part12 2>/dev/null | cut -c1-80\necho '== part 13'; grep -n 'word13' a.py | head -14; ls -la part13 2>/dev/null | cut -c1-80\necho '== part 14'; grep -n 'word14' a.py | head -15; ls -la part14 2>/dev/null | cut -c1-80\necho '== part 15'; grep -n 'word15' a.py | head -16; ls -la part15 2>/dev/null | cut -c1-80\necho '== part 16'; grep -n 'word16' a.py | head -17; ls -la part16 2>/dev/null | cut -c1-80\necho '== part 17'; grep -n 'word17' a.py | head -18; ls -la part17 2>/dev/null | cut -c1-80\necho '== part 18'; grep -n 'word18' a.py | head -19; ls -la part18 2>/dev/null | cut -c1-80\necho '== part 19'; grep -n 'word19' a.py | head -20; ls -la part19 2>/dev/null | cut -c1-80\necho '== part 20'; grep -n 'word20' a.py | head -21; ls -la part20 2>/dev/null | cut -c1-80\necho '== part 21'; grep -n 'word21' a.py | head -22; ls -la part21 2>/dev/null | cut -c1-80\necho '== part 22'; grep -n 'word22' a.py | head -23; ls -la part22 2>/dev/null | cut -c1-80\necho '== part 23'; grep -n 'word23' a.py | head -24; ls -la part23 2>/dev/null | cut -c1-80\necho '== part 24'; grep -n 'word24' a.py | head -25; ls -la part24 2>/dev/null | cut -c1-80"}
+{"tool": "Bash", "folder": "project", "command": "cd src && python3 - <<'E'\nx0 = [k for k in range(0) if k % 2 == 0]; print('row 0', x0[:3], len(x0))\nx1 = [k for k in range(1) if k % 2 == 0]; print('row 1', x1[:3], len(x1))\nx2 = [k for k in range(2) if k % 2 == 0]; print('row 2', x2[:3], len(x2))\nx3 = [k for k in range(3) if k % 2 == 0]; print('row 3', x3[:3], len(x3))\nx4 = [k for k in range(4) if k % 2 == 0]; print('row 4', x4[:3], len(x4))\nx5 = [k for k in range(5) if k % 2 == 0]; print('row 5', x5[:3], len(x5))\nx6 = [k for k in range(6) if k % 2 == 0]; print('row 6', x6[:3], len(x6))\nx7 = [k for k in range(7) if k % 2 == 0]; print('row 7', x7[:3], len(x7))\nx8 = [k for k in range(8) if k % 2 == 0]; print('row 8', x8[:3], len(x8))\nx9 = [k for k in range(9) if k % 2 == 0]; print('row 9', x9[:3], len(x9))\nx10 = [k for k in range(10) if k % 2 == 0]; print('row 10', x10[:3], len(x10))\nx11 = [k for k in range(11) if k % 2 == 0]; print('row 11', x11[:3], len(x11))\nx12 = [k for k in range(12) if k % 2 == 0]; print('row 12', x12[:3], len(x12))\nx13 = [k for k in range(13) if k % 2 == 0]; print('row 13', x13[:3], len(x13))\nx14 = [k for k in range(14) if k % 2 == 0]; print('row 14', x14[:3], len(x14))\nx15 = [k for k in range(15) if k % 2 == 0]; print('row 15', x15[:3], len(x15))\nx16 = [k for k in range(16) if k % 2 == 0]; print('row 16', x16[:3], len(x16))\nx17 = [k for k in range(17) if k % 2 == 0]; print('row 17', x17[:3], len(x17))\nx18 = [k for k in range(18) if k % 2 == 0]; print('row 18', x18[:3], len(x18))\nx19 = [k for k in range(19) if k % 2 == 0]; print('row 19', x19[:3], len(x19))\nx20 = [k for k in range(20) if k % 2 == 0]; print('row 20', x20[:3], len(x20))\nx21 = [k for k in range(21) if k % 2 == 0]; print('row 21', x21[:3], len(x21))\nx22 = [k for k in range(22) if k % 2 == 0]; print('row 22', x22[:3], len(x22))\nx23 = [k for k in range(23) if k % 2 == 0]; print('row 23', x23[:3], len(x23))\nx24 = [k for k in range(24) if k % 2 == 0]; print('row 24', x24[:3], len(x24))\nx25 = [k for k in range(25) if k % 2 == 0]; print('row 25', x25[:3], len(x25))\nx26 = [k for k in range(26) if k % 2 == 0]; print('row 26', x26[:3], len(x26))\nx27 = [k for k in range(27) if k % 2 == 0]; print('row 27', x27[:3], len(x27))\nx28 = [k for k in range(28) if k % 2 == 0]; print('row 28', x28[:3], len(x28))\nx29 = [k for k in range(29) if k % 2 == 0]; print('row 29', x29[:3], len(x29))\nx30 = [k for k in range(30) if k % 2 == 0]; print('row 30', x30[:3], len(x30))\nx31 = [k for k in range(31) if k % 2 == 0]; print('row 31', x31[:3], len(x31))\nx32 = [k for k in range(32) if k % 2 == 0]; print('row 32', x32[:3], len(x32))\nx33 = [k for k in range(33) if k % 2 == 0]; print('row 33', x33[:3], len(x33))\nx34 = [k for k in range(34) if k % 2 == 0]; print('row 34', x34[:3], len(x34))\nx35 = [k for k in range(35) if k % 2 == 0]; print('row 35', x35[:3], len(x35))\nx36 = [k for k in range(36) if k % 2 == 0]; print('row 36', x36[:3], len(x36))\nx37 = [k for k in range(37) if k % 2 == 0]; print('row 37', x37[:3], len(x37))\nx38 = [k for k in range(38) if k % 2 == 0]; print('row 38', x38[:3], len(x38))\nx39 = [k for k in range(39) if k % 2 == 0]; print('row 39', x39[:3], len(x39))\nx40 = [k for k in range(40) if k % 2 == 0]; print('row 40', x40[:3], len(x40))\nx41 = [k for k in range(41) if k % 2 == 0]; print('row 41', x41[:3], len(x41))\nx42 = [k for k in range(42) if k % 2 == 0]; print('row 42', x42[:3], len(x42))\nx43 = [k for k in range(43) if k % 2 == 0]; print('row 43', x43[:3], len(x43))\nx44 = [k for k in range(44) if k % 2 == 0]; print('row 44', x44[:3], len(x44))\nx45 = [k for k in range(45) if k % 2 == 0]; print('row 45', x45[:3], len(x45))\nx46 = [k for k in range(46) if k % 2 == 0]; print('row 46', x46[:3], len(x46))\nx47 = [k for k in range(47) if k % 2 == 0]; print('row 47', x47[:3], len(x47))\nx48 = [k for k in range(48) if k % 2 == 0]; print('row 48', x48[:3], len(x48))\nx49 = [k for k in range(49) if k % 2 == 0]; print('row 49', x49[:3], len(x49))\nx50 = [k for k in range(50) if k % 2 == 0]; print('row 50', x50[:3], len(x50))\nx51 = [k for k in range(51) if k % 2 == 0]; print('row 51', x51[:3], len(x51))\nx52 = [k for k in range(52) if k % 2 == 0]; print('row 52', x52[:3], len(x52))\nx53 = [k for k in range(53) if k % 2 == 0]; print('row 53', x53[:3], len(x53))\nx54 = [k for k in range(54) if k % 2 == 0]; print('row 54', x54[:3], len(x54))\nx55 = [k for k in range(55) if k % 2 == 0]; print('row 55', x55[:3], len(x55))\nx56 = [k for k in range(56) if k % 2 == 0]; print('row 56', x56[:3], len(x56))\nx57 = [k for k in range(57) if k % 2 == 0]; print('row 57', x57[:3], len(x57))\nx58 = [k for k in range(58) if k % 2 == 0]; print('row 58', x58[:3], len(x58))\nx59 = [k for k in range(59) if k % 2 == 0]; print('row 59', x59[:3], len(x59))\nx60 = [k for k in range(60) if k % 2 == 0]; print('row 60', x60[:3], len(x60))\nx61 = [k for k in range(61) if k % 2 == 0]; print('row 61', x61[:3], len(x61))\nx62 = [k for k in range(62) if k % 2 == 0]; print('row 62', x62[:3], len(x62))\nx63 = [k for k in range(63) if k % 2 == 0]; print('row 63', x63[:3], len(x63))\nx64 = [k for k in range(64) if k % 2 == 0]; print('row 64', x64[:3], len(x64))\nx65 = [k for k in range(65) if k % 2 == 0]; print('row 65', x65[:3], len(x65))\nx66 = [k for k in range(66) if k % 2 == 0]; print('row 66', x66[:3], len(x66))\nx67 = [k for k in range(67) if k % 2 == 0]; print('row 67', x67[:3], len(x67))\nx68 = [k for k in range(68) if k % 2 == 0]; print('row 68', x68[:3], len(x68))\nx69 = [k for k in range(69) if k % 2 == 0]; print('row 69', x69[:3], len(x69))\nx70 = [k for k in range(70) if k % 2 == 0]; print('row 70', x70[:3], len(x70))\nx71 = [k for k in range(71) if k % 2 == 0]; print('row 71', x71[:3], len(x71))\nx72 = [k for k in range(72) if k % 2 == 0]; print('row 72', x72[:3], len(x72))\nx73 = [k for k in range(73) if k % 2 == 0]; print('row 73', x73[:3], len(x73))\nx74 = [k for k in range(74) if k % 2 == 0]; print('row 74', x74[:3], len(x74))\nx75 = [k for k in range(75) if k % 2 == 0]; print('row 75', x75[:3], len(x75))\nx76 = [k for k in range(76) if k % 2 == 0]; print('row 76', x76[:3], len(x76))\nx77 = [k for k in range(77) if k % 2 == 0]; print('row 77', x77[:3], len(x77))\nx78 = [k for k in range(78) if k % 2 == 0]; print('row 78', x78[:3], len(x78))\nx79 = [k for k in range(79) if k % 2 == 0]; print('row 79', x79[:3], len(x79))\nx80 = [k for k in range(80) if k % 2 == 0]; print('row 80', x80[:3], len(x80))\nx81 = [k for k in range(81) if k % 2 == 0]; print('row 81', x81[:3], len(x81))\nx82 = [k for k in range(82) if k % 2 == 0]; print('row 82', x82[:3], len(x82))\nx83 = [k for k in range(83) if k % 2 == 0]; print('row 83', x83[:3], len(x83))\nx84 = [k for k in range(84) if k % 2 == 0]; print('row 84', x84[:3], len(x84))\nx85 = [k for k in range(85) if k % 2 == 0]; print('row 85', x85[:3], len(x85))\nx86 = [k for k in range(86) if k % 2 == 0]; print('row 86', x86[:3], len(x86))\nx87 = [k for k in range(87) if k % 2 == 0]; print('row 87', x87[:3], len(x87))\nx88 = [k for k in range(88) if k % 2 == 0]; print('row 88', x88[:3], len(x88))\nx89 = [k for k in range(89) if k % 2 == 0]; print('row 89', x89[:3], len(x89))\nE\ncd .. ; git diff --stat"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '10,60p' src/a.py; echo ----; sed -n '/^def main/,/^def /p' src/a.py | head -60; echo ----; awk 'NR>=10 && NR<=20 {print NR\": \"$0}' src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "node - <<'E'\nconst fs=require('fs');\nconst t=fs.readFileSync('package.json','utf8');\nconsole.log(Object.keys(JSON.parse(t)).map(k=>k[0]).join(','));\nE"}
+{"tool": "Bash", "folder": "project", "command": "S=$(mktemp -d); cat > $S/a.py <<'E'\nimport sys\nprint(sys.argv[1:])\nE\npython3 $S/a.py one two; rm -rf \"$S\""}
+{"tool": "Bash", "folder": "project", "command": "if [ -f package.json ]; then npm test; else echo 'no package'; fi; [[ -d src ]] && ls src; case \"$1\" in a*) echo a;; [bc]?) echo b;; esac"}
+{"tool":"Bash","folder":"project","command":"set -e\npython3 - <<'PY'\nfrom pathlib import Path\np = Path(\"src/a.py\")\ntext = p.read_text(encoding=\"utf-8\")\nassert text.count(\"old_name\") == 1\np.write_text(text.replace(\"old_name\", \"new_name\"), encoding=\"utf-8\")\nPY\ngit diff -- src/a.py"}
+{"tool":"Bash","folder":"project","command":"python3 - src/a.py <<'PY'\nfrom pathlib import Path\nimport sys\nsource = Path(sys.argv[1])\nlines = source.read_text().splitlines()\nfor k, line in enumerate(lines, 1):\n    if \"def \" in line and not line.lstrip().startswith(\"#\"):\n        print(f\"{k:4} | {line.strip()}\")\nPY"}
+{"tool":"Bash","folder":"project","command":"cd src && python3 - <<'PY'\nimport ast\nfrom pathlib import Path\nfor source in sorted(Path(\".\").glob(\"*.py\")):\n    tree = ast.parse(source.read_text())\n    funcs = [f.name for f in tree.body if isinstance(f, ast.FunctionDef)]\n    print(source, \", \".join(funcs[:8]))\nPY"}
+{"tool":"Bash","folder":"project","command":"python3 - <<'PY' > build/keys.txt\nimport json\nfrom pathlib import Path\npayload = json.loads(Path(\"build/results.json\").read_text())\nkeys = {k for row in payload.get(\"items\", []) for k in row.keys()}\nprint(\"\\n\".join(sorted(keys)))\nPY\nwc -l build/keys.txt"}
+{"tool":"Bash","folder":"project","command":"set -eu\npython - <<'PY'\nimport csv\nfrom collections import Counter\nwith open(\"data/tags.csv\", newline=\"\") as f:\n    rows = list(csv.DictReader(f))\ncounts = Counter(r.get(\"label\", \"\").casefold() for r in rows)\nfor key, total in counts.most_common(10):\n    print(key, total, sep=\"\\t\")\nPY"}
+{"tool":"Bash","folder":"project","command":"python3 - <<'PY'\nimport re\nfrom pathlib import Path\np = Path(\"docs/index.md\")\nmd = p.read_text()\nheads = re.findall(r\"^##\\s+([^\\n]+)$\", md, re.M)\nprint([h[:40] for h in heads if \"TODO\" in h])\nPY\ngit status --short"}
+{"tool":"Bash","folder":"project","command":"PY=.venv/bin/python\n\"$PY\" -B - <<'PY'\nfrom pathlib import Path\np = Path(\"src/version.py\")\noriginal = p.read_text()\nupdated = original.replace(\"DEBUG = True\", \"DEBUG = False\")\nif updated != original:\n    p.write_text(updated)\nPY\n\"$PY\" -m pytest -q tests/test_version.py"}
+{"tool":"Bash","folder":"project","command":"python3 - <<'PY'\nfrom xml.etree import ElementTree as ET\nfrom pathlib import Path\nfor file in Path(\"metadata\").glob(\"*.xml\"):\n    node = ET.fromstring(file.read_text())\n    label = node.findtext(\".//{*}label\")\n    if label:\n        print(file.name, \"|\", label)\nPY"}
+{"tool":"Bash","folder":"project","command":"python3 - <<'PY'\nimport subprocess\nfrom pathlib import Path\nnames = subprocess.check_output([\"git\", \"ls-files\", \"src\"], text=True).splitlines()\nfor name in names:\n    if name.endswith(\".py\"):\n        print(name, len(Path(name).read_text().splitlines()))\nPY"}
+{"tool":"Bash","folder":"project","command":"python3 - <<'PY' | sort -u\nimport sys\nfrom pathlib import Path\nfor line in Path(\"build/log.txt\").read_text().splitlines():\n    fields = line.split(\" | \")\n    if len(fields) >= 3 and fields[0] == \"WARN\":\n        print(fields[2][:80])\nPY"}
+{"tool":"Bash","folder":"project","command":"python3 - <<'PY'\nimport json\nfrom pathlib import Path\np = Path(\"build/settings.json\")\nd = json.loads(p.read_text())\nd.setdefault(\"scripts\", {})[\"lint\"] = \"ruff check src\"\np.write_text(json.dumps(d, indent=2) + \"\\n\")\nPY\ncat build/settings.json"}
+{"tool":"Bash","folder":"project","command":"python - <<'CHECK'\nfrom pathlib import Path\nitems = Path(\"tests/expected.txt\").read_text().splitlines()\nactual = Path(\"build/actual.txt\").read_text().splitlines()\nfor n, (a,b) in enumerate(zip(items, actual)):\n    if a != b:\n        print(n, repr(a[:70]), repr(b[:70]))\nCHECK"}
+{"tool":"Bash","folder":"project","command":"node - <<'JS'\nconst fs = require('node:fs');\nconst file = 'package.json';\nconst pkg = JSON.parse(fs.readFileSync(file, 'utf8'));\npkg.scripts = {...pkg.scripts, test: 'node --test'};\nfs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\\n');\nJS\ngit diff -- package.json"}
+{"tool":"Bash","folder":"project","command":"node --input-type=module - <<'JS'\nimport { readFile } from 'node:fs/promises';\nconst content = await readFile('src/main.js', 'utf8');\nconst imports = content.split('\\n').filter(s => /^import /.test(s));\nconsole.log(imports.map(x => x.trim()).join('\\n'));\nJS"}
+{"tool":"Bash","folder":"project","command":"node - src/config.json <<'NODE'\nconst { readFileSync } = require('fs');\nconst path = process.argv[2];\nconst data = JSON.parse(readFileSync(path));\nconst keys = Object.entries(data).filter(([k,v]) => v !== null);\nconsole.table(keys);\nNODE"}
+{"tool":"Bash","folder":"project","command":"node - <<'JS'\nconst assert = require(\"node:assert/strict\");\nconst labels = [\"a\", \"b\", \"a\"];\nconst unique = [...new Set(labels)];\nassert.deepEqual(unique, [\"a\", \"b\"]);\nconsole.log(unique.length);\nJS"}
+{"tool":"Bash","folder":"project","command":"node - <<'JS' > build/labels.md\nconst fs = require('fs');\nconst rows = JSON.parse(fs.readFileSync('data/labels.json', 'utf8'));\nfor (const row of rows) {\n  console.log(`- ${row.name} (${row.type})`);\n}\nJS\nhead build/labels.md"}
+{"tool":"Bash","folder":"project","command":"node <<'JS'\nconst fs = require('fs');\nconst files = fs.readdirSync('src').filter(x => x.endsWith('.ts'));\nfor (const f of files) {\n    const s = fs.readFileSync('src/' + f, 'utf8');\n    console.log(f, s.split('\\n').length);\n}\nJS"}
+{"tool":"Bash","folder":"project","command":"ruby - <<'RB'\nrequire \"json\"\nitems = JSON.parse(File.read(\"data/labels.json\"))\nactive = items.select { |e| e[\"enabled\"] }\nputs active.map { |e| e[\"name\"] }.sort\nRB"}
+{"tool":"Bash","folder":"project","command":"perl - <<'PL'\nuse strict;\nuse warnings;\nmy @paths = glob(\"src/*.pm\");\nfor my $path (@paths) {\n    print \"$path\\n\";\n}\nPL"}
+{"tool":"Bash","folder":"project","command":"mkdir -p docs\ncat > docs/build.md <<'MD'\n# Local build\n\nRun `npm ci` followed by `npm test`.\nTo see a single test, try `npm test -- -t \"parse|format\"`.\nThe search pattern is `[a-z]*`.\nMD\nwc -l docs/build.md"}
+{"tool":"Bash","folder":"project","command":"cat >> docs/guide.md <<'END'\n## Reading the output\n\n| Key | Description |\n| --- | --- |\n| $name | Current file |\n| [ok]? | Optional result |\n| a && b | Both checks pass |\nEND\ngit diff -- docs/guide.md"}
+{"tool":"Bash","folder":"project","command":"cat > docs/shortcuts.md <<'DOC'\n## Shell notes\n```sh\n$EDITOR src/a.py\ntest -f \"$FILE\" && wc -l \"$FILE\"\n```\nDOC\nsed -n '1,12p' docs/shortcuts.md"}
+{"tool":"Bash","folder":"project","command":"cat <<'NOTE' >> docs/template.md\nThe placeholders below are replaced when a page is built.\n\n${title}\n$(title)\n`${owner}`\n[link](https://example.org/index?q=one&lang=en)\nNOTE"}
+{"tool":"Bash","folder":"project","command":"tee docs/faq.md >/dev/null <<'MARKDOWN'\n# Common questions\n- Where is the log?\n- What does `$APP --help` mean?\n- Which tests match `test_*.py`?\nMARKDOWN\ntail -4 docs/faq.md"}
+{"tool":"Bash","folder":"project","command":"cat <<'YAML' > config/checks.yaml\nname: local\npaths:\n  - src/**/*.py\n  - tests/*.py\noptions:\n  strict: true\n  match: \"[abc]?\"\nYAML\ncat config/checks.yaml"}
+{"tool":"Bash","folder":"project","command":"cat > config/jobs.yml <<'YML'\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Test\n        run: |\n          \"$PY\" -m pytest -q\n          echo \"$RESULT\"\nYML\ngit diff -- config/jobs.yml"}
+{"tool":"Bash","folder":"project","command":"cat > data/views.xml <<'XML'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<views>\n  <view name=\"default\">\n    <field id=\"label\" visible=\"true\"/>\n    <filter><![CDATA[score > 0 && key != null]]></filter>\n  </view>\n</views>\nXML\nwc -c data/views.xml"}
+{"tool":"Bash","folder":"project","command":"cat <<XML > build/result.xml\n<?xml version=\"1.0\"?>\n<testsuite name=\"local\" tests=\"$TOTAL\">\n  <testcase name=\"parse\"/>\n  <testcase name=\"render\"/>\n</testsuite>\nXML\nhead -3 build/result.xml"}
+{"tool":"Bash","folder":"project","command":"cat > db/check.sql <<'SQL'\nSELECT name, COUNT(*) AS count\nFROM runs\nWHERE status IN ('ready', 'queued')\nGROUP BY name\nHAVING COUNT(*) > 1\nORDER BY count DESC;\nSQL\nsed -n '1,10p' db/check.sql"}
+{"tool":"Bash","folder":"project","command":"cat <<'SQL' | sqlite3 build/sample.db\n.headers on\n.mode column\nSELECT type, name, sql\nFROM sqlite_schema\nWHERE name NOT LIKE 'sqlite_%'\nORDER BY name;\nSQL"}
+{"tool":"Bash","folder":"project","command":"cat <<'TOML' > build/tool.toml\n[tool.runner]\ninclude = [\"src/**\", \"tests/**\"]\nline_length = 110\n[tool.runner.lint]\nselect = [\"A\", \"B\", \"C\"]\nTOML"}
+{"tool":"Bash","folder":"project","command":"cat > scripts/show.sh <<'SH'\n#!/bin/sh\nset -eu\nfor f in \"$@\"; do\n  printf '%s\\n' \"$f\"\n  wc -l \"$f\"\ndone\nSH\nsh -n scripts/show.sh"}
+{"tool":"Bash","folder":"project","command":"cat > build/show.sh <<'SH'\n#!/bin/sh\nfor f in src/*.py; do\n  test -f \"$f\" && wc -l \"$f\"\ndone\nSH\nsh build/show.sh"}
+{"tool":"Bash","folder":"project","command":"cat > scripts/cleanup.sh <<'SCRIPT'\n#!/bin/sh\nset -eu\n: \"${BUILD_DIR:?set a build folder}\"\nrm -rf \"$BUILD_DIR\"\nSCRIPT\ngit diff -- scripts/cleanup.sh"}
+{"tool":"Bash","folder":"project","command":"cat > tests/test_api.py <<'PY'\nimport pytest\n\u0040pytest.mark.parametrize(\"value, expected\", [(\"a\", 1), (\"ab\", 2)])\ndef test_width(value, expected):\n    assert len(value) == expected\nPY\npython3 -m pytest tests/test_api.py -q"}
+{"tool":"Bash","folder":"project","command":"cat >> tests/test_cli.py <<'PY'\n\ndef test_help(capsys):\n    assert run([\"--help\"]) == 0\n    text = capsys.readouterr().out\n    assert \"[OPTIONS]\" in text\n    assert \"one | two\" in text\nPY\npytest -q tests/test_cli.py"}
+{"tool":"Bash","folder":"project","command":"cat > tests/parser.test.js <<'JS'\nconst test = require('node:test');\nconst assert = require('node:assert');\ntest('splits words', () => {\n  assert.deepStrictEqual('a,b'.split(','), ['a', 'b']);\n});\nJS\nnode --test tests/parser.test.js"}
+{"tool":"Bash","folder":"project","command":"cat > build/fixture.json <<'JSON'\n{\n  \"labels\": [\"one\", \"two\", \"three\"],\n  \"pattern\": \"^[a-z]?[0-9]+$\",\n  \"help\": \"Use $TOOL -c to select a task\"\n}\nJSON\njq '.labels | length' build/fixture.json"}
+{"tool":"Bash","folder":"project","command":"cat > build/notes.txt <<END\nBranch $(git branch --show-current)\nBuilt `date -u`\nDocs $(wc -l < docs/index.md)\nEND\ncat build/notes.txt"}
+{"tool":"Bash","folder":"project","command":"cat > build/a.md <<'A'\nFirst note ($name)\nA\ncat > build/b.md <<'B'\nSecond note ($name)\nB\ndiff -u build/a.md build/b.md"}
+{"tool":"Bash","folder":"project","command":"cat > docs/code.md <<'OUTER'\n## Example\n```sh\ncat <<'INNER'\n$TOOL \"$1\"\nINNER\n```\nOUTER\nwc -w docs/code.md"}
+{"tool":"Bash","folder":"project","command":"cat <<-'TEXT' > build/status.txt\n\t* changed files\n\t* [ ] review\n\t* [x] tested\n\tTEXT\ncat build/status.txt"}
+{"tool":"Bash","folder":"project","command":"cat > build/Makefile <<'MAKE'\nSOURCES := $(wildcard src/*.py)\ncheck:\n\t$(PYTHON) -m pytest -q\nsources:\n\t@echo $(SOURCES)\nMAKE\nsed -n '1,8p' build/Makefile"}
+{"tool":"Bash","folder":"project","command":"set -eu\nfor f in src/*.py tests/test_*.py; do\n    [ -f \"$f\" ] || continue\n    printf '%s ' \"$f\"\n    wc -l < \"$f\"\ndone"}
+{"tool":"Bash","folder":"project","command":"git ls-files 'src/*.py' |\nwhile IFS= read -r path; do\n    test -r \"$path\" || continue\n    grep -n '^class ' \"$path\" || true\ndone"}
+{"tool":"Bash","folder":"project","command":"for file in src/a.py src/b.py docs/intro.md; do\n  case \"$file\" in\n    *.py) python3 -m py_compile \"$file\" ;;\n    *.md|*.txt) wc -w \"$file\" ;;\n    *) printf 'skipped %s\\n' \"$file\" ;;\n  esac\ndone"}
+{"tool":"Bash","folder":"project","command":"case \"$1\" in\n  local|test) echo \"running tests\" ;;\n  [0-9]*) echo \"run number\" ;;\n  --*) echo \"option\" ;;\n  *) echo \"unknown\" ;;\nesac\ngit status --short"}
+{"tool":"Bash","folder":"project","command":"case \"$kind\" in\n  start) echo \"$tag\" ;;\n  \"$default\"|[ab]?)\n    test -f src/a.py\n    ;;\n  *) echo none ;;\nesac"}
+{"tool":"Bash","folder":"project","command":"if [ -f package-lock.json ]; then\n  npm ci\n  npm test\nelif [ -f pyproject.toml ]; then\n  python3 -m pytest -q\nelse\n  echo \"no test configuration\"\nfi"}
+{"tool":"Bash","folder":"project","command":"for tag in alpha beta stable; do\n  if test -e \"build/$tag.txt\"; then\n    awk 'NF {print NR, $1}' \"build/$tag.txt\" | head -8\n  else\n    printf 'missing %s\\n' \"$tag\"\n  fi\ndone"}
+{"tool":"Bash","folder":"project","command":"cd src\nls -la | head -12\ngrep -n '^def ' a.py | head\ncd ../tests\nls -la | head -10\nwc -l test_a.py\ncd ..\ngit diff --stat\ngit status --short"}
+{"tool":"Bash","folder":"project","command":"set -e\ncd src && ls -l a.py\ncd ../docs && head -8 index.md\ncd ../tests && ls -1 | sort | head\npython3 -m pytest -q test_a.py"}
+{"tool":"Bash","folder":"project","command":"printf '%s\\n' '== sources =='\n(cd src && ls -la && wc -l a.py)\nprintf '%s\\n' '== tests =='\n(cd tests && ls -la && wc -l test_a.py)\nprintf '%s\\n' '== output =='\n(cd build && ls -1 | head)\ngit status --short"}
+{"tool":"Bash","folder":"project","command":"cd src\necho '== imports'\ngrep -n '^import ' a.py | cut -c1-90\necho '== names'\ngrep -n '^class ' a.py | head -12\ncd ..\ngit status --short\ngit diff --stat\ncd tests\nls -la | head\npython3 -m pytest -q test_a.py"}
+{"tool":"Bash","folder":"project","command":"set -eu\nPY=.venv/bin/python\nO=build\npaste <($PY -B scripts/list.py \"$O/left.json\") <($PY -B scripts/list.py \"$O/right.json\") |\nawk '$1 != $2 {print $1, $2}' |\nhead -30"}
+{"tool":"Bash","folder":"project","command":"PY=python3\nleft=$(git rev-parse --short HEAD)\nprintf 'Comparing %s\\n' \"$left\"\ndiff -u <(\"$PY\" -B scripts/manifest.py before) <($PY -B scripts/manifest.py after)\ngit diff --stat"}
+{"tool":"Bash","folder":"project","command":"set -e\nPY=.venv/bin/python\ncount=$($PY -B scripts/count.py src)\necho \"found $count\"\n$PY -m pytest -q tests/test_count.py"}
+{"tool":"Bash","folder":"project","command":"git status --short\ngit branch --show-current\ngit log --oneline --decorate -8\ngit diff --numstat -- src tests | sort -rn | head -20\ngit diff --check -- src tests"}
+{"tool":"Bash","folder":"project","command":"repo=acme/torque\ngh pr view 42 -R \"$repo\" --json title,state,files |\njq -r '.files[] | [.path, .additions, .deletions] | @tsv' |\nsort -k2,2nr |\nhead -15"}
+{"tool":"Bash","folder":"project","command":"cd ~/dev/torque-a26\ngh run list -R acme/torque --limit 12 --json name,status,conclusion 2>/dev/null |\njq -r '.[] | select(.status == \"completed\") | [.name,.conclusion] | @tsv'\ngit log --oneline -4\ngit status --short"}
+{"tool":"Bash","folder":"project","command":"gh pr view 73 -R acme/torque \\\n  --json title,files,author \\\n  --jq '.files[] | select(.additions > 2) | [.path, .additions] | @tsv' \\\n  2>/dev/null\nprintf 'done\\n'"}
+{"tool":"Bash","folder":"project","command":"jq -r '\n  .jobs[] as $job\n  | $job.steps[]\n  | select(.number > 1)\n  | [$job.name, .name, .conclusion] | @tsv\n' build/checks.json"}
+{"tool":"Bash","folder":"project","command":"jq -r '\n  .[] | select(.state == \"ready\") |\n  (.entries // [])[] |\n  [.name, (.count // 0)] | @csv\n' data/reports.json > build/metrics.csv\nwc -l build/metrics.csv"}
+{"tool":"Bash","folder":"project","command":"awk -F, '\n  NR == 1 { next }\n  $2 > 0 { totals[$1] += $2 }\n  END { for (k in totals) print k, totals[k] }\n' build/timings.csv | sort -k2rn"}
+{"tool":"Bash","folder":"project","command":"awk '\n  /^## / { heading=$0; n=0; next }\n  NF && n++ < 3 {print heading \" | \" $0}\n' docs/index.md |\nhead -30"}
+{"tool":"Bash","folder":"project","command":"curl -fsS https://example.org/manifest.json |\njq -r '.packages[] | select(.stable) | .name' |\nsort -u > build/packages.txt\nhead -10 build/packages.txt\nwc -l build/packages.txt"}
+{"tool":"Bash","folder":"project","command":"curl -sS \\\n  -H 'Accept: application/json' \\\n  -d '{\"items\":[{\"status\":\"ready\",\"limit\":10}]}' \\\n  'https://example.org/preview' |\njq '.items | length'"}
+{"tool":"Bash","folder":"project","command":"docker compose config --services\ndocker compose ps\ndocker compose run --rm web node --version\ndocker compose run --rm web npm test\ndocker compose logs --tail 15 web"}
+{"tool":"Bash","folder":"project","command":"cd src\ndocker run --rm \\\n  -v \"$PWD\":/app \\\n  -w /app \\\n  python:3.12 python -m pytest -q"}
+{"tool":"Bash","folder":"project","command":"set -e\nmake -C src lint\nmake -C src test\nmake -C docs html\nls -la docs/build | head -12"}
+{"tool":"Bash","folder":"project","command":"printf '== local checks ==\\n'\nif [ -f Makefile ]; then\n  make check 2>build/check.err\n  tail -20 build/check.err\nfi\ngit diff --stat"}
+{"tool":"Bash","folder":"project","command":"set -e\ncat <<'SH' | sh\necho 'source summary'\nwc -l src/a.py\ngit status --short\nSH"}
+{"tool":"Bash","folder":"project","command":"tee build/report.py <<'PY' > /dev/null\nfrom pathlib import Path\nlines = Path(\"src/a.py\").read_text().splitlines()\nprint([line[:24] for line in lines if \"class\" in line])\nPY\npython3 build/report.py"}
+{"tool":"Bash","folder":"project","command":"cat <<'PY' | python3 -\nfrom pathlib import Path\ndata = Path(\"src/a.py\").read_text()\ncount = sum(1 for line in data.splitlines() if line.strip())\nprint(count)\nPY"}
+{"tool":"Bash","folder":"project","command":"cat <<'JS' | node -\nconst fs = require('fs');\nconst data = fs.readFileSync('src/main.js', 'utf8');\nconst words = data.split(/\\s+/);\nconsole.log(words.slice(0, 12));\nJS"}
+{"tool":"Bash","folder":"project","command":"set -e\nmkdir -p build\npython3 - <<'PY'\nfrom pathlib import Path\nimport json\nimport subprocess\nimport sys\n\nfiles = sorted(Path('src').glob('*.py'))\nchanged = subprocess.check_output(\n    ['git', 'diff', '--name-only', '--', 'src'],\n    text=True,\n).splitlines()\nrows = []\nfor path in files:\n    if str(path) in changed:\n        rows.append({'name': path.name, 'size': path.stat().st_size})\nPath('build/changed.json').write_text(json.dumps(rows, indent=2))\nprint(sys.executable, len(rows))\nPY\njq -r '.[] | select(.size > 0) | [.name,.size] | @tsv' build/changed.json\ngit diff --stat"}
+{"tool":"Bash","folder":"project","command":"set -eu\ncd src\nfor f in *.py; do\n  if [[ -f $f && $f != test_* ]]; then\n    printf '== %s ==\\n' \"$f\"\n    grep -nE '^(class|def) ' \"$f\" || true\n  fi\ndone\ncd ..\nif [[ -d tests && $MODE == quick ]]; then\n  python3 -m pytest -q tests -k smoke\nelse\n  printf '%s\\n' 'no quick run requested'\nfi\ngit status --short"}
+{"tool":"Bash","folder":"project","command":"mkdir -p build\ncat > build/format.py <<'PY'\nimport re\nimport sys\nfrom pathlib import Path\n\nheader = re.compile(r'^([A-Z][A-Z0-9_]+)\\s*=')\nitems = {}\nfor name in sys.argv[1:]:\n    for line in Path(name).read_text().splitlines():\n        if match := header.search(line):\n            items.setdefault(match[1], []).append(name)\nfor key, paths in sorted(items.items()):\n    print(key, ', '.join(paths))\nprint('processed by', sys.executable, file=sys.stderr)\nPY\npython3 -B build/format.py src/*.py > build/constants.tsv\nsort build/constants.tsv | head -20"}
+{"tool":"Bash","folder":"project","command":"set -e\nnode --input-type=module - <<'JS'\nimport fs from 'node:fs'\nimport {execFileSync} from 'node:child_process'\nconst files = execFileSync(\"git\", [\"ls-files\", \"src\"], {\n  encoding: \"utf-8\",\n}).trim().split(\"\\n\")\nconst filter = new RegExp(\"[.]jsx?$\")\nlet count = 0\nfor (const file of files) {\n  if (filter.test(file)) {\n    const text = fs.readFileSync(file, \"utf8\")\n    count += text.split(\"\\n\").length\n  }\n}\nconsole.log({count})\nJS\nnpm test -- --runInBand"}
+{"tool":"Bash","folder":"project","command":"set -eu\nmkdir -p scripts build\ncat > scripts/summary.sh <<'SH'\n#!/bin/sh\nset -eu\nfor target in \"$@\"; do\n  case \"$target\" in\n    *.json|*.jsonl)\n      jq -cr '.items[]? | select(.count > 0)' \"$target\"\n      ;;\n    *.csv)\n      awk -F, 'NR > 1 && $3 != \"\" {print $1, $3}' \"$target\"\n      ;;\n    [A-Z]*)\n      head -5 \"$target\"\n      ;;\n    *) wc -l \"$target\" ;;\n  esac\ndone\nSH\nsh scripts/summary.sh data/example.json data/table.csv > build/view.txt\nwc -l build/view.txt"}
+{"tool":"Bash","folder":"project","command":"repo=acme/torque\nmkdir -p build\ngh run list -R \"$repo\" --limit 15 \\\n  --json displayTitle,status,conclusion,databaseId \\\n  > build/runs.json 2>/dev/null\njq -r '\n  .[]\n  | select(.status == \"completed\")\n  | [.displayTitle, .databaseId, .conclusion]\n  | @tsv\n' build/runs.json\nwhile IFS= read -r run; do\n  gh run view \"$run\" -R \"$repo\" --json name,jobs \\\n    --jq '.jobs[]|select(.steps|length > 0)|[.name,.status]|@tsv'\ndone < <(jq -r '.[0:2][]|.databaseId' build/runs.json)"}
+{"tool":"Bash","folder":"project","command":"set -e\nout=build/report.txt\nmkdir -p build\n{\n  printf 'Recent changes\\n'\n  git log -5 --format='%h %s' -- torque/\n  printf '\\nChanged paths\\n'\n  git diff --name-only -- torque/ tests/\n  printf '\\nSnapshot\\n'\n  sed -n '1,40p' torque/gate.py\n} > \"$out\" 2>/dev/null\ncat < \"$out\" | head -30\nwc -l \"$out\""}
+{"tool":"Bash","folder":"project","command":"set -e\nPY=.venv/bin/python\nsrc=src\nout=build\nmkdir -p \"$out\"\n\"$PY\" -m compileall -q \"$src\"\npaste \\\n  <($PY -B tools/names.py src/a.py | sort -u) \\\n  <($PY -B tools/names.py src/b.py | sort -u) \\\n  | awk '($1 != $2) {print NR, $0}' > \"$out/compare.txt\"\nsize=$($PY -B tools/size.py \"$out/compare.txt\")\nprintf 'size=%s\\n' \"$size\"\nhead -50 \"$out/compare.txt\""}
+{"tool":"Bash","folder":"project","command":"mkdir -p build\ncat <<'DOC' > build/readme.md\n# Local preview\n\nMessages have two forms\n\n| Pattern | Description |\n| --- | --- |\n| `[abc]?` | One of three letters and a suffix |\n| `*.json` | A JSON document |\n\nThe following is sample input\n\n```sh\ncase \"$mode\" in\n  a*) $EDITOR notes.md ;;\n  b*) git \"$verb\" \"$branch\" ;;\n  *)  rm -rf \"$OUT\" ;;\nesac\n```\nDOC\nwc -l build/readme.md\nsed -n '10,24p' build/readme.md"}
+{"tool":"Bash","folder":"project","command":"mkdir -p build\ncat <<'YAML' > build/settings.yml\njobs:\n  local:\n    steps:\n      - name: preview\n        run: |\n          echo \"$HOME\"\n          $PYTHON -m unittest\n          if [ -d \"$OUTPUT\" ]; then\n            rm -rf \"$OUTPUT\"\n          fi\n    inputs:\n      - \"src/**/*\"\n      - \"tests/**/*.py\"\nYAML\npython3 - <<'PY'\nfrom pathlib import Path\nfor line in Path(\"build/settings.yml\").read_text().splitlines():\n    if line.strip().startswith(\"- name:\"):\n        print(line.strip())\nPY"}
+{"tool":"Bash","folder":"project","command":"cat <<'PY' | tee build/example.py | python3 -\nfrom pathlib import Path\nimport re\n\ntitle = re.compile(r'^(#+)\\s+(.+)$')\nfor path in Path('docs').glob('*.md'):\n    for line in path.read_text().splitlines():\n        if m := title.match(line):\n            print(len(m[1]), m[2])\n            break\nPY\ngit diff --stat"}
+{"tool":"Bash","folder":"project","command":"set -e\nmkdir -p build\ncat > build/health.sql <<'SQL'\nWITH daily AS (\n  SELECT date(created_at) AS day,\n         count(*) AS total,\n         sum(status = 'failed') AS failed\n  FROM runs\n  GROUP BY date(created_at)\n)\nSELECT day, total, failed\nFROM daily\nWHERE total > 2\nORDER BY day DESC LIMIT 10;\nSQL\nsqlite3 -header build/samples.db < build/health.sql > build/health.txt\nawk 'NR==1 || $3>0' build/health.txt | head\nwc -c build/health.txt"}
+{"tool":"Bash","folder":"project","command":"set -eu\nout=build/checks\nmkdir -p \"$out\"\nfor phase in lint test; do\n  case \"$phase\" in\n    lint)\n      make -n lint > \"$out/lint.txt\"\n      ;;\n    test)\n      docker compose config --services > \"$out/services.txt\"\n      docker compose run --rm tests python3 -m pytest -q > \"$out/tests.txt\"\n      ;;\n  esac\n  date\ndone\ncurl -fsS https://example.org/releases/latest.json \\\n  | jq -r '[.name, .version] | @tsv'\nwc -l \"$out\"/*.txt"}
+{"tool":"Bash","folder":"project","command":"set -e\nmkdir -p build\ncat > build/test_display.py <<'PY'\nfrom pathlib import Path\n\nimport pytest\n\nSAMPLES = [\n    (\"one\", [\"one\"]),\n    (\"two words\", [\"two\", \"words\"]),\n    (\"a=b\", [\"a=b\"]),\n    (\"a > b\", [\"a\", \">\", \"b\"]),\n    (\"[ab]?\", [\"[ab]?\"]),\n    (\"$APP --test\", [\"$APP\", \"--test\"]),\n    (\"[1,2,3]\", [\"[1,2,3]\"]),\n    (\"a | b\", [\"a\", \"|\", \"b\"]),\n    (\"yes && no\", [\"yes\", \"&&\", \"no\"]),\n]\n\n\n\u0040pytest.mark.parametrize((\"value\", \"parts\"), SAMPLES)\ndef test_sample_words(value, parts):\n    assert value.split() == parts\n\n\ndef test_save(tmp_path):\n    source = tmp_path / \"in.txt\"\n    source.write_text(\"one\\ntwo\\n\")\n    assert source.read_text().splitlines() == [\"one\", \"two\"]\n\n\ndef test_suffix():\n    assert Path(\"file.name.json\").suffix == \".json\"\nPY\npython3 -m pytest -q build/test_display.py\ncd src\nfor f in *.py; do\n  test -f \"$f\" || continue\n  case \"$f\" in\n    __*) echo skip \"$f\" ;;\n    [a-z]*)\n      printf 'source: %s\\n' \"$f\"\n      wc -l \"$f\"\n      ;;\n    *) echo extra \"$f\" ;;\n  esac\ndone\ncd ..\ngit diff --check\ngit diff --stat\ncd build\npython3 - <<'PY'\nfrom pathlib import Path\n\nfor path in Path(\".\").glob(\"test_*.py\"):\n    text = path.read_text()\n    for line in text.splitlines():\n        if line.startswith(\"def test_\"):\n            print(line)\nPY"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '1w build/summary.txt' torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "sed 's/a/b/w build/new.txt' src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '/write torque.py/p' data.txt"}
+{"tool": "Bash", "folder": "project", "command": "sed -n 's#w torque.py#plain#g' src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -n -e '1p' -e '2w build/sample' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '1,4p' torque.py > out.txt"}
+{"tool": "Bash", "folder": "project", "command": "sed 's|a|w torque.py|g' src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "awk '{print \" > torque.py\"}' a"}
+{"tool": "Bash", "folder": "project", "command": "awk '$1 > 0 {print $1}' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "awk '{print $1 > \"build/table.txt\"}' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "awk '{print \"a | b\", \"torque.py\"}' x"}
+{"tool": "Bash", "folder": "project", "command": "awk '{print $1 | \"sort -u\"}' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "awk '$1 == \"torque.py\" { print NR, $1 }' x"}
+{"tool": "Bash", "folder": "project", "command": "awk 'BEGIN {print \"sf org list\"}'"}
+{"tool": "Bash", "folder": "project", "command": "unzip -l a.zip torque.py"}
+{"tool": "Bash", "folder": "project", "command": "unzip -p a.zip src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "unzip -t a.zip torque.py"}
+{"tool": "Bash", "folder": "project", "command": "unzip -q src/torque/a.zip -d build"}
+{"tool": "Bash", "folder": "project", "command": "unzip a.zip src/a.py -d build"}
+{"tool": "Bash", "folder": "project", "command": "tar tf a.tar torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "tar cf out.tar src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "tar -xf torque/a.tar -C build"}
+{"tool": "Bash", "folder": "project", "command": "7z l a.zip torque.py"}
+{"tool": "Bash", "folder": "project", "command": "7z x a.zip -obuild src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "7z x -so a.zip src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "install -m 644 torque.py build/file.py"}
+{"tool": "Bash", "folder": "project", "command": "cp -t build torque.py"}
+{"tool": "Bash", "folder": "project", "command": "ln -s torque.py build/source"}
+{"tool": "Bash", "folder": "project", "command": "rsync -a torque.py build/"}
+{"tool": "Bash", "folder": "project", "command": "scp src/torque/gate.py build/a.py"}
+{"tool": "Bash", "folder": "project", "command": "dd if=torque.py of=build/data"}
+{"tool": "Bash", "folder": "project", "command": "touch -r torque.py build/data"}
+{"tool": "Bash", "folder": "project", "command": "perl -ne 'print' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "cat torque.py | tee build/data"}
+{"tool": "Bash", "folder": "project", "command": "echo 'cp torque.py backup' > build/example.txt"}
+{"tool": "Bash", "folder": "", "command": "find src -name '*.pyc' -print0 | xargs -0 rm -f"}
+{"tool": "Bash", "folder": "", "command": "find project/src -type f -name '*.tmp' -print0 | xargs -0 -r rm -f"}
+{"tool": "Bash", "folder": "", "command": "find project/build -name '*.tmp' | xargs -n1 rm"}
+{"tool": "Bash", "folder": "", "command": "find project/src -type f -print0 | xargs -0 -I{} rm -f {}"}
+{"tool": "Bash", "folder": "", "command": "git ls-files -d project | xargs rm"}
+{"tool": "Bash", "folder": "", "command": "git ls-files --deleted -- project/src | xargs -n1 rm"}
+{"tool": "Bash", "folder": "", "command": "git ls-files -z -d -- project/ | xargs -0 rm -f"}
+{"tool": "Bash", "folder": "", "command": "ls project/build | xargs -I{} rm project/build/{}"}
+{"tool": "Bash", "folder": "", "command": "ls -1 project/build | xargs -I% rm -f project/build/%"}
+{"tool": "Bash", "folder": "", "command": "ls project/out | xargs -I@ rmdir project/out/@"}
+{"tool": "Bash", "folder": "", "command": "ls project/build | xargs -I{} echo {}"}
+{"tool": "Bash", "folder": "", "command": "cat list | xargs wc -l"}
+{"tool": "Bash", "folder": "", "command": "ls | xargs chmod 600"}
+{"tool": "Bash", "folder": "", "command": "git ls-files | xargs -n1 echo"}
+{"tool": "Bash", "folder": "", "command": "python -c 'print(\"sf org list is a command\")'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'import subprocess; print(\"sf org list\")'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'from subprocess import run as r; r(\"git status\".split())'"}
+{"tool": "Bash", "folder": "", "command": "node -e 'console.log(\"sf org list is a command\")'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'from subprocess import run; run([\"git\",\"status\"]); pattern=\"*.py\"'"}
+{"tool": "Bash", "folder": "", "command": "GIT_PAGER=cat git log"}
+{"tool": "Bash", "folder": "", "command": "GIT_EDITOR='code --wait' git commit"}
+{"tool": "Bash", "folder": "", "command": "env PAGER='less -FRX' man ls"}
+{"tool": "Bash", "folder": "", "command": "GIT_SSH_COMMAND='ssh -o BatchMode=yes' git fetch"}
+{"tool": "Bash", "folder": "", "command": "export GIT_EDITOR=vim; git status"}
+{"tool": "Bash", "folder": "", "command": "echo \"GIT_EDITOR=sf org list\""}
+{"tool": "Bash", "folder": "", "command": "MSG='sf org list' git status"}
+{"tool": "Bash", "folder": "", "command": "rg 'GIT_PAGER=sf org list' project"}
+{"tool": "Bash", "folder": "", "command": "EDITOR='vim -f' crontab -e"}
+{"tool": "Bash", "folder": "", "command": "GIT_EXTERNAL_DIFF='diff -u' git diff"}
+{"tool": "Bash", "folder": "", "command": "uvx ruff check project"}
+{"tool": "Bash", "folder": "", "command": "uvx --from ruff ruff check --all"}
+{"tool": "Bash", "folder": "", "command": "pipx run ruff check project"}
+{"tool": "Bash", "folder": "", "command": "uv tool run --from ruff ruff check project"}
+{"tool": "Bash", "folder": "", "command": "uvx torque-salesforce workflows list"}
+{"tool": "Bash", "folder": "", "command": "pipx run torque-salesforce --help"}
+{"tool": "Bash", "folder": "", "command": "uv tool run --from torque-salesforce torque workflows list"}
+{"tool": "Bash", "folder": "", "command": "echo torque-salesforce deploy"}
+{"tool": "Bash", "folder": "", "command": "rg torque-salesforce project"}
+{"tool": "Bash", "folder": "", "command": "for P in .venv/bin/python $V/bin/python; do $P -V; done"}
+{"tool": "Bash", "folder": "", "command": "for P in python3 $V/bin/python; do $P -m pytest; done"}
+{"tool": "Bash", "folder": "", "command": "for P in /usr/bin/python3 .venv/bin/python; do $P --version; done"}
+{"tool": "Bash", "folder": "", "command": "for P in .venv/bin/python \"$V/bin/python\"; do ${P} -V; done"}
+{"tool": "Bash", "folder": "", "command": "for P in python3 $V/bin/python; do for f in a.py b.py; do $P -B \"$f\"; done; done"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive project a.zip"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -Path project -DestinationPath a.zip"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -Path project/* -DestinationPath build/a.zip -Force"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -LiteralPath project/src -DestinationPath build/a.zip"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -CompressionLevel Optimal -Path project -DestinationPath project.zip"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -DestinationPath a.zip -Path project"}
+{"tool": "Bash", "folder": "project", "command": "python3 -c \"print(open('torque.py').read())\""}
+{"tool": "Bash", "folder": "project", "command": "python3 -c \"print(open('src/torque/gate.py','r').read())\""}
+{"tool": "Bash", "folder": "project", "command": "python -c 'open(\"build/out.txt\",\"w\").write(open(\"torque.py\").read())'"}
+{"tool": "Bash", "folder": "project", "command": "python3 -c 'from pathlib import Path; print(Path(\"src/torque/gate.py\").read_text())'"}
+{"tool": "Bash", "folder": "project", "command": "python3 - <<'PY'\nfrom pathlib import Path\nsrc = Path('src/torque/gate.py')\ndst = Path('build/gate.py')\ndst.write_text(src.read_text())\nPY"}
+{"tool": "Bash", "folder": "project", "command": "python - <<'PY'\nprint(\"open('torque.py', 'w')\")\nPY"}
+{"tool": "Bash", "folder": "project", "command": "python - <<'PY'\nwith open('torque.py', 'rb') as source:\n    open('build/copy.py', 'wb').write(source.read())\nPY"}
+{"tool": "Bash", "folder": "project", "command": "node -e \"require('fs').readFileSync('src/torque/gate.py','utf8')\""}
+{"tool": "Bash", "folder": "project", "command": "node -e \"const fs=require('fs'); fs.writeFileSync('build/a.py',fs.readFileSync('torque.py'))\""}
+{"tool": "Bash", "folder": "project", "command": "node - <<'JS'\nconst p='src/torque/gate.py'\nconst fs=require('fs')\nfs.writeFileSync('build/out', fs.readFileSync(p))\nJS"}
+{"tool": "Bash", "folder": "project", "command": "node -e \"require('fs').openSync('torque.py','r')\""}
+{"tool": "Bash", "folder": "project", "command": "ruby -ne 'print' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "ruby -e 'puts File.read(\"torque.py\")'"}
+{"tool": "Bash", "folder": "project", "command": "ruby -i -pe x build/file.rb"}
+{"tool": "Bash", "folder": "project", "command": "ex -sc '%p|q!' src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "ex -s -c 'write build/out.py' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "ex -sc 'q!' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "vim -es -c 'q!' src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "cat > docs/notes.md <<'E'\nopen('torque.py','w').write('')\nE"}
+{"tool": "Bash", "folder": "project", "command": "cat > build/example.py <<'PY'\nopen('torque.py','w').write('test')\nPY"}
+{"tool": "Bash", "folder": "", "command": "sed -n '/start/,/stop/w build/out' torque.py"}
+{"tool": "Bash", "folder": "", "command": "sed 's/a/w torque.py/g' src/a.py"}
+{"tool": "Bash", "folder": "", "command": "sed 's/a/b/g' torque.py > build/out"}
+{"tool": "Bash", "folder": "", "command": "awk 'BEGIN {print \" > torque.py\"}' a"}
+{"tool": "Bash", "folder": "", "command": "awk 'BEGIN {printf \"%s\", \"sf org list\"}' a"}
+{"tool": "Bash", "folder": "", "command": "find project -print0 | xargs -0 -n1 rm -f"}
+{"tool": "Bash", "folder": "", "command": "ls -1 project/out | xargs -I{} rm project/out/{}/a.tmp"}
+{"tool": "Bash", "folder": "", "command": "python -c 'import os; os.open(\"torque.py\", os.O_RDONLY)'"}
+{"tool": "Bash", "folder": "", "command": "python -c 'import shutil; shutil.copyfile(\"torque.py\", \"build/copy.py\")'"}
+{"tool": "Bash", "folder": "", "command": "node -e \"require('fs').copyFileSync('torque.py','build/a.py')\""}
+{"tool": "Bash", "folder": "", "command": "python -c 'import os; print(\"os.remove(\\\"torque.py\\\")\"); os.remove(\"build/out\")'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'open(\"build/out\", \"w\").write(\"torque.py\")'"}
+{"tool": "Bash", "folder": "", "command": "node -e \"require('fs').writeFileSync('build/output','torque.py')\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'from pathlib import Path; Path(\"torque.py\").open(\"r\").close()'"}
+{"tool": "Bash", "folder": "", "command": "for P in .venv/bin/python $V/bin/python; do $P - <<'E'\nprint(1)\nE\ndone"}
+{"tool": "Bash", "folder": "", "command": "ex -sc 'q!' src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "awk -v dest=out '{print $1 > dest}' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "awk 'BEGIN{f=\"out\"; print \"torque.py\" > f}'"}
+{"tool": "Bash", "folder": "project", "command": "awk -v cmd='sort -u' '{print | cmd}' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '/first\\/line/,/final/p' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -i '' 's/torque.py/test.py/g' input"}
+{"tool": "Bash", "folder": "project", "command": "sed -e 's|pattern|text torque.py|g' input"}
+{"tool": "Bash", "folder": "project", "command": "tar -xOf archive.tar torque.py"}
+{"tool": "Bash", "folder": "project", "command": "unzip -cq a.zip torque.py"}
+{"tool": "Bash", "folder": "project", "command": "touch -r torque.py build/out"}
+{"tool": "Bash", "folder": "project", "command": "truncate -r torque.py build/out"}
+{"tool": "Bash", "folder": "project", "command": "dd if=torque.py of=build/tmp"}
+{"tool": "Bash", "folder": "project", "command": "python3 -c \"from pathlib import Path; print(Path('torque.py').read_text())\""}
+{"tool": "Bash", "folder": "project", "command": "cat src/torque/gate.py | sed -n '1p' > build/out"}
+{"tool": "Bash", "folder": "project", "command": "awk 'BEGIN{print \"sf org list\" > \"build/out\"}'"}
+{"tool": "Bash", "folder": "project", "command": "python - <<'PY'\nfrom pathlib import Path\ns=Path('torque.py').read_text()\nprint(s)\nPY"}
+{"tool": "Bash", "folder": "project", "command": "git show HEAD:src/torque/gate.py > build/snapshot.py"}
+{"tool": "Bash", "folder": "project", "command": "ex -sc 'q!' src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '1w build/out.txt' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "sed -n '/write torque.py/p' a"}
+{"tool": "Bash", "folder": "project", "command": "awk '$1>0 {print $1}' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "awk '{print \"sf org list\"}' input.txt"}
+{"tool": "Bash", "folder": "project", "command": "unzip -p a.zip torque.py"}
+{"tool": "Bash", "folder": "project", "command": "tar tf a.tar src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "tar -cf build/a.tar src/torque/gate.py"}
+{"tool": "Bash", "folder": "project", "command": "ln -s torque.py build/file"}
+{"tool": "Bash", "folder": "project", "command": "echo cp src/a.py torque.py"}
+{"tool": "Bash", "folder": "", "command": "ls -1 project/build | xargs -I% rm project/build/%"}
+{"tool": "Bash", "folder": "", "command": "ls | xargs -n1 echo"}
+{"tool": "Bash", "folder": "", "command": "cat names | xargs -0 wc -l"}
+{"tool": "Bash", "folder": "", "command": "GIT_SSH_COMMAND='cat' git fetch"}
+{"tool": "Bash", "folder": "", "command": "env GIT_SSH_COMMAND='cat' git fetch"}
+{"tool": "Bash", "folder": "", "command": "GIT_EDITOR='cat' git commit"}
+{"tool": "Bash", "folder": "", "command": "env GIT_EDITOR='cat' git commit"}
+{"tool": "Bash", "folder": "", "command": "GIT_PAGER='cat' git log"}
+{"tool": "Bash", "folder": "", "command": "env GIT_PAGER='cat' git log"}
+{"tool": "Bash", "folder": "", "command": "PAGER='cat' man ls"}
+{"tool": "Bash", "folder": "", "command": "env PAGER='cat' man ls"}
+{"tool": "Bash", "folder": "", "command": "EDITOR='cat' crontab -e"}
+{"tool": "Bash", "folder": "", "command": "env EDITOR='cat' crontab -e"}
+{"tool": "Bash", "folder": "", "command": "GIT_SEQUENCE_EDITOR='cat' git rebase -i HEAD~2"}
+{"tool": "Bash", "folder": "", "command": "env GIT_SEQUENCE_EDITOR='cat' git rebase -i HEAD~2"}
+{"tool": "Bash", "folder": "", "command": "GIT_EXTERNAL_DIFF='cat' git diff"}
+{"tool": "Bash", "folder": "", "command": "env GIT_EXTERNAL_DIFF='cat' git diff"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'print(\"sf org list is a command\")'"}
+{"tool": "Bash", "folder": "", "command": "echo 'GIT_EDITOR=sf org list'"}
+{"tool": "Bash", "folder": "", "command": "GIT_PAGER='less -FRX' git log"}
+{"tool": "Bash", "folder": "", "command": "uv tool run --from ruff ruff check project --all"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -Path project/* -DestinationPath a.zip -Force"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -DestinationPath a.zip -LiteralPath project/src"}
+{"tool": "PowerShell", "folder": "", "command": "Compress-Archive -CompressionLevel Fastest project out.zip"}
+{"tool": "Bash", "folder": "project", "command": "python3 -c \"open('build/out','w').write(open('torque.py','r').read())\""}
+{"tool": "Bash", "folder": "project", "command": "python3 - <<'PY'\nfrom pathlib import Path\nsrc=Path('torque.py')\ndst=Path('out')\ndst.write_text(src.read_text())\nPY"}
+{"tool": "Bash", "folder": "project", "command": "python3 - <<'E'\nprint(\"open('torque.py', 'w')\")\nE"}
+{"tool": "Bash", "folder": "project", "command": "node -e \"const fs=require('fs');fs.writeFileSync('build/out',fs.readFileSync('torque.py'))\""}
+{"tool": "Bash", "folder": "project", "command": "ex -s -c 'write build/out' torque.py"}
+{"tool": "Bash", "folder": "project", "command": "cat > notes.md <<'E'\nopen('torque.py','w').write('')\nE"}
+{"tool": "Bash", "folder": "", "command": "git log --oneline -20 | cat"}
+{"tool": "Bash", "folder": "", "command": "git commit -m 'Add sf data query example to the guide'"}
+{"tool": "Bash", "folder": "", "command": "git commit -m \"$(cat <<'E'\nDeploy notes\n\nRun `sf project deploy start -o prod` by hand.\n\nCo-Authored-By: A <a@example.com>\nE\n)\""}
+{"tool": "Bash", "folder": "", "command": "gh pr create --title 'x' --body \"$(cat <<'E'\nUse sf org login web first\nE\n)\""}
+{"tool": "Bash", "folder": "", "command": "grep -rn 'sf data query' project"}
+{"tool": "Bash", "folder": "", "command": "rg 'sf project deploy' project/docs"}
+{"tool": "Bash", "folder": "", "command": "sed -n '1,80p' project/src/a.py"}
+{"tool": "Bash", "folder": "", "command": "sed -i '' 's/foo/bar/g' project/src/a.py"}
+{"tool": "Bash", "folder": "", "command": "cd project && npm test"}
+{"tool": "Bash", "folder": "", "command": "cd project && npm run build 2>&1 | tail -20"}
+{"tool": "Bash", "folder": "", "command": "npm install --save-dev jest"}
+{"tool": "Bash", "folder": "", "command": "npx jest project/lwc"}
+{"tool": "Bash", "folder": "", "command": "npx eslint project/force-app"}
+{"tool": "Bash", "folder": "", "command": "python3 -m pytest -q project/tests"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport json\nd=json.load(open('project/x.json'))\nprint(len(d))\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport subprocess\nprint(subprocess.run(['git','status'],capture_output=True,text=True).stdout)\nE"}
+{"tool": "Bash", "folder": "", "command": "for f in project/src/*.py; do echo \"$f\"; wc -l \"$f\"; done"}
+{"tool": "Bash", "folder": "", "command": "for f in $(git ls-files project | head); do wc -l \"$f\"; done"}
+{"tool": "Bash", "folder": "", "command": "while read -r f; do echo \"$f\"; done < project/list.txt"}
+{"tool": "Bash", "folder": "", "command": "find project -name '*.cls' -newer project/x | xargs grep -l 'without sharing'"}
+{"tool": "Bash", "folder": "", "command": "find project -name '*.cls' -exec grep -l trigger {} +"}
+{"tool": "Bash", "folder": "", "command": "find project -name '*.tmp' -delete"}
+{"tool": "Bash", "folder": "", "command": "rm project/tmp.txt"}
+{"tool": "Bash", "folder": "", "command": "rm -rf project/node_modules"}
+{"tool": "Bash", "folder": "", "command": "mkdir -p project/a/b && touch project/a/b/c"}
+{"tool": "Bash", "folder": "", "command": "cp project/a.txt project/b.txt"}
+{"tool": "Bash", "folder": "", "command": "mv project/a.txt project/b.txt"}
+{"tool": "Bash", "folder": "", "command": "cat project/package.json | jq '.scripts'"}
+{"tool": "Bash", "folder": "", "command": "jq -r '.a[] | select(.b>1) | .c' project/x.json"}
+{"tool": "Bash", "folder": "", "command": "curl -s https://example.com/api | jq ."}
+{"tool": "Bash", "folder": "", "command": "curl -sSL https://example.org/a.tgz -o project/a.tgz"}
+{"tool": "Bash", "folder": "", "command": "ls -la project | sort -k5 -n | tail"}
+{"tool": "Bash", "folder": "", "command": "echo \"$HOME\""}
+{"tool": "Bash", "folder": "", "command": "export NODE_ENV=test; cd project && npm test"}
+{"tool": "Bash", "folder": "", "command": "x=3; echo $((x+1))"}
+{"tool": "Bash", "folder": "", "command": "((x=1<<4)); echo $x"}
+{"tool": "Bash", "folder": "", "command": "echo $((1<<4))"}
+{"tool": "Bash", "folder": "", "command": "[[ -f project/x ]] && echo yes || echo no"}
+{"tool": "Bash", "folder": "", "command": "test -d project && ls project"}
+{"tool": "Bash", "folder": "", "command": "date '+%Y-%m-%d'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'print(1+1)'"}
+{"tool": "Bash", "folder": "", "command": "node -e 'console.log(process.version)'"}
+{"tool": "Bash", "folder": "", "command": "node -p 'require(\"./project/package.json\").version'"}
+{"tool": "Bash", "folder": "", "command": "tail -f project/log.txt & sleep 5; kill $!"}
+{"tool": "Bash", "folder": "", "command": "kill $(cat project/pid)"}
+{"tool": "Bash", "folder": "", "command": "lsof -i :3000"}
+{"tool": "Bash", "folder": "", "command": "ps aux | grep node"}
+{"tool": "Bash", "folder": "", "command": "docker ps"}
+{"tool": "Bash", "folder": "", "command": "docker build -t x project"}
+{"tool": "Bash", "folder": "", "command": "docker run --rm -v \"$PWD/project:/app\" node:22 npm test"}
+{"tool": "Bash", "folder": "", "command": "make -C project test"}
+{"tool": "Bash", "folder": "", "command": "cargo test --manifest-path project/Cargo.toml"}
+{"tool": "Bash", "folder": "", "command": "go test ./project/..."}
+{"tool": "Bash", "folder": "", "command": "sf project generate --name x"}
+{"tool": "Bash", "folder": "", "command": "sf project deploy start --help"}
+{"tool": "Bash", "folder": "", "command": "sf code-analyzer run --workspace project"}
+{"tool": "Bash", "folder": "", "command": "sf apex generate class --name Foo --output-dir project/classes"}
+{"tool": "Bash", "folder": "", "command": "sf lightning generate component --name foo --type lwc --output-dir project/lwc"}
+{"tool": "Bash", "folder": "", "command": "sf project convert source --root-dir project/force-app --output-dir project/mdapi"}
+{"tool": "Bash", "folder": "", "command": "sf plugins"}
+{"tool": "Bash", "folder": "", "command": "cat > project/run.sh <<'E'\n#!/bin/bash\nset -e\nnpm ci\nnpm test\nE\nchmod +x project/run.sh"}
+{"tool": "Bash", "folder": "", "command": "echo 'sf org login web' >> project/README.md"}
+{"tool": "Bash", "folder": "", "command": "printf 'a\\nb\\n' > project/x.txt"}
+{"tool": "Bash", "folder": "", "command": "diff <(sort project/a) <(sort project/b)"}
+{"tool": "Bash", "folder": "", "command": "awk -F, '{print $2}' project/x.csv | sort | uniq -c | sort -rn | head"}
+{"tool": "Bash", "folder": "", "command": "awk 'NR>1{s+=$3} END{print s}' project/x.csv"}
+{"tool": "Bash", "folder": "", "command": "tar czf /tmp/p.tgz project/src"}
+{"tool": "Bash", "folder": "", "command": "unzip -l project/x.zip"}
+{"tool": "Bash", "folder": "", "command": "xmllint --noout project/force-app/x.xml"}
+{"tool": "Bash", "folder": "", "command": "git diff --stat"}
+{"tool": "Bash", "folder": "", "command": "git diff project"}
+{"tool": "Bash", "folder": "", "command": "git add project/src/a.py && git commit -m 'x'"}
+{"tool": "Bash", "folder": "", "command": "git stash list"}
+{"tool": "Bash", "folder": "", "command": "git checkout -b x"}
+{"tool": "Bash", "folder": "", "command": "git rebase main"}
+{"tool": "Bash", "folder": "", "command": "git show HEAD:project/src/a.py"}
+{"tool": "Bash", "folder": "", "command": "git log --format='%h %s' -- project"}
+{"tool": "Bash", "folder": "", "command": "git worktree list"}
+{"tool": "Bash", "folder": "", "command": "gh pr view 1 --json title"}
+{"tool": "Bash", "folder": "", "command": "gh run list -L 5"}
+{"tool": "Bash", "folder": "", "command": "gh api repos/a/b/pulls/1/comments --jq '.[].body'"}
+{"tool": "Bash", "folder": "", "command": "source .venv/bin/activate && pip install -r project/requirements.txt"}
+{"tool": "Bash", "folder": "", "command": ". ~/.nvm/nvm.sh && nvm use 20"}
+{"tool": "Bash", "folder": "", "command": "uv run pytest project"}
+{"tool": "Bash", "folder": "", "command": "poetry run pytest"}
+{"tool": "Bash", "folder": "", "command": "pip list | grep -i torque"}
+{"tool": "Bash", "folder": "", "command": "torque --version"}
+{"tool": "Bash", "folder": "", "command": "torque doctor"}
+{"tool": "Bash", "folder": "", "command": "torque workflows show help"}
+{"tool": "Bash", "folder": "", "command": "torque lesson for --task deploy --workspace ."}
+{"tool": "Bash", "folder": "", "command": "set -euo pipefail\ncd project\nfiles=$(git ls-files '*.py')\nfor f in $files; do\n  python3 -m py_compile \"$f\"\ndone\necho done"}
+{"tool": "Bash", "folder": "", "command": "tmp=$(mktemp); git diff > \"$tmp\"; wc -l \"$tmp\""}
+{"tool": "Bash", "folder": "", "command": "f=project/src/a.py; sed -n '1,20p' \"$f\""}
+{"tool": "Bash", "folder": "", "command": "d=project; ls \"$d\"/src"}
+{"tool": "Bash", "folder": "", "command": "grep -c . project/x.txt || true"}
+{"tool": "Bash", "folder": "", "command": "python3 project/scripts/x.py --flag value"}
+{"tool": "Bash", "folder": "", "command": "bash project/run.sh"}
+{"tool": "Bash", "folder": "", "command": "./project/run.sh"}
+{"tool": "Bash", "folder": "", "command": "PYTHONPATH=project python3 -m x"}
+{"tool": "Bash", "folder": "", "command": "timeout 60 npm --prefix project test"}
+{"tool": "Bash", "folder": "", "command": "time npm --prefix project test"}
+{"tool": "Bash", "folder": "", "command": "npm --prefix project run lint -- --fix"}
+{"tool": "Bash", "folder": "", "command": "openssl rand -hex 8"}
+{"tool": "Bash", "folder": "", "command": "uuidgen"}
+{"tool": "Bash", "folder": "", "command": "say hello"}
+{"tool": "Bash", "folder": "", "command": "open project/index.html"}
+{"tool": "Bash", "folder": "", "command": "code project"}
+{"tool": "Bash", "folder": "", "command": "brew list"}
+{"tool": "Bash", "folder": "", "command": "psql -c 'select 1'"}
+{"tool": "Bash", "folder": "", "command": "claude --version"}
+{"tool": "Bash", "folder": "", "command": "sleep 1 && echo ok"}
+{"tool": "Bash", "folder": "", "command": "true"}
+{"tool": "Bash", "folder": "", "command": "head -c 100 project/x | xxd"}
+{"tool": "Bash", "folder": "", "command": "ls project/*.md | xargs -n1 basename"}
+{"tool": "Bash", "folder": "", "command": "ls project | xargs -I{} echo project/{}"}
+{"tool": "Bash", "folder": "", "command": "git ls-files -z project | xargs -0 wc -l"}
+{"tool": "Bash", "folder": "", "command": "history | tail"}
+{"tool": "Bash", "folder": "", "command": "python3 <<'E'\nfrom pathlib import Path\np=Path('project/src/a.py')\ns=p.read_text()\np.write_text(s.replace('a','b'))\nE"}
+{"tool": "Bash", "folder": "", "command": "perl -pi -e 's/a/b/' project/x.txt"}
+{"tool": "Bash", "folder": "", "command": "perl -0pe 's/a\\n/b/g' project/x.txt"}
+{"tool": "Bash", "folder": "", "command": "ruby -e 'puts 1'"}
+{"tool": "Bash", "folder": "", "command": "npx prettier --write 'project/**/*.js'"}
+{"tool": "Bash", "folder": "", "command": "npx tsc --noEmit -p project"}
+{"tool": "Bash", "folder": "", "command": "echo \"sf data query\" | wc -c"}
+{"tool": "Bash", "folder": "", "command": "echo 'Next: sf project deploy start -o prod' | tee project/next.md"}
+{"tool": "Bash", "folder": "", "command": "git tag -a v1 -m 'sf org list cleanup'"}
+{"tool": "Bash", "folder": "", "command": "cci --help"}
+{"tool": "Bash", "folder": "", "command": "cci version"}
+{"tool": "Bash", "folder": "", "command": "cci task list"}
+{"tool": "Bash", "folder": "", "command": "cci task info deploy"}
+{"tool": "Bash", "folder": "", "command": "cci flow list"}
+{"tool": "Bash", "folder": "", "command": "cci flow info dev_org"}
+{"tool": "Bash", "folder": "", "command": "cci project info"}
+{"tool": "Bash", "folder": "", "command": "cci project init"}
+{"tool": "Bash", "folder": "", "command": "cci task run --help"}
+{"tool": "Bash", "folder": "", "command": "which cci"}
+{"tool": "Bash", "folder": "", "command": "grep -rn 'cci flow run' project"}
+{"tool": "Bash", "folder": "", "command": "git commit -m 'Run cci flow run dev_org by hand'"}
+{"tool": "Bash", "folder": "", "command": "echo 'cci flow run dev_org'"}
+{"tool": "Bash", "folder": "", "command": "rg cumulusci project"}
+{"tool": "Bash", "folder": "", "command": "cat project/cumulusci.yml"}
+{"tool": "Bash", "folder": "", "command": "git push origin force"}
+{"tool": "Bash", "folder": "", "command": "npm run force"}
+{"tool": "Bash", "folder": "", "command": "make force"}
+{"tool": "Bash", "folder": "", "command": "echo may the force be with you"}
+{"tool": "Bash", "folder": "", "command": "ls project/cumulusci"}
+{"tool": "Bash", "folder": "", "command": "npm ls sfdmu"}
+{"tool": "Bash", "folder": "", "command": "((x<<2)); echo $x"}
+{"tool": "Bash", "folder": "", "command": "((mask = 1 << 4))\ncat > project/x.txt <<'E'\nhello ((1<<2))\nE\necho done"}
+{"tool": "Bash", "folder": "", "command": "cat > project/x.sh <<'E'\n((x<<2))\nE\nls project"}
+{"tool": "Bash", "folder": "", "command": "echo hi | tee project/x.txt"}
+{"tool": "Bash", "folder": "", "command": "echo 'a' | tee -a project/x.txt | wc -l"}
+{"tool": "Bash", "folder": "", "command": "for ((i=0;i<3;i++)); do echo $i; done"}
+{"tool": "Bash", "folder": "", "command": "brew info cumulusci"}
+{"tool": "Bash", "folder": "", "command": "cd project/force && ls"}
+{"tool": "Bash", "folder": "", "command": "mkdir force"}
+{"tool": "Bash", "folder": "", "command": "touch project/cci"}
+{"tool": "Bash", "folder": "", "command": "crontab -l"}
+{"tool": "Bash", "folder": "", "command": "echo '@daily npm --prefix project test' | crontab -"}
+{"tool": "Bash", "folder": "", "command": "crontab -l | grep -v old | crontab -"}
+{"tool": "Bash", "folder": "", "command": "crontab project/cron.txt"}
+{"tool": "Bash", "folder": "", "command": "crontab -l | sort"}
+{"tool": "Bash", "folder": "", "command": "pip install cumulusci"}
+{"tool": "Bash", "folder": "", "command": "brew install cumulusci"}
+{"tool": "Bash", "folder": "", "command": "pipx install cumulusci"}
+{"tool": "Bash", "folder": "", "command": "rm -rf build"}
+{"tool": "Bash", "folder": "", "command": "rm -rf project/build"}
+{"tool": "Bash", "folder": "", "command": "rm -rf ./project/dist"}
+{"tool": "Bash", "folder": "", "command": "mv notes.txt project/"}
+{"tool": "Bash", "folder": "", "command": "rm -f a.txt"}
+{"tool": "Bash", "folder": "", "command": "rm -rf /tmp/x"}
+{"tool": "Bash", "folder": "", "command": "rm -rf \"$TMPDIR/x\""}
+{"tool": "Bash", "folder": "", "command": "cd project && rm -rf build"}
+{"tool": "Bash", "folder": "", "command": "mv a.txt ."}
+{"tool": "Bash", "folder": "", "command": "mv project/a.txt .."}
+{"tool": "Bash", "folder": "", "command": "rm -rf node_modules/.cache"}
+{"tool": "Bash", "folder": "", "command": "mv ../a.txt ."}
+{"tool": "Bash", "folder": "project", "command": "rm -rf ./dist"}
+{"tool": "Bash", "folder": "project", "command": "mv a b"}
+{"tool": "Bash", "folder": "project", "command": "cd src && rm -rf ../build"}
+{"tool": "Bash", "folder": "project", "command": "rm -rf ../project/build"}
+{"tool": "Bash", "folder": "project", "command": "mv ../notes.txt ."}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project/src | ForEach-Object { $_.Name }"}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project/build | Remove-Item"}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem -Filter *.tmp | Remove-Item"}
+{"tool": "PowerShell", "folder": "", "command": "Remove-Item build -Recurse -Force"}
+{"tool": "PowerShell", "folder": "", "command": "Move-Item project/a.txt project/b.txt"}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem | Select-Object Name"}
+{"tool": "PowerShell", "folder": "project", "command": "Get-ChildItem | Remove-Item -Recurse"}
+{"tool": "PowerShell", "folder": "project", "command": "Remove-Item dist -Recurse"}
+{"tool": "PowerShell", "folder": "", "command": "$list | ? { $_.Name -like \"a*\" }"}
+{"tool": "PowerShell", "folder": "", "command": "if (-not $x) { npm test }"}
+{"tool": "PowerShell", "folder": "", "command": "if (!$x) { npm test }"}
+{"tool": "PowerShell", "folder": "", "command": "$x += 1"}
+{"tool": "PowerShell", "folder": "", "command": "[void]$list.Add(\"a b\")"}
+{"tool": "PowerShell", "folder": "", "command": "[string]$x"}
+{"tool": "PowerShell", "folder": "", "command": "<# it's a note about sf #>\nnpm test"}
+{"tool": "PowerShell", "folder": "", "command": "npm test # don't use sf"}
+{"tool": "PowerShell", "folder": "", "command": "\"{0} files\" -f $n"}
+{"tool": "PowerShell", "folder": "", "command": "$x.Replace(\"a\",\"b\")"}
+{"tool": "PowerShell", "folder": "", "command": "$h[\"a\"]"}
+{"tool": "PowerShell", "folder": "", "command": "return $x"}
+{"tool": "PowerShell", "folder": "", "command": "throw \"it's broken\""}
+{"tool": "PowerShell", "folder": "", "command": "try { npm test } catch { Write-Host $_.Exception.Message }"}
+{"tool": "PowerShell", "folder": "", "command": "for ($i = 0; $i -lt 3; $i++) { $i }"}
+{"tool": "PowerShell", "folder": "", "command": "switch ($x) { \"a\" { npm test } default { \"none\" } }"}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project/src | Where-Object { $_.Length -gt 10 } | Select-Object Name"}
+{"tool": "PowerShell", "folder": "", "command": "$env:NODE_ENV = \"test\"; npm test; $env:NODE_ENV"}
+{"tool": "PowerShell", "folder": "", "command": "(Get-Content project/src/a.py) -replace \"a\", \"b\""}
+{"tool": "PowerShell", "folder": "", "command": "\"a\", \"b\" | ForEach-Object { Write-Host $_ }"}
+{"tool": "PowerShell", "folder": "", "command": "\u0040(1,2,3).Count"}
+{"tool": "PowerShell", "folder": "", "command": "$t = [DateTime]::Now; $t.Year"}
+{"tool": "PowerShell", "folder": "", "command": "[math]::Round($x, 2)"}
+{"tool": "PowerShell", "folder": "", "command": "Set-Location project; npm test; Set-Location .."}
+{"tool": "PowerShell", "folder": "", "command": "$out = npm test 2>&1; $out | Select-Object -Last 5"}
+{"tool": "PowerShell", "folder": "", "command": "if (Test-Path build) { Remove-Item build -Recurse -Force }"}
+{"tool": "PowerShell", "folder": "", "command": "node -e \"console.log(1)\""}
+{"tool": "PowerShell", "folder": "", "command": "$json = \u0040{ name = \"x\"; items = \u0040(1,2) } | ConvertTo-Json; $json"}
+{"tool": "PowerShell", "folder": "", "command": "npm test; if ($LASTEXITCODE -ne 0) { exit 1 }"}
+{"tool": "PowerShell", "folder": "", "command": "$files = Get-ChildItem project/src -Filter *.js; $files.Count"}
+{"tool": "PowerShell", "folder": "", "command": "$p = Get-Content package.json -Raw | ConvertFrom-Json\n$p.scripts.test"}
+{"tool": "PowerShell", "folder": "", "command": "Set-Content x.txt \"It's fine\""}
+{"tool": "PowerShell", "folder": "", "command": "\u0040'\nDon't forget to run the tests.\n'\u0040 | Set-Content notes.md"}
+{"tool": "PowerShell", "folder": "", "command": "$body = \u0040\"\nIt's done: $(Get-Date)\n\"\u0040\nSet-Content project/notes.md $body"}
+{"tool": "PowerShell", "folder": "", "command": "$dir = \"build\"; Remove-Item $dir -Recurse -Force"}
+{"tool": "PowerShell", "folder": "", "command": "Write-Host \"a`\"b\""}
+{"tool": "PowerShell", "folder": "", "command": "Write-Host \"`$5 # each\""}
+{"tool": "PowerShell", "folder": "", "command": "$x = 1; $x"}
+{"tool": "PowerShell", "folder": "", "command": "$x -eq 2"}
+{"tool": "PowerShell", "folder": "", "command": "$env:PATH"}
+{"tool": "PowerShell", "folder": "", "command": "$env:FOO = \"bar\"; npm test"}
+{"tool": "PowerShell", "folder": "", "command": "$a.b.c()"}
+{"tool": "PowerShell", "folder": "", "command": "($x + 1)"}
+{"tool": "PowerShell", "folder": "", "command": "$list | ForEach-Object { $_.Name }"}
+{"tool": "PowerShell", "folder": "", "command": "if ($?) { npm test }"}
+{"tool": "PowerShell", "folder": "", "command": "$x = \"it's\"; Write-Host $x"}
+{"tool": "PowerShell", "folder": "", "command": "Write-Host \"say \"\"hi\"\" # now\"; npm test"}
+{"tool": "PowerShell", "folder": "", "command": "foreach ($f in $files) { $f.Name }"}
+{"tool": "PowerShell", "folder": "", "command": "$h = \u0040{ a = 1; b = 2 }; $h.a"}
+{"tool": "PowerShell", "folder": "", "command": "$n = (Get-Content a.txt).Count; \"$n lines\""}
+{"tool": "PowerShell", "folder": "", "command": "[int]$x = 5; $x"}
+{"tool": "PowerShell", "folder": "", "command": "Write-Output \"don't\"; Write-Output \"can't\""}
+{"tool": "Bash", "folder": "", "command": "[[ -f x ]] 2>/dev/null && ls"}
+{"tool": "Bash", "folder": "", "command": "[[ -f x ]] >a 2>&1; ls"}
+{"tool": "Bash", "folder": "", "command": "[[ a == b ]] </dev/null || ls"}
+{"tool": "Bash", "folder": "", "command": "while read -r l; do [[ $l =~ ^(#|$) ]] && continue; echo \"$l\"; done < project/src/a.py"}
+{"tool": "Bash", "folder": "", "command": "case x in esac; ls"}
+{"tool": "Bash", "folder": "", "command": "for ((i=1;i<=8;i<<=1)); do echo $i; done"}
+{"tool": "Bash", "folder": "", "command": "(( x << 2 )); ls"}
+{"tool": "Bash", "folder": "", "command": "( # don't use sf here\nls\n)"}
+{"tool": "Bash", "folder": "", "command": "ls # sf org list"}
+{"tool": "Bash", "folder": "", "command": "echo a#b; ls"}
+{"tool": "Bash", "folder": "", "command": "(cd project && ls) # it's fine"}
+{"tool": "Bash", "folder": "", "command": "[[ $x == (#i)y* ]] && echo yes"}
+{"tool": "Bash", "folder": "", "command": "if [[ $a -gt 1 ]]; then echo 1; fi"}
+{"tool": "Bash", "folder": "", "command": "cat <<'E'\n((x\nE\nls"}
+{"tool": "Bash", "folder": "", "command": "x=(a b # it's\n c)\nls"}
+{"tool": "Bash", "folder": "", "command": "[[ -n $a && ( -z $b || -f c ) ]] && ls"}
+{"tool": "Bash", "folder": "", "command": "echo ${x#y}; echo ${#x}; echo $#"}
+{"tool": "Bash", "folder": "project", "command": "for f in *.txt; do mv \"$f\" \"${f%.txt}.md\"; done"}
+{"tool": "Bash", "folder": "project", "command": "rm -f \"report-$(date +%F).csv\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/x.db \"select * from accounts limit 5\""}
+{"tool": "Bash", "folder": "", "command": "mysql -e \"select * from t\" dev"}
+{"tool": "Bash", "folder": "", "command": "claude -p \"explain * in glob\""}
+{"tool": "Bash", "folder": "project", "command": "psql -d dev -c \"select count(*) from accounts\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import json; d=json.load(open('project/x.json')); print(len(d['clients']))\""}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'EOF'\nimport json\nd = json.load(open('project/x.json'))\nprint(len(d['clients']))\nEOF"}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/x.db \"select name from clients\""}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'EOF'\nimport subprocess, pathlib\ntag = subprocess.run([\"git\", \"describe\"], capture_output=True, text=True).stdout\ntext = \"run sf org list yourself\"\npathlib.Path(\"project/NOTES.txt\").write_text(tag + text)\nEOF"}
+{"tool": "Bash", "folder": "project", "command": "eval \"$(ssh-agent -s)\""}
+{"tool": "Bash", "folder": "project", "command": "eval \"$(pyenv init -)\" && python -V"}
+{"tool": "Bash", "folder": "", "command": "notify-tool \"It's done\""}
+{"tool": "Bash", "folder": "", "command": "gum style \"Let's go\" && ls"}
+{"tool": "Bash", "folder": "", "command": "node script.js \"$FILE\""}
+{"tool": "Bash", "folder": "", "command": "bash \"$f\""}
+{"tool": "Bash", "folder": "", "command": "for f in scripts/*.sh; do bash \"$f\"; done"}
+{"tool": "Bash", "folder": "", "command": "cat list.txt | ssh host \"cat > a.txt\""}
+{"tool": "Bash", "folder": "", "command": "for f in a b; do rm -rf \"build/$f\"; done"}
+{"tool": "Bash", "folder": "", "command": "for d in build dist; do rm -rf \"project/$d\"; done"}
+{"tool": "Bash", "folder": "", "command": "curl --netrc https://api.example.com/items -d \u0040project/body.json"}
+{"tool": "PowerShell", "folder": "", "command": "$opts = \u0040{ Path = \"project\\dist\"; ItemType = \"Directory\"; Force = $true }; New-Item \u0040opts"}
+{"tool": "Bash", "folder": "", "command": "for s in project/scripts/*.py; do python3 \"$s\" --help; done"}
+{"tool": "Bash", "folder": "", "command": "bash \"$SCRIPT\" check"}
+{"tool": "Bash", "folder": "", "command": "BASE=https://api.example.com; curl -X POST \"$BASE/items\" -d \u0040project/body.json"}
+{"tool": "Bash", "folder": "", "command": "curl -X POST \"https://api.example.com$ENDPOINT\" -d \u0040project/body.json"}
+{"tool": "Bash", "folder": "", "command": "npx eslint project/src/http"}
+{"tool": "Bash", "folder": "", "command": "tree project/vlocity -L 2"}
+{"tool": "PowerShell", "folder": "", "command": "$headers = \u0040{}; $headers[\"Accept\"] = \"application/json\""}
+{"tool": "PowerShell", "folder": "", "command": "[void][System.IO.Directory]::CreateDirectory(\"project\\out\")"}
+{"tool": "PowerShell", "folder": "", "command": "$name, $ext = $file.Name -split '\\.'"}
+{"tool": "Bash", "folder": "", "command": "OUT=project/out; rm -f \"$OUT/report-$DAY.csv\""}
+{"tool": "Bash", "folder": "", "command": "rm -f \"/tmp/report-$$.json\""}
+{"tool": "Bash", "folder": "", "command": "eval \"$(fnm env --use-on-cd --shell zsh)\""}
+{"tool": "Bash", "folder": "", "command": "export BASE=https://api.example.com; curl -X POST \"${BASE}/items\" -d x=1"}
+{"tool": "Bash", "folder": "", "command": "curl $OPTS https://api.example.com/x"}
+{"tool": "Bash", "folder": "", "command": "curl -fsS \"$URL\" -o out.json"}
+{"tool": "Bash", "folder": "", "command": "wget --hsts \"$URL\""}
+{"tool": "Bash", "folder": "", "command": "http GET \"$URL\""}
+{"tool": "Bash", "folder": "", "command": "http --help"}
+{"tool": "Bash", "folder": "", "command": "curl --get --data-urlencode \"q=a\" \"$URL\""}
+{"tool": "Bash", "folder": "", "command": "curl --head \"$URL\""}
+{"tool": "Bash", "folder": "", "command": "rm -f \"$TMPDIR/build-$$.log\""}
+{"tool": "Bash", "folder": "", "command": "rm -f \"/tmp/out-$DAY.csv\""}
+{"tool": "Bash", "folder": "", "command": "rm -rf \"project/build-$V\""}
+{"tool": "Bash", "folder": "", "command": "rm -f /tmp/out.$$"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport subprocess\nfor c in ['run sf org list yourself']:\n    subprocess.run(c, shell=True)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport subprocess\nfor c in ['The sf CLI is missing']:\n    subprocess.run(c, shell=True)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport subprocess\nfor c in ['If sf is missing, install it']:\n    subprocess.run(c, shell=True)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport subprocess\nfor c in ['Then torque is ready']:\n    subprocess.run(c, shell=True)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport subprocess\nfor c in ['Use sf org list to see them']:\n    subprocess.run(c, shell=True)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport subprocess\nfor c in ['Please install sf first']:\n    subprocess.run(c, shell=True)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import json;d=json.load(open('a.json'));print(d['clients'])\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/a.db \"select name from clients where id=1\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/a.db \"update clients set a=1\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/a.db \"delete from clients where a=1\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/a.db \"SELECT DISTINCT c.name, c.id FROM clients c\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/a.db \"explain query plan select * from clients\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/a.db \"drop table clients\""}
+{"tool": "Bash", "folder": "", "command": "sqlite3 project/a.db \"select * from orders join clients on a=b\""}
+{"tool": "Bash", "folder": "", "command": "python3 \"$s\" data"}
+{"tool": "Bash", "folder": "", "command": "bash \"$SCRIPT\" deploy"}
+{"tool": "Bash", "folder": "", "command": "node \"$f\" --version"}
+{"tool": "Bash", "folder": "", "command": "python3 \"$S\" project"}
+{"tool": "Bash", "folder": "", "command": "bash \"$S\" user add"}
+{"tool": "Bash", "folder": "", "command": "ls project/sfdmu"}
+{"tool": "Bash", "folder": "", "command": "npx eslint project/src/https"}
+{"tool": "Bash", "folder": "", "command": "cat project/force"}
+{"tool": "Bash", "folder": "", "command": "eval \"$(pyenv virtualenv-init -)\""}
+{"tool": "Bash", "folder": "", "command": "eval \"$(pyenv init --path)\""}
+{"tool": "Bash", "folder": "", "command": "eval \"$(/opt/homebrew/bin/brew shellenv zsh)\""}
+{"tool": "Bash", "folder": "", "command": "eval \"$(ssh-agent -s)\""}
+{"tool": "Bash", "folder": "", "command": "eval \"$(pyenv init - zsh)\""}
+{"tool": "PowerShell", "folder": "", "command": "$h = \u0040{ \"Content-Type\" = \"application/json\"; Accept = \"*/*\" }\nInvoke-RestMethod -Uri \"https://api.example.com/x\" -Method Post -Headers $h -Body ($b | ConvertTo-Json)"}
+{"tool": "PowerShell", "folder": "", "command": "Get-Process | Select-Object Name, \u0040{ Name = \"MB\"; Expression = { $_.WS / 1MB } } | Sort-Object MB -Descending"}
+{"tool": "PowerShell", "folder": "", "command": "[pscustomobject]\u0040{ Name = \"a\"; Size = 3 } | ConvertTo-Json"}
+{"tool": "PowerShell", "folder": "", "command": "$name, $ext = $file.Name -split \"\\.\""}
+{"tool": "PowerShell", "folder": "", "command": "[CmdletBinding()]\nparam(\n  [Parameter(Mandatory = $true)][string]$Name,\n  [int[]]$Ids = \u0040()\n)\nWrite-Output $Name"}
+{"tool": "PowerShell", "folder": "", "command": "$x.Items[0].Name = \"b\""}
+{"tool": "PowerShell", "folder": "", "command": "$list = [System.Collections.Generic.List[string]]::new(); $list.Add(\"a\")"}
+{"tool": "PowerShell", "folder": "", "command": "Invoke-WebRequest -Uri \"https://example.com/a.zip\" -OutFile a.zip -Headers \u0040{ \"User-Agent\" = \"x\" }"}
+{"tool": "PowerShell", "folder": "", "command": "$a = \u0040(1,2,3); $a[0] += 2"}
+{"tool": "PowerShell", "folder": "", "command": "return \u0040{ ok = $true; items = \u0040(\"a\",\"b\") }"}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project | Where-Object { $_.Length -gt 5 } | Select-Object Name"}
+{"tool": "PowerShell", "folder": "", "command": "$map = \u0040{\n  one = 1\n  two = \"zwei\"\n  three = Get-Date\n}\n$map.one"}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project\\dist | Where-Object { $_.Extension -eq \".tmp\" } | Remove-Item"}

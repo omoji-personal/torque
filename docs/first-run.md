@@ -42,7 +42,7 @@ uv's makers and runs it; [their page](https://docs.astral.sh/uv/getting-started/
 **3. Install Torque.** This is the last release:
 
 ```sh
-uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a27/torque_salesforce-2.0.0a27-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a28/torque_salesforce-2.0.0a28-py3-none-any.whl
 ```
 
 It worked if you see `Installed 10 executables`. You only need the last one, `torque`.
@@ -74,7 +74,7 @@ and keep this window open. In a new window, type `cd torque-demo` first.
 **Already using [pipx](https://pipx.pypa.io/stable/installation/)?** Then this line replaces steps 2 and 3:
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a27/torque_salesforce-2.0.0a27-py3-none-any.whl
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a28/torque_salesforce-2.0.0a28-py3-none-any.whl
 ```
 
 If the window does not find `torque`, run `uv tool update-shell` or `pipx ensurepath`, open a new window
@@ -89,7 +89,7 @@ skip to [Review the change](#review-the-change).
 
 1. [Download the main branch ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip)
    or choose **Code > Download ZIP** on [GitHub](https://github.com/omoji-personal/torque).
-   The training files this guide uses are on `main` and in release `v2.0.0a27`.
+   The training files this guide uses are on `main` and in release `v2.0.0a28`.
 2. Extract the ZIP, for example in Downloads (on Windows a folder with a short path).
    Open the extracted `torque-main` folder containing `pyproject.toml`, `README.md` and `src`. Torque will make a second folder next to it, `torque-demo`.
 3. Use [Python 3.10 or newer](https://www.python.org/downloads/). Python 3.12 is
