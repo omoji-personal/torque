@@ -216,8 +216,10 @@ def test_doctor_reports_the_antigravity_hook_in_force_in_full_mode(firm):
 
 
 @pytest.mark.parametrize("host", ["claude", "antigravity"])
-def test_a_registered_antigravity_hook_that_cannot_run_makes_full_mode_doctor_unready(firm, tmp_path, host):
+def test_a_registered_antigravity_hook_that_cannot_run_makes_full_mode_doctor_unready(firm, tmp_path, monkeypatch, host):
     from torque import gate_antigravity as agy
+    from test_connected_start_check import with_windows_powershell
+    with_windows_powershell(monkeypatch)
     set_host(firm, host)
     missing = str(tmp_path / "moved-venv" / "python")
     (firm / ".agents" / "hooks.json").write_text(json.dumps(agy.hook_entry(missing)), encoding="utf-8")

@@ -178,6 +178,14 @@ def test_the_setup_leaves_an_unreadable_hook_file_and_says_so(connected):
     assert row["status"] == "failed" and path.read_text(encoding="utf-8") == "{ not json"
 
 
+def with_windows_powershell(monkeypatch):
+    """The offline runner's PATH holds its own tools only. Windows always has this folder on
+    PATH, and the hook's answer for a gate that cannot start comes from there."""
+    if os.name == "nt":
+        folder = os.path.join(os.environ["SYSTEMROOT"], "System32", "WindowsPowerShell", "v1.0")
+        monkeypatch.setenv("PATH", os.environ["PATH"] + os.pathsep + folder)
+
+
 def ask(root, command, call):
     return subprocess.run(command, shell=True, cwd=root / ".agents", capture_output=True, text=True, timeout=120,
                           input=json.dumps({"hookEventName": "PreToolUse", "toolCall": call, "stepIdx": 1,
@@ -194,7 +202,8 @@ def bare_python(tmp_path):
 
 
 @pytest.mark.parametrize("cause", ["no such program", "no Torque in it"])
-def test_antigravitys_hook_refuses_the_call_itself_when_the_gate_cannot_start(connected, tmp_path, cause):
+def test_antigravitys_hook_refuses_the_call_itself_when_the_gate_cannot_start(connected, tmp_path, monkeypatch, cause):
+    with_windows_powershell(monkeypatch)
     (connected / ".agents").mkdir(exist_ok=True)
     python = str(tmp_path / "moved" / "python") if cause == "no such program" else bare_python(tmp_path)
     run = ask(connected, agy.hook_command(python), {"name": "run_command", "args": {"CommandLine": "touch ran.txt"}})

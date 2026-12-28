@@ -75,6 +75,7 @@ def test_run_agent_waits_for_the_agent_and_returns_its_exit_code():
 
 @pytest.mark.skipif(os.name != "nt", reason="exec replaces the process everywhere else")
 def test_launch_starts_the_agent_as_a_child_on_windows(connected, tmp_path, monkeypatch):
+    permissions.wire_gate_hooks(connected)    # a launch tests the hook first
     monkeypatch.chdir(tmp_path)
     for key in ("TORQUE_CLIENT", "TORQUE_WORKSPACE", "TORQUE_LAUNCH"):
         monkeypatch.setenv(key, "placeholder")

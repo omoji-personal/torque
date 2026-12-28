@@ -34,8 +34,15 @@ def test_a_null_list_in_older_settings_does_not_crash_doctor(tmp_path, monkeypat
 
 
 def test_doctor_uses_the_consent_it_read(tmp_path, monkeypatch):
-    from delegated_helpers import delegated_workspace
-    root = delegated_workspace(tmp_path, monkeypatch)
+    from torque import workspace as ws
+    from torque.presence import Presence
+    root = ws.init_workspace(tmp_path / "firm", "Example firm")
+    ws.add_client(root, "Acme")
+    ws.set_ai_access(root, "connected", approval="required", presence=lambda: Presence(True, ""))
+    (root / "clients" / "acme" / "consent.json").write_text(json.dumps({
+        "schema": "torque.consent/1", "client": "acme", "status": "active", "agreed_on": "2026-09-01",
+        "reviewer": {"name": "R", "signed_off_at": "2026-09-30T10:00:00+00:00"}, "data_allowed": ["metadata"],
+        "approved_orgs": [{"alias": "a", "kind": "sandbox", "org_id_18": "00D000000000001AAA"}]}), encoding="utf-8")
     original = consent.load_consent(root, "Acme")
     reads = []
 
