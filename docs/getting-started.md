@@ -51,7 +51,7 @@ already; a restricted picklist with a description and help text; and a permissio
 A permission set deploy replaces the whole set in the org: if `Membership_Staff` already
 exists, add the entry to the full file retrieved from the org (or make a new permission set);
 any entry the file leaves out is removed.
-It retrieves the current metadata first and keeps that copy as the baseline.
+Keep the retrieved project in `clients/sample/before` as the baseline.
 
 The files need a Salesforce project. Make one in the client's folder and go into it (an older
 Salesforce CLI calls the command `sf project generate`):
@@ -132,11 +132,10 @@ torque check result dry-run.json
 torque check metadata force-app --changed-from dry-run.json
 ```
 
-The check-only deploy goes to a file, never through a pipe, which would hide its exit code.
-`check result` puts the validation on one screen. `check metadata` checks only what the
-validation reports as created or changed. The two files above pass; it would report a field
-without a grant, a missing description or help text, and a profile in the change. Fix each
-error and warning, or record why one does not apply, then validate again ([checks](checks.md)).
+Save the result directly so a pipe cannot hide the exit code. `check result` summarizes it.
+`--changed-from` checks Created, Changed and Failed components. To check for lost grants,
+also run `torque check metadata force-app --baseline ../before` with the saved copy in
+`../before`. Fix or explain each error and warning, then validate again ([checks](checks.md)).
 
 ## 5. Deploy, then check what landed
 
@@ -145,16 +144,21 @@ sf project deploy start --source-dir force-app --target-org sample-sandbox --jso
 torque check deployed --target-org sample-sandbox --changed-from deploy.json --as-permission-set Membership_Staff
 ```
 
-`check deployed` reads the org and compares each component with the source you submitted:
-`same` means everything the file specifies is in the org (containment, not byte equality);
-`different`, `unexplained-additions` and `partly-compared` are not `same`, so read the listed
-properties before calling the deploy verified ([checks](checks.md)). It also says which
-permission sets grant the new field. It does not show what a user sees. For a deploy that
-keeps a recovery snapshot, deploy through Torque instead, one component per `--metadata`:
+Here `check deployed` compares only Created and Changed components. Exit 0 confirms a read.
+Only `same` confirms the org contains what the file specifies. Review other results and the
+field grants ([checks](checks.md)). Test the user's access separately. Live tests of this
+command covered Developer Edition only.
+
+For a recovery snapshot, replace the `sf project deploy start` line above with this
+command. Deploy only once.
 
 ```sh
-torque deploy --workspace ../../.. --client sample --target-org sample-sandbox --metadata CustomField:Account.Tier__c
+torque deploy --workspace ../../.. --client sample --target-org sample-sandbox --metadata CustomField:Account.Tier__c --metadata PermissionSet:Membership_Staff
 ```
+
+After `deploy success`, run the same check as above. In place of `deploy.json`
+name the file `deploy-report.json` in the folder printed after `captured at`. If that folder
+has no such file, the job finished at once: name `underlying-result.json` there.
 
 ## 6. Test as the membership user
 
@@ -165,30 +169,30 @@ cd ../../..
 torque browser login --target-org sample-sandbox --workspace . --client sample
 ```
 
-It prints a local address; the agent opens it in its browser tab, and the command reports that
-the tab was sent to the org (event `sent`); it cannot see the tab, so the agent waits for the
-org's page and checks which user it shows. No password is typed and the sign-in address is
-never shown. A login page means the sign-in failed; a "Change Your Password" or device check
-page needs you. To test as a membership user rather than as yourself, authorize that user's
-alias in the CLI once and add `--as-alias` ([browser sign-in](browser-sign-in.md)):
+The agent opens the local address in its tab. `sent` confirms the redirect. Wait for the
+org page and check the user. A login page means sign-in failed. Password changes and device
+checks need you. To test as a membership user, authorize that user's alias once and add
+`--as-alias` ([browser sign-in](browser-sign-in.md)).
 
 ```sh
 torque browser login --target-org sample-sandbox --as-alias sample-member --workspace . --client sample
 ```
 
-Look at the page as that user, on a record someone else owns.
+As that user, open a test Account someone else owns. Change Tier, save and reopen it.
+Confirm the new value before recording the work as verified.
 
 ## 7. Record the work and what it taught
 
 ```sh
-torque session add --workspace . --client sample --summary "Tier picklist and Membership_Staff deployed to sample-sandbox" --status verified --check rendered --check read-back --as-user "membership staff user" --in-org sample-sandbox --not-covered "mobile layout" --evidence clients/sample/tier/deploy.json --learned "When: a new field on Account. Do: ship the permission set in the same deploy. Because: the field is invisible without it."
+torque session add --workspace . --client sample --summary "Tier picklist and Membership_Staff deployed to sample-sandbox" --status verified --check rendered --check live --check read-back --as-user "membership staff user" --in-org sample-sandbox --not-covered "mobile layout" --evidence clients/sample/tier/deploy.json --learned "When: a new field on Account. Do: ship the permission set in the same deploy. Because: the field is invisible without it."
 ```
 
-`--check`, `--as-user`, `--in-org` and `--not-covered` say what "verified" rests on; without them
-the command saves the record and prints a hint naming what was not stated. Use
-`--status accepted --accepted-by NAME` only when someone else said yes, and correct an earlier
-record with a new one that has `--corrects ID`. `--learned` saves a lesson with the record. When the consultant corrected the agent, add
-`--learned-from consultant`; that lesson is active at once.
+Keep `deploy.json` unchanged in place. Torque records its path and hash.
+Missing verification details cause a hint. Use `--status accepted --accepted-by NAME` only
+after someone agrees. Correct a record with `--corrects ID`.
+
+Exit 4 means the session was saved. Run only the printed `torque lesson add` command to
+retry the lesson. A consultant's correction with `--learned-from consultant` is active at once.
 
 ## 8. When a command fails
 

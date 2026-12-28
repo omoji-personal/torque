@@ -2,6 +2,8 @@
 Ids masked, client-identifying text refused in firm scope, and ordinary lesson text
 left alone. Credential-shaped test values are assembled here so that no tracked file
 holds one."""
+import re
+
 import pytest
 
 from jsc_memory import scrubber
@@ -63,8 +65,8 @@ def test_a_value_after_an_explicit_secret_label_is_refused_whatever_it_is_made_o
     assert found.refused == {"password or secret": 1}, name
     message = found.refusal("client")
     assert "password or secret" in message
-    value = text.split()[-1].strip("\"'`{}")
-    assert value[2:] not in message
+    value = re.split(r"[\s=:]+", text)[-1].strip("\"'`{}")
+    assert len(value) > 3 and value not in message and value[2:] not in message
 
 
 @pytest.mark.parametrize("text", [

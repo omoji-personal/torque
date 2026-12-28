@@ -28,8 +28,7 @@ The stable ID selects one change inside one client. `change list` discovers IDs.
 
 ## Clients and initiatives
 
-Records work the same for a client and for an internal initiative (work that is not
-for a client, such as adopting a tool). Create one with
+For an internal initiative like "Acme Plan" (slug `acme-plan`), use
 `torque initiative add NAME --workspace PATH`, then pass `--initiative SLUG` in place
 of `--client` to `context`, `session`, `handoff` and every `change` command.
 Initiatives never get client-only powers: `--org` on `change create`,
@@ -51,14 +50,14 @@ owner's approval like any command that names an org with `--target-org`.
 
 ## Session records
 
-`torque session add` appends one record. Beyond `--summary` and `--status`, it can say
-what a check rested on, so a reader does not have to dig it out of prose:
+Run `torque session add` from the workspace root. Use an existing evidence file.
+Each command adds one record with the basis for your check.
 
 ```sh
 torque session add --workspace . --client sample --status verified \
   --summary "Staff can save the preferred contact method" \
   --check rendered --as-user "staff user" --in-org sample-sandbox --not-covered "mobile layout" \
-  --evidence artifacts/run-1.txt --evidence artifacts/screenshot-notes.md
+  --evidence clients/sample/artifacts/run-1.txt
 ```
 
 | Option | Field | Meaning |
@@ -83,7 +82,7 @@ no other record. Only an earlier record can be corrected: a link (written by han
 one is named as a problem and not followed, so there is no cycle. The earlier record is never rewritten: `context`, `handoff` and
 `session list` show it as corrected (`corrected_by` in JSON), derived when records are read.
 
-Use `--resolves ID` when the earlier record was accurate and the work finished later.
+Use `--resolves ID` for later completion. Choose `--corrects` or `--resolves` for one ID, not both.
 The original file keeps its status. Readers derive `resolved_by` and drop that item from
 open counts even outside the displayed window. Correcting the resolution reopens the item
 unless another record resolves it. A new incomplete record stays open in its own right.
@@ -100,10 +99,9 @@ and earlier read every record except one with several evidence files or the stat
 
 ## Record what actually happened
 
-After an actual check, record its result with `change check`. `--result` accepts
-`pass`, `fail`, `unknown`, or `not_run`; `--summary` describes the observed actor,
-case and limit. `--evidence FILE` optionally captures a private copy with SHA-256.
-Do not use a passing example as a substitute for performing the check.
+Choose an active ID from `change show`. For `change check`, give `--criterion AC1`
+using that ID, `--result` (`pass`, `fail`, `unknown` or `not_run`) and `--summary`
+with who checked what and any limits. `--evidence FILE` saves a private copy with SHA-256.
 
 A captured file preserves its bytes if the original later changes. Handoffs report
 missing or changed copies. Hashes do not authenticate an author, verify the content
@@ -127,10 +125,8 @@ with the next ID (`AC3` after `AC2`), so a draft created without criteria can ma
 `torque change criterion retire CHANGE_ID AC2 --reason TEXT` retires one. IDs are stable:
 a retired criterion keeps its ID (never reused) and its earlier checks, is no longer counted
 as open, and cannot be checked again. `torque session add ... --change CHANGE_ID` links a
-session record to a change (the change must exist in the same engagement); `change show`
-and `change handoff` list the linked records (`linked_sessions` in JSON), and
-`torque handoff --change CHANGE_ID` keeps only that change and its linked records. A session
-without `--change` works as before.
+session to a change in the same engagement. `change show` and `change handoff` list
+linked records (`linked_sessions` in JSON). Sessions can also stand alone.
 
 A failed check remains in history when a later check passes. The criterion table
 shows the latest reported check; the evidence history retains both. Decisions and
@@ -153,35 +149,32 @@ come the lessons, the notes and the changes, and the history last. It shows the 
 session records (`--limit N`, `--since DATE`, `--all` for every one) and says how many
 there are (`sessions_total`, `sessions_returned`, `sessions_truncated` and `more_command`
 in JSON). The text prints at most 40,000 characters (`--max-chars N`, at least 2,000):
-where things stand and the lessons always; then changes, history (at most half of what is
-left) and notes share the rest. Every notes file is listed with its size, a file that does
-not fit is marked cut or not shown with its path, and a last line names every source that
-was cut and the command that shows all of it. `--json` is complete (each notes file up to
-65,536 characters) unless `--max-chars` is given, which then bounds the notes. A
+where things stand and lessons come first. The final line names cuts, including long
+summaries and notes lists. Use `--all --json` for every session. JSON includes up to
+65,536 characters per notes file unless you bound the notes with `--max-chars`. Even
+with `--all`, changes show the latest five decisions, metadata observations and next
+steps apiece. Use each `show_command` for its full history. A
 corrected record is shown with the records that correct it; a correction of a record
 outside the window is listed with that record's date, and older corrections are counted.
 
-Context includes a compact continuation summary; `change show --json` exposes the
-full selected record. The focused handoff includes outcome, criteria, decisions,
-metadata observations, evidence and next actions. The client handoff also includes
-its session journal and the same bounded firm/client notes shown during context
-resumption. Sibling-client notes are excluded.
+Use `change show --json` for the full change. A focused `change handoff` includes the
+outcome, criteria, decisions, metadata observations, evidence and next actions.
 
-`torque handoff` is written for the task in hand: where things stand first (latest
-record, open items, open criteria, corrections), then lessons, notes, the changes and the
-history, newest first. By default it holds the 20 newest records and the notes within the
-same budget as `context`; `--since DATE` and `--limit N` set the window, `--change ID`
-keeps that change and the session records linked to it, and `--all` is the full journal
-(every record, every change, each notes file up to 65,536 characters, with a truncation
-notice). `--format json` gives the same content as one JSON object (`torque.handoff/1`).
-Evidence inside the workspace is named relative to it, so the document carries no folder
-names of its author.
+`torque handoff` opens with the latest record, open items, criteria and corrections.
+Lessons, notes, changes and session history follow. It includes the newest 20 records
+and up to 24,000 characters of notes by default. Set the window with `--since DATE` or
+`--limit N`. Use `--all` for the full journal and up to 65,536 characters per notes file.
+`--change ID` filters changes and linked sessions. Engagement notes and lessons remain.
+
+Review before sharing. Workspace evidence uses relative paths. External evidence can
+show the author's full folder path. Markdown includes decisions and observations that
+the `--format json` change summaries (`torque.handoff/1`) omit.
 
 `--output FILE` writes the document. Run again with the same file, it replaces the file it
 wrote last time (through a temporary file and a rename) and keeps the previous content as
 `FILE.bak`. A file that was edited since Torque wrote it, or that Torque did not write, is
-left as it is: the new render goes to `FILE.new` and the output says so; `--force` replaces
-it anyway (keeping `FILE.bak`). Torque keeps the hash of each export it wrote in the
+kept. Torque writes `FILE.new` or stops if that exists too. `--force` replaces the original
+and keeps `FILE.bak`. Torque records each main file's hash in the
 engagement's `state/exports.json`. `change handoff --output` works the same way. Review
 private references before sending a report to a client; saving it does not send anything.
 
@@ -202,17 +195,15 @@ even when a copy exists inside the workspace. A reference from an earlier versio
 could not say which it was, is looked for in the client's own folder when its absolute
 path no longer opens.
 
-A record that cannot be read, such as a sync service's conflict copy (`NAME (1).json`),
-a stray file or a damaged record (a field missing or of the wrong type included), does
-not stop `context`, `handoff`, `session list` or `change show`: they skip it and name it
-at the top, so the history shown is visibly incomplete. Doctor reports the client not
-ready until the file is moved out or deleted; Torque never rewrites a record. A record
-that names another client or initiative, a symlink, evidence inside another engagement,
-and an evidence path that leads out of the workspace or the change's evidence folder
-(`..`, an absolute path) still stop the read. Approval and recovery code reads change
-history strictly, and refuses a damaged record as an error. A workspace, client,
-initiative or change that does not exist is named as missing, with the command that
-lists or creates it.
+History views skip and name damaged records, stray files and sync conflicts.
+`change show` and `handoff --change` stop if the selected change itself is damaged.
+Move unreadable files aside before rerunning doctor. Torque leaves their contents intact.
+
+If a session evidence file becomes a symlink, the history can show it as unavailable.
+A linked record, a record naming another engagement, evidence in another engagement,
+or a path escaping its required folder can stop the read. Approvals and recovery
+require readable change history. For a missing workspace, client, initiative or
+change, Torque prints the command to list or create it.
 
 Local JSON files live under `clients/CLIENT/changes/CHANGE_ID/` (or
 `initiatives/SLUG/changes/CHANGE_ID/`). Each event is

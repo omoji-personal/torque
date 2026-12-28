@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from delegated_helpers import CLEAN, FAKE_OWNER, MODEL, as_agent, delegated_workspace, launched
+from delegated_helpers import CLEAN, FAKE_OWNER, MODEL, as_agent, delegated_workspace, hooked_workspace, launched
 from torque import approval, cli_approval, delegation, gate, launch
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "getuid"), reason="tier 2 is POSIX only")
@@ -475,7 +475,7 @@ def test_delegated_launch_passes_allowlisted_options(flags):
 
 
 def test_the_harness_argv_launches(tmp_path, monkeypatch):
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)
     as_agent(monkeypatch)
     monkeypatch.chdir(root)
@@ -501,7 +501,7 @@ def test_delegated_launch_refuses_claude_code_simple(tmp_path, monkeypatch):
 
 def test_delegated_launch_child_has_no_claude_code_simple(tmp_path, monkeypatch):
     """Removed from the child environment even if it appears after the check."""
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)
     as_agent(monkeypatch)
     monkeypatch.chdir(root)
@@ -530,7 +530,7 @@ def test_the_agent_session_check_comes_before_the_flag_check(tmp_path, monkeypat
 def test_owner_launch_keeps_its_flags(tmp_path, monkeypatch):
     """R49 is for the delegated path only; the consultant's launch is unchanged (a15)."""
     from torque.presence import Presence
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     monkeypatch.chdir(root)
     seen = []
     cli_approval.launch(root, "Acme", ["--dangerously-skip-permissions"], execvp=lambda *a: seen.append(a),

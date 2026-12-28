@@ -52,7 +52,7 @@ def test_build_only_writes_its_hook_for_both_hosts(firm):
     assert items[0]["command"] == sys.executable.replace("\\", "/")
     assert items[0]["args"] == ["-I", "-c", gate.HOOK_SHIM_CODE]
     agy = json.loads((firm / ".agents" / "hooks.json").read_text(encoding="utf-8"))
-    assert agy["torque-gate"]["PreToolUse"][0]["hooks"][0]["command"].endswith("-I -m torque.gate_antigravity")
+    assert " -I -m torque.gate_antigravity || " in agy["torque-gate"]["PreToolUse"][0]["hooks"][0]["command"]
     assert "build-only" in output and ".claude/settings.json" in output
     # Running it again adds nothing.
     assert invoke("workspace", "ai-access", "build-only", "--path", str(firm))[0] == 0

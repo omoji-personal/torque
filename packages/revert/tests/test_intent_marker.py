@@ -48,6 +48,9 @@ def main() -> int:  # noqa: C901
         "ad-hoc: too short",
         # Body too short for JIRA (< 5 non-ws) — wait, check stripped len
         "JIRA-1: x",  # stripped body 'x' = 1 char < 5 → invalid
+        # Spaces inside the body do not count either
+        "JIRA-1: a b c",
+        "ad-hoc: x                  y",
         # No structured prefix
         "just a casual reason",
         "PROD ROLLBACK PLEASE",

@@ -19,7 +19,7 @@ def soql_assert(sf, name: str, query: str, expect: dict, all_rows: bool = False)
                           duration_seconds=time.monotonic() - t0,
                           detail=f"no rows for: {query}", side_effects={"rows": []})
     row = rows[0]
-    mismatches = {k: (v, row.get(k)) for k, v in expect.items() if row.get(k) != v}
+    mismatches = {k: (v, row.get(k, "<missing>")) for k, v in expect.items() if k not in row or row[k] != v}
     status = "PASS" if not mismatches else "FAIL"
     detail = "all expected fields matched" if not mismatches else f"mismatches: {mismatches}"
     return StepResult(step_name=name, status=status, fidelity="BACKEND_DIAGNOSTIC",

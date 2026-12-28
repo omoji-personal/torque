@@ -471,11 +471,12 @@ def migrate(scopes: Scopes) -> dict:
     states = {"review_pending": "candidate", "active": "active", "archive": "retired"}
     with storage.transaction(scopes.engagement):
         taken = storage.taken_ids(folder)
+        prior = {e.get("ref", "").split(", marked")[0] for x in storage.load(scopes, only=scopes.kind) for e in x.evidence}
         for old in _v1_records(scopes.engagement, problems):
             day = _day_of(old.get("captured_at")) or record.today()
             suffix = re.sub(r"[^a-z0-9]", "", old["id"].lower())[:16].ljust(4, "0")
             identifier = f"L-{day.replace('-', '')}-{suffix}"
-            if identifier in taken:
+            if identifier in taken or f"earlier store, lesson {old['id'][:16]}" in prior:
                 report["already"] += 1
                 continue
             text = str(old.get("full_text") or old.get("short") or "").strip()

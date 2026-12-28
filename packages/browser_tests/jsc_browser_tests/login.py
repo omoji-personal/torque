@@ -536,7 +536,7 @@ def storage_path_problem(path: Path) -> str | None:
             + advice)
 
 
-def write_private(path: Path, text: str) -> None:
+def write_private(path: Path, text: str | bytes) -> None:
     """Write a file only its owner can read: created private from its first byte under a
     temporary name, then moved into place."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -547,8 +547,8 @@ def write_private(path: Path, text: str) -> None:
     else:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(text)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(text.encode("utf-8") if isinstance(text, str) else text)
         os.replace(temporary, path)
     except BaseException:
         try:
@@ -615,8 +615,18 @@ def run_storage_state(args, output: Output) -> int:
         raise LoginError(EXIT_PLAYWRIGHT, "Playwright is not installed. " + PLAYWRIGHT_MISSING)
     plan = prepare(args)
     state, user_id, username = asyncio.run(capture_state(plan, args.api_version))
-    write_private(path, json.dumps(state))
-    write_private(marker_path(path), json.dumps({"written_by": MARKER_TEXT, "file": path.name}))
+    marker = marker_path(path)
+    previous = marker.read_bytes() if marker.is_file() else None
+    write_private(marker, json.dumps({"written_by": MARKER_TEXT, "file": path.name}))
+    try:
+        write_private(path, json.dumps(state))
+    except BaseException:
+        if written_by_torque(path):
+            if previous is None:
+                marker.unlink(missing_ok=True)
+            else:
+                write_private(marker, previous)
+        raise
     kind = org_kind(plan.identity)
     edition = org_edition(plan.identity)
     username, user_id = shown(username, _USERNAME), shown(user_id, _USER_ID)
@@ -690,8 +700,8 @@ def cmd_logout(args, out=None, err=None) -> int:
             state = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = None
-        if not (isinstance(state, dict) and isinstance(state.get("cookies"), list)
-                and isinstance(state.get("origins"), list)):
+        if not (isinstance(state, dict) and set(state) == {"cookies", "origins"}
+                and isinstance(state["cookies"], list) and isinstance(state["origins"], list)):
             raise LoginError(EXIT_USAGE, f"{path} is not a browser session file any more (something replaced it); "
                                          "nothing was deleted. " + by_hand)
         path.unlink()

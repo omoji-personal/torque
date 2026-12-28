@@ -126,7 +126,8 @@ def _settings(root: Path) -> dict:
             continue
         for key, value in perms.items():
             if isinstance(value, list):
-                merged["permissions"][key] = [*merged["permissions"].get(key, []), *value]
+                previous = merged["permissions"].get(key)
+                merged["permissions"][key] = previous + value if isinstance(previous, list) else value
             else:
                 merged["permissions"][key] = value
     return merged
@@ -174,7 +175,7 @@ def approvals_by_kind(root: Path, client: str | None = None) -> dict:
         names = sorted(p.name for p in clients.iterdir() if (p / "client.json").is_file()) if clients.is_dir() else []
     for name in names:
         for row in approval.approval_log(root, name):
-            if not isinstance(row, dict) or row.get("kind") != "approval_grant":
+            if not _identity_ok(row) or row.get("kind") != "approval_grant":
                 continue
             kind = row.get("approver_kind")
             key = kind if kind in ("human", "ai") else "unrecorded"
@@ -260,7 +261,7 @@ def _hook_entries(root: Path) -> dict[str, list[tuple[str, object]]]:
                 if not isinstance(entry, dict):
                     continue
                 matcher = str(entry.get("matcher") or "")
-                for item in entry.get("hooks") or []:
+                for item in permissions.hook_calls(entry):
                     command = permissions.gate_hook_call(item)
                     if command is not None:
                         found[event].append((matcher, command))
@@ -295,14 +296,18 @@ def rewrite_command(root: Path, profile: str, sidecar: dict | None, entries: dic
     return text
 
 
-def _interpreter_problem(command: str, fix: str) -> str:
+def _interpreter_problem(command: str, fix: str, root: Path) -> str:
     """Why the interpreter a hook command starts cannot run here, or "". Claude Code
     treats a hook that cannot start as a non-blocking error, so the call goes ahead
     with no gate at all: the hook fails open."""
     python = _interpreter(command)
     if not python:
         return "the torque.gate hook command names no interpreter; the host would run no gate (the hook fails open)"
-    path = python if os.path.isabs(python) or "/" in python else shutil.which(python)
+    # The host starts a hook in the workspace, so a relative path begins there.
+    if "/" in python or "\\" in python:
+        path = os.path.join(root, python.replace("\\", os.sep))
+    else:
+        path = shutil.which(python)
     if not path or not os.path.isfile(path) or not os.access(path, os.X_OK):
         return (f"the torque.gate hook's interpreter {python} is missing or not executable by this account, so the "
                 f"host would run no gate for any call (the hook fails open, or with \"onFailure\": \"block\" the host "
@@ -394,7 +399,7 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
     commands = list(dict.fromkeys(command for event in HOOK_EVENTS for _, command in entries[event]))
     fix = rewrite_command(root, profile, sidecar, entries)
     replace_python = rewrite_command(root, profile, sidecar, entries, hook_python="PYTHON")
-    problems += list(dict.fromkeys(p for p in (_interpreter_problem(c, replace_python) for c in commands) if p))
+    problems += list(dict.fromkeys(p for p in (_interpreter_problem(c, replace_python, root) for c in commands) if p))
     problems += _post_hook_problems(entries, hook["commands"], profile, fix)
     checked = profile if profile in permissions.PROFILES else "interactive"
     drift = permissions.drift(_settings(root), permissions.generate(checked), checked)
@@ -445,7 +450,7 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
                     problems.append(f"{client}: {message}")
     if client:
         item = consent.load_consent(root, client)
-        issues = consent.consent_problems(item)
+        issues = consent.consent_problems(item, client=ws.slug_for(client))
         problems += [f"{client}: {issue}" for issue in issues]
         client_view = {"consent": item.get("status") if item else None, "orgs": []}
         if live and item and not issues:
@@ -462,17 +467,20 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
     runner = probe or (_hook_probe(root, hook["commands"]) if hook["commands"] else None)
     cases = [(route, tool, tool_input, expected, None) for route, tool, tool_input, expected in PROBES]
     slug = None
-    if client and client_view is not None and not consent.consent_problems(consent.load_consent(root, client)):
+    if client and client_view is not None and not issues:
         # Bound probes, as a session launched for this client would see them. None reaches an org:
         # the hook decides and exits; nothing it allows is run.
         slug = ws.slug_for(client)
-        alias = consent.load_consent(root, client)["approved_orgs"][0]["alias"]
+        alias = item["approved_orgs"][0]["alias"]
+        other = "doctor-probe-other"
+        while consent.approved_org(item, other):
+            other += "-x"
         cases += [
             # A metadata read: `sf org display` prints a token, so connected mode refuses it.
             ("bound_read", "Bash", {"command": f"sf sobject list -o {alias}"}, "allow", slug),
             ("bound_write_unapproved", "Bash",
              {"command": f"sf project deploy start -m Flow:Doctor_Probe -o {alias}"}, "deny", slug),
-            ("bound_org_outside_consent", "Bash", {"command": "sf sobject list -o doctor-probe-other"}, "deny", slug),
+            ("bound_org_outside_consent", "Bash", {"command": f"sf sobject list -o {other}"}, "deny", slug),
             ("bound_default_org", "Bash", {"command": "sf sobject list"}, "deny", slug),
             ("bound_other_client", "Bash", {"command": "torque context --workspace . --client doctor-probe-other"},
              "deny", slug),

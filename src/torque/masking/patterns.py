@@ -132,7 +132,7 @@ _INTERNATIONAL = re.compile(
 _SSN = re.compile(r"(?<!\w)[0-9]{3}([- ])[0-9]{2}\1[0-9]{4}(?!\w)")
 _NINE = re.compile(r"(?<!\w)[0-9]{9}(?!\w)")
 _ZIP = re.compile(r"(?<![\w-])[0-9]{5}(?:-[0-9]{4})?(?![\w-])")
-_CARD = re.compile(r"(?<!\w)[0-9](?:[ -]?[0-9]){12,18}(?!\w)")
+_CARD = re.compile(r"(?<!\w)[0-9](?:(?! (?:0?[1-9]|1[0-2])/[0-9]{2}(?:[0-9]{2})?\b)[ -]?[0-9]){12,18}(?!\w)")
 _SF = re.compile(r"(?<![a-zA-Z0-9])[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?(?![a-zA-Z0-9])")
 _SF_CUE = re.compile(r"""(?:\b(?:sf|salesforce|record)[ _-]?(?:id)?\b["'\s:=#-]*|/)$""", re.I)
 # Each run is taken whole, the lookahead stops a shorter try; "*+" would say the same, but only from Python 3.11 on.

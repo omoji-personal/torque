@@ -32,7 +32,9 @@ def _bash_major():
 # and expands zero-padded, negative and stepped brace ranges and $'\c' escapes differently.
 BASH_MAJOR = _bash_major()
 needs_bash5 = pytest.mark.skipif((BASH_MAJOR or 0) < 5, reason="expectations are Bash 5's (macOS /bin/bash is 3.2)")
-PRELUDE = "sf() { { printf 'sf'; for a in \"$@\"; do printf ' %s' \"$a\"; done; printf '\\n'; } >> ..out; }\n"
+# One write for each call: Bash runs `>(sf ...)` beside the next line, and two calls that write piece by
+# piece can mix their records.
+PRELUDE = "sf() { local a r=sf; for a in \"$@\"; do r=\"$r $a\"; done; printf '%s\\n' \"$r\" >> ..out; }\n"
 S = "sf sobject describe -s A -o org0"
 T = "sf sobject describe -s A -o org1"
 LINES = [
@@ -214,7 +216,7 @@ RANDOM_CALL = ['"sf"', "'sf'", "s\\f", "\\sf", "s''f", 's"f"']
 RANDOM_BETWEEN = ["2>&1", "1\\\n>&2", ">/dev/null", "2>/dev/null", "<&0", "1>&2", "\\\n", "2\\\n>&1", "12>&1", "$'' ",
                   "\"\"''", "2>&1 >/dev/null"]
 RUNNER = r"""
-sf() { { printf 'case %s sf' "$n"; for a in "$@"; do printf ' %s' "$a"; done; printf '\n'; } >> "$out"; }
+sf() { local a r="case $n sf"; for a in "$@"; do r="$r $a"; done; printf '%s\n' "$r" >> "$out"; }
 out="$PWD/..out"
 n=0
 while IFS= read -r -d '' line; do

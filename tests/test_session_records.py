@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 from threading import Barrier
 
@@ -323,7 +324,7 @@ def test_after_exit_4_the_documented_retry_does_not_record_the_session_twice(fir
     retry = err.split("with: ", 1)[1].strip()
     assert f"--session {entry_id}" in retry and retry.startswith("torque lesson add ")
     assert len(sessions(firm)) == 1
-    code, _, err = invoke("lesson", "add", "--workspace", firm, "--client", "alpha", "--session", entry_id,
+    code, _, err = invoke(*(arg for arg in shlex.split(retry)[1:] if arg != "When: ... Do: ... Because: ..."),
                           "When: an integration user's password is rotated Do: update the named credential "
                           "Because: the integration fails at night otherwise")
     assert code == 0, err

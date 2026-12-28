@@ -536,7 +536,7 @@ def main() -> int:
         out3 = tmpdir / "out-import.csv"
         ok = dbi._fetch_bulk_results("fake", "750000000000002AAA", out3)
         check("F-BI-RES-1 data_bulk_import._fetch_bulk_results reads successFilePath",
-              ok and out3.exists())
+              ok and out3.exists() and out3.read_bytes() == src_csv.read_bytes())
     finally:
         dbi.c.run_sf_subprocess = saved_run3
 

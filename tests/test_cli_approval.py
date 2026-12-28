@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from torque import cli, cli_approval, workspace as ws
+from torque import cli, cli_approval, permissions, workspace as ws
 from torque.presence import Presence
 
 YES = lambda: Presence(True, "")
@@ -37,18 +37,19 @@ def test_launch_refuses_outside_connected_mode(tmp_path):
 
 
 def test_launch_binds_client_in_environment(connected, tmp_path, monkeypatch):
+    permissions.wire_gate_hooks(connected)
     monkeypatch.chdir(tmp_path)
     for key in ("TORQUE_CLIENT", "TORQUE_WORKSPACE"):
         # setenv first so teardown restores the original state after launch() sets it.
         monkeypatch.setenv(key, "placeholder")
         monkeypatch.delenv(key)
     monkeypatch.setattr("torque.consent.load_consent", lambda w, c: {"schema": "torque.consent/1", "client": "acme",
-                                                                     "status": "active",
+                                                                     "status": "active", "agreed_on": "2026-09-01",
                                                                      "reviewer": {"name": "R", "signed_off_at":
                                                                                   "2026-09-30T10:00:00+00:00"},
                                                                      "data_allowed": ["metadata"],
                                                                      "approved_orgs": [{"alias": "a", "kind": "sandbox",
-                                                                                        "org_id_18": "x"}]})
+                                                                                        "org_id_18": "00D000000000001AAA"}]})
     seen = {}
 
     def fake_exec(program, args):
@@ -79,9 +80,9 @@ def test_launch_starts_the_agent_as_a_child_on_windows(connected, tmp_path, monk
         monkeypatch.setenv(key, "placeholder")
         monkeypatch.delenv(key)
     monkeypatch.setattr("torque.consent.load_consent", lambda w, c: {
-        "schema": "torque.consent/1", "client": "acme", "status": "active",
+        "schema": "torque.consent/1", "client": "acme", "status": "active", "agreed_on": "2026-09-01",
         "reviewer": {"name": "R", "signed_off_at": "2026-09-30T10:00:00+00:00"}, "data_allowed": ["metadata"],
-        "approved_orgs": [{"alias": "a", "kind": "sandbox", "org_id_18": "x"}]})
+        "approved_orgs": [{"alias": "a", "kind": "sandbox", "org_id_18": "00D000000000001AAA"}]})
     monkeypatch.setattr("torque.presence.confirm_code", lambda: True)
     monkeypatch.setattr("torque.presence.operator_present", YES)
     seen = {}
@@ -95,9 +96,9 @@ def test_launch_starts_the_agent_as_a_child_on_windows(connected, tmp_path, monk
     assert seen["argv"] == ["claude", "--model", "x"] and seen["client"] == "acme" and seen["launch"]
 
 
-CONSENT = {"schema": "torque.consent/1", "client": "acme", "status": "active",
+CONSENT = {"schema": "torque.consent/1", "client": "acme", "status": "active", "agreed_on": "2026-09-01",
            "reviewer": {"name": "R", "signed_off_at": "2026-09-30T10:00:00+00:00"}, "data_allowed": ["metadata"],
-           "approved_orgs": [{"alias": "a", "kind": "sandbox", "org_id_18": "x"}]}
+           "approved_orgs": [{"alias": "a", "kind": "sandbox", "org_id_18": "00D000000000001AAA"}]}
 
 
 @pytest.fixture
@@ -109,6 +110,7 @@ def ready(connected, tmp_path, monkeypatch):
         monkeypatch.setenv(key, "placeholder")
         monkeypatch.delenv(key)
     monkeypatch.setattr("torque.consent.load_consent", lambda w, c: dict(CONSENT))
+    permissions.wire_gate_hooks(connected, antigravity=True)    # a launch tests the hook first
     return connected
 
 

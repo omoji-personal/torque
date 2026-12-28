@@ -315,6 +315,8 @@ def test_an_org_with_no_logs_says_so_in_text(monkeypatch):
     assert code == 0
     assert "no debug log found in synthetic-dev" in output and "trace flag" in output
     assert "health score" not in output
+    assert cli.fetch_recent_logs("synthetic-dev", None, 1000) == []
+    assert any(part.endswith(" LIMIT 10") for part in cli.run_tool.calls[-1])
 
 
 @pytest.mark.parametrize("sf,reason", [

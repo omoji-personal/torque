@@ -26,7 +26,6 @@ from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
 from jsc_common.models import DEFAULT_GEMINI_MODELS, GEMINI_TRUST_MESSAGE, after_others, gemini_models
 
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -46,7 +45,8 @@ from .contracts import (
     TargetSpec,
     ValidationFinding,
     ValidationResult,
-    parse_target_spec_yaml,
+    parse_targets,
+    strict_json,
     safe_parse_json,
     validate_against_spec,
 )
@@ -128,17 +128,12 @@ def load_fixture(fixture_dir: str | Path) -> Fixture:
         if not p.exists():
             raise ValueError(f"fixture missing required file: {p}")
 
-    spec_raw = json.loads(spec_path.read_text(encoding="utf-8"))
-    if isinstance(spec_raw, dict) and "specs" in spec_raw:
-        spec_rows = spec_raw["specs"]
-    elif isinstance(spec_raw, list):
-        spec_rows = spec_raw
-    else:
-        spec_rows = [spec_raw]
-    specs = [parse_target_spec_yaml(row) for row in spec_rows]
-
-    prompt_template = prompt_path.read_text(encoding="utf-8")
-    input_text = input_path.read_text(encoding="utf-8")
+    try:
+        specs = parse_targets(strict_json(spec_path.read_text(encoding="utf-8-sig")))
+        prompt_template = prompt_path.read_text(encoding="utf-8")
+        input_text = input_path.read_text(encoding="utf-8")
+    except (OSError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
+        raise ValueError(f"invalid or unreadable fixture ({type(exc).__name__})") from exc
 
     return Fixture(
         name=fd.name,
@@ -217,6 +212,8 @@ def _invoke_gemini(
                 timeout=timeout_s,
                 input="",
             )
+        except FileNotFoundError:
+            return 127, "", "gemini binary not found", "NOT_FOUND"
         except OSError as e:
             if getattr(e, "errno", None) == 7:  # E2BIG
                 return 1, "", str(e)[:200], "ARGV_TOO_LONG"
@@ -236,8 +233,6 @@ def _invoke_gemini(
         return p.returncode, p.stdout, p.stderr, err_class
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout after {timeout_s}s", "TIMEOUT"
-    except FileNotFoundError:
-        return 127, "", "gemini binary not found", "NOT_FOUND"
     finally:
         if staged_path:
             try:
@@ -289,7 +284,7 @@ def replay_fixture(
     used_model = ""
     raw_stdout = ""
     last_err_class = ""
-    for model in models:
+    for attempt, model in enumerate(models):
         rc, stdout, _stderr, err_class = _invoke_gemini(prompt, model=model, timeout_s=timeout_s)
         used_model = model
         raw_stdout = stdout
@@ -311,7 +306,7 @@ def replay_fixture(
                     model=model,
                     duration_seconds=time.monotonic() - started,
                     raw_response=stdout[:8192],
-                    detail=" ".join(filter(None, (parse_err, after_others(model, models)))),
+                    detail=" ".join(filter(None, (parse_err, after_others(attempt, models)))),
                 )
             validation = validate_against_spec(payload, fixture.specs)
             return ReplayResult(
@@ -323,7 +318,7 @@ def replay_fixture(
                 validation=validation,
                 detail=(
                     f"validated {len(fixture.specs)} target spec(s); "
-                    f"{len(validation.findings)} findings. {after_others(model, models)}".rstrip(". ")
+                    f"{len(validation.findings)} findings. {after_others(attempt, models)}".rstrip(". ")
                 ),
             )
         if err_class == "NOT_FOUND":
@@ -374,7 +369,7 @@ def replay_directory(
     for fd in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
         try:
             fixture = load_fixture(fd)
-        except (ValueError, json.JSONDecodeError) as e:
+        except ValueError as e:
             out.append(ReplayResult(
                 fixture_name=fd.name,
                 status="FIXTURE_INVALID",

@@ -180,11 +180,13 @@ def _plan(root: Path, root_fd, mode: str) -> tuple[_Plan, dict]:
         held, local = plan.read(source), plan.read(path)
         if _same(local, held):
             plan.row(path, "applied", overlay=source)
-            applied[path] = _sha(held)
-        elif local is None or (shipped is not None and _same(local, shipped)) or unmodified(path, local):
+            applied[path] = _sha(local)
+        elif (local is None or _sha(local) == state["applied"].get(path)
+              or (shipped is not None and _same(local, shipped)) or unmodified(path, local)):
             plan.write(path, held)
             plan.row(path, "reapplied", overlay=source,
-                     reason="missing" if local is None else "shipped_text_at_path")
+                     reason="missing" if local is None else "overlay_edited" if path in state["applied"]
+                     else "shipped_text_at_path")
             applied[path] = _sha(held)
         else:
             plan.write(source, local)
@@ -325,7 +327,7 @@ def _plan_floor(plan: _Plan, state: dict) -> dict:
         overlay_block = tu._lf(held).decode("utf-8", "replace").rstrip("\n")
         if local == overlay_block:
             return {**row, "status": "applied", "overlay": overlay_path, "_state": _sha(overlay_block.encode())}
-        if local in (block, previous_block):
+        if local in (block, previous_block) or _sha(local.encode()) == state.get("floor"):
             plan.write("AGENTS.md", _splice(text, found["span"], overlay_block).encode("utf-8"))
             return {**row, "status": "reapplied", "overlay": overlay_path, "_state": _sha(overlay_block.encode())}
         plan.write(overlay_path, (local + "\n").encode("utf-8"))
@@ -437,7 +439,8 @@ def upgrade(workspace, *, dry_run: bool = False) -> dict:
 
 def _safe_relative(path) -> bool:
     """A workspace-relative path a run record may name: `/`-separated, no empty, `.` or `..` part, not absolute."""
-    return (isinstance(path, str) and path and "\\" not in path and ":" not in path and not path.startswith("/")
+    return (isinstance(path, str) and path and "\\" not in path and not path.startswith("/")
+            and (os.name != "nt" or ":" not in path)
             and all(part not in ("", ".", "..") for part in path.split("/")))
 
 
@@ -445,8 +448,48 @@ def _runs(root: Path) -> list[Path]:
     base = root / RUNS
     if base.is_symlink() or not base.is_dir():
         return []
-    return sorted((item for item in base.iterdir() if item.is_dir() and not item.is_symlink()
-                   and (item / "run.json").is_file()), key=lambda item: item.name)
+    # A folder without run.json is an upgrade that stopped while it saved the earlier files. It had
+    # changed nothing yet, so it is not a run and does not stand in the way of the one before it.
+    times = {item: (item.name.split("-", 1)[0], (item / "run.json").stat().st_mtime_ns)
+             for item in base.iterdir() if item.is_dir() and not item.is_symlink()
+             and (item / "run.json").is_file()}
+    runs = sorted(times, key=times.get)
+    if len(runs) > 1 and times[runs[-1]] == times[runs[-2]]:
+        last = _newest_tied([item for item in runs if times[item] == times[runs[-1]]])
+        runs.remove(last)
+        runs.append(last)
+    return runs
+
+
+def _newest_tied(folders: list[Path]) -> Path:
+    """On a coarse clock, one run writes the bytes the next run backs up."""
+    from graphlib import TopologicalSorter
+
+    message = "Cannot determine the order of simultaneous overlay runs. Kept all snapshots."
+    before, writers = {}, {}
+    try:
+        for folder in folders:
+            record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+            failed = set(record.get("failed", []))
+            before[folder] = set()
+            for entry in record["entries"]:
+                path = entry["path"]
+                if path in failed or entry["before_sha256"] == entry["after_sha256"]:
+                    continue
+                before[folder].add((path, entry["before_sha256"]))
+                writers.setdefault((path, entry["after_sha256"]), set()).add(folder)
+        order = TopologicalSorter()
+        newest = set(folders)
+        for folder, inputs in before.items():
+            previous = set().union(*(writers.get(item, ()) for item in inputs))
+            order.add(folder, *previous)
+            newest.difference_update(previous)
+        order.prepare()  # A cycle leaves no reliable ordering.
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ws.WorkspaceError(message) from exc
+    if len(newest) != 1:
+        raise ws.WorkspaceError(message)
+    return newest.pop()
 
 
 def rollback(workspace) -> dict:
@@ -456,36 +499,77 @@ def rollback(workspace) -> dict:
     if Path(workspace).expanduser().is_symlink():
         raise ws.WorkspaceError("workspace root must not be a symlink")
     root, _config = ws.load_workspace(workspace)
+    if not (root / LOCK).exists():
+        # Refuse a damaged snapshot before creating a lock. Check again under the lock.
+        _rollback_record(root)
+    root_fd = tu._open_root(root)
+    try:
+        with tu._locked(root_fd, False):
+            record, result = _rollback_run(root, root_fd)
+            if os.name != "nt":
+                _cleanup_run(root, record, result)
+        if os.name == "nt":  # A lock file cannot be removed while its handle is open.
+            _cleanup_run(root, record, result)
+        return result
+    finally:
+        tu._close_root(root_fd)
+
+
+def _rollback_record(root):
     runs = _runs(root)
     if not runs:
         raise ws.WorkspaceError(f"no overlay upgrade to roll back in {root}: {RUNS} holds no run")
     folder = runs[-1]
-    record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-    named = [entry.get("path") for entry in record.get("entries", []) if isinstance(entry, dict)]
-    named += [*record.get("created_dirs", []), *record.get("created_files", [])]
-    befores = [entry.get("before") for entry in record.get("entries", []) if isinstance(entry, dict)]
-    if (record.get("schema") != _RUN_SCHEMA or not isinstance(record.get("entries"), list)
-            or not all(_safe_relative(path) for path in named)
-            or not all(name is None or re.fullmatch(r"before/\d{5}", str(name)) for name in befores)):
-        raise ws.WorkspaceError(f"{folder.relative_to(root).as_posix()}/run.json is not an overlay run record")
-    restored, already, conflicts = [], [], []
-    root_fd = tu._open_root(root)
+    path = folder / "run.json"
+    name = path.relative_to(root).as_posix()
     try:
-        for entry in reversed(record["entries"]):
-            path = entry["path"]
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ws.WorkspaceError(f"Cannot read {name}. Kept the snapshot.") from exc
+    if not isinstance(record, dict) or not isinstance(record.get("id"), str) or not record["id"].strip():
+        raise ws.WorkspaceError(f"{name} has no run identifier. Kept the snapshot.")
+    entries = record.get("entries")
+    if (record.get("schema") != _RUN_SCHEMA or not isinstance(entries, list)
+            or not all(isinstance(e, dict) and _safe_relative(e.get("path"))
+                       and {"before", "before_sha256", "after_sha256"} <= e.keys()
+                       and (e["before"] is None or re.fullmatch(r"before/\d{5}", str(e["before"])))
+                       for e in entries)
+            or not all(isinstance(record.get(key, []), list) and all(map(_safe_relative, record.get(key, [])))
+                       for key in ("created_dirs", "created_files"))):
+        raise ws.WorkspaceError(f"{name} is not an overlay run record")
+    listed = {e["before"] for e in entries}
+    for item in sorted((folder / "before").rglob("*")):
+        relative = item.relative_to(folder).as_posix()
+        if not item.is_dir() and not item.name.startswith(".") and relative not in listed:
+            raise ws.WorkspaceError(f"{name} does not list {relative}. Kept the snapshot.")
+    return folder, record
+
+
+def _rollback_run(root, root_fd):
+    folder, record = _rollback_record(root)
+    restored, already, conflicts = [], [], []
+    failed = set(record.get("failed", []))
+    for entry in reversed(record["entries"]):
+        path = entry["path"]
+        if path in failed:
+            continue
+        try:
             before = None if entry["before"] is None else (folder / entry["before"]).read_bytes()
-            current = tu._read(root_fd, path)
-            if _sha(current) == entry["after_sha256"]:
-                done = (tu._remove(root_fd, path, current) if before is None
-                        else tu._publish(root_fd, path, before, current))
-                (restored if done else conflicts).append(path)
-            elif _sha(current) == entry["before_sha256"]:
-                already.append(path)
-            else:
-                conflicts.append(path)
-    finally:
-        tu._close_root(root_fd)
-    removed_dirs = []
+        except OSError:
+            conflicts.append(path)
+            continue
+        if _sha(before) != entry["before_sha256"]:
+            conflicts.append(path)
+            continue
+        current = tu._read(root_fd, path)
+        if _sha(current) == entry["after_sha256"]:
+            done = (tu._remove(root_fd, path, current) if before is None
+                    else tu._publish(root_fd, path, before, current))
+            (restored if done else conflicts).append(path)
+        elif _sha(current) == entry["before_sha256"]:
+            already.append(path)
+        else:
+            conflicts.append(path)
     if not conflicts:
         for item in sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True):
             if item.is_file():
@@ -493,10 +577,22 @@ def rollback(workspace) -> dict:
             else:
                 item.rmdir()
         folder.rmdir()
+    return record, {"schema": "torque.overlay-rollback/1", "workspace": str(root), "run": record["id"],
+                    "restored": len(restored), "already": len(already), "conflicts": conflicts,
+                    "removed_dirs": [], "snapshot_kept": bool(conflicts)}
+
+
+def _cleanup_run(root, record, result):
+    if not result["conflicts"]:
+        removed_dirs = result["removed_dirs"]
         for path in record.get("created_files", []):
             target = root / path
             if target.is_file() and not target.is_symlink() and target.stat().st_size == 0:
-                target.unlink()
+                try:
+                    target.unlink()
+                except PermissionError:
+                    if os.name != "nt":
+                        raise  # Windows may have another waiter holding the lock open.
         for path in sorted(record.get("created_dirs", []), key=lambda p: p.count("/"), reverse=True):
             try:
                 (root / path).rmdir()
@@ -508,9 +604,6 @@ def rollback(workspace) -> dict:
                 (root / RUNS).rmdir()
             except OSError:
                 pass
-    return {"schema": "torque.overlay-rollback/1", "workspace": str(root), "run": record["id"],
-            "restored": len(restored), "already": len(already), "conflicts": conflicts,
-            "removed_dirs": removed_dirs, "snapshot_kept": bool(conflicts)}
 
 
 _LABELS = (("current", "current"), ("replaced", "replaced"), ("added", "added"),

@@ -30,6 +30,26 @@ def parse_identifiers(path: Path, identifier: str, *, allow_blank=False) -> tupl
     return values, fields
 
 
+def query_records(stdout: str) -> list[dict] | None:
+    """Distinguish a complete empty query from failed or partial evidence."""
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("status", 0) != 0:
+        return None
+    result = data.get("result")
+    if not isinstance(result, dict) or result.get("done", True) is not True or result.get("nextRecordsUrl"):
+        return None
+    rows = result.get("records")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    total = result.get("totalSize", len(rows))
+    if type(total) is not int or total != len(rows):
+        return None
+    return rows
+
+
 def capture_fields(fields: list[str]) -> list[str]:
     selected = ['Id'] + [field for field in fields if field.lower() != 'id']
     for field in fields:

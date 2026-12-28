@@ -216,7 +216,7 @@ def test_a_profile_is_retrieved_with_the_components_its_entries_name(world):
     permission set retrieve returns all its entries (seen live 2026-11-14), so it is retrieved alone."""
     t, fake, result = world
     t.profile("Shift_Profile", fields=["Shift__c.Stage__c", "Account.Region__c", "Task.Call__c"])
-    t.permset("Shift_Coordinator", fields=["Shift__c.Stage__c", "Account.Region__c"])
+    t.permset("Shift_Coordinator", fields=["Shift__c.Stage__c", "Account.Region__c", "Account.Area__c"])
     run("check", "deployed", "--target-org", "sandbox", "--only", "Profile:Shift_Profile", "--only",
         "PermissionSet:Shift_Coordinator", "--source-dir", str(t.root), "--json")
     [argv] = [a for a in fake.calls if a[1:4] == ["project", "retrieve", "start"]]

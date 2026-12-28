@@ -132,7 +132,8 @@ class SfClient:
         # sf apex run reads from --file; write to a temp file
         fd, path = tempfile.mkstemp(suffix=".apex")
         try:
-            os.write(fd, apex.encode()); os.close(fd)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(apex.encode("utf-8"))
             return self._run(["apex", "run", "--file", path])
         finally:
             os.unlink(path)

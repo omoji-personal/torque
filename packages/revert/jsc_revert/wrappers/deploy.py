@@ -109,6 +109,9 @@ def run(args: argparse.Namespace) -> int:
                     duration_seconds=round(time.monotonic() - t0, 2),
                     raw_artifact_paths=[str(retrieve_result.raw_json_path)],
                 )
+                failed = [fc.fullName for fc in retrieve_result.files if fc.state in ("retrieve_failed", "unknown")]
+                if failed:
+                    raise ValueError("Could not capture the prior state of " + ", ".join(failed))
                 # Recompute now that capture has either produced files or not.
                 # This is the ONLY point at which deploy_metadata can honestly
                 # claim revertibility, and note it is evidence-driven rather

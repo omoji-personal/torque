@@ -111,7 +111,7 @@ def test_never_invents_dml_queries_security_or_exception_success():
 
 @pytest.mark.parametrize("value", ["public class Example { /* unterminated", "public class Example { String x='unterminated; }", "public class Example {} public class Other {}", "public interface Example {}", "public class Different {}"])
 def test_unsafe_or_mismatched_source_rejected(value):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Unterminated" if "/*" in value else None):
         generate_probes_for_class(value, "Example")
 
 
@@ -302,3 +302,13 @@ def test_a_full_run_says_all(tmp_path):
     assert coverage_of("--target-class", target, "--output", tmp_path / "drafts")[1] == [
         "Coverage: 1 class in this run, drafted.",
         "Coverage: 2 public methods in the drafted classes, all drafted."]
+
+
+def test_a_byte_order_mark_does_not_hide_a_test_class(tmp_path):
+    """Windows editors put one at the start of a file; the first word is read all the same."""
+    (tmp_path / "Example.cls").write_text("\ufeff@isTest private class Example { public static void helper(){} }",
+                                          encoding="utf-8")
+    out = tmp_path / "ExampleAdversarialTest.cls"
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        main(["--target-class", str(tmp_path / "Example.cls"), "--output", str(out)])
+    assert not out.exists()

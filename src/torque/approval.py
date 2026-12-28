@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import fnmatch
+import glob
 import hashlib
 import hmac
 import json
@@ -63,7 +64,8 @@ TEXT_OPTIONS = ("--name", "--label", "--description", "--alias", "--api-name", "
 RECORD_TEXT_LETTERS = ("-s", "-i", "-w", "-v")
 COMPONENT_FLAGS = ("-m", "--metadata")
 # MCP input keys whose string value names a local file or folder the call sends.
-MCP_PATH_KEY = re.compile(r"(dir|directory|path|paths|file|files|manifest|source|folder)$", re.IGNORECASE)
+MCP_PATH_KEY = re.compile(r"^(?!resources?$).*(?:dir|directory|directorie|path|file|manifest|source|folder)s?$",
+                          re.IGNORECASE)
 TORQUE_WRITE_WORDS = ("deploy", "data", "org", "recover", "revert")
 MIN_RECOVERY_CHARS = 40
 MIN_PURPOSE_CHARS = 10
@@ -93,6 +95,7 @@ WAIT_CODES = {"granted": 0, "denied": 20, "expired": 21, "timeout": 22}
 WAIT_MAX = 3600
 # sf argv[1:3] (or [1:2]) -> the view's normalized operation name.
 _SF_OPERATIONS = {("project", "deploy", "start"): "deploy", ("project", "deploy", "quick"): "deploy",
+                  ("start", "deploy", "project"): "deploy",
                   ("project", "deploy", "resume"): "deploy", ("project", "delete"): "delete",
                   ("data", "create"): "data create", ("data", "update"): "data update",
                   ("data", "upsert"): "data upsert", ("data", "import"): "data import",
@@ -732,7 +735,11 @@ def payload_digest(argv: list[str], cwd: Path, capped: bool = True) -> tuple[str
     if entries is None:
         return None, 0
     lines = [f"{_payload_name(path, cwd)}\0{sha}\n" for path, sha in entries]
-    return "sha256:" + hashlib.sha256("".join(sorted(lines)).encode()).hexdigest(), len(entries)
+    try:
+        payload = "".join(sorted(lines)).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ws.WorkspaceError("A payload filename is not valid UTF-8. Rename it before requesting approval.") from None
+    return "sha256:" + hashlib.sha256(payload).hexdigest(), len(entries)
 
 
 def _dirs(workspace, client, create: bool = True) -> dict[str, Path]:
@@ -828,6 +835,7 @@ def delegated_path_patterns(client: str, cwd: str) -> tuple[list[str], list[str]
     working folder (relative to the workspace, or absolute), as fnmatch patterns:
     `{client}` and `{cwd}` filled in, and each `{cwd_parent}` expanded into one exact
     path per folder on the way to `cwd` (never the workspace or file-system root)."""
+    client, cwd = glob.escape(client), glob.escape(cwd)
     parents = [p.as_posix() for p in reversed(PurePosixPath(cwd).parents) if str(p) not in (".", "/")]
     reads = []
     for pattern in DELEGATED_READS:
@@ -1192,7 +1200,7 @@ def _valid_id(value: str, prefix: str) -> bool:
 def load_request(workspace, client, request_id) -> dict:
     if not _valid_id(request_id, "req-"):
         raise ws.WorkspaceError("a request ID looks like req-0123456789ab")
-    path = _dirs(workspace, client)["requests"] / f"{request_id}.json"
+    path = _dirs(workspace, client, create=False)["requests"] / f"{request_id}.json"
     if not path.is_file():
         raise ws.WorkspaceError(f"no request {request_id} for this client")
     req = ws._read_json(path)
@@ -2988,24 +2996,17 @@ def list_requests(workspace, client) -> list[dict]:
 
 
 def _before(since: str | None, at) -> bool:
-    """F24: since filters every row type in approval_log by its own timestamp,
-    not only the change-record events. A row with no timestamp of its own
-    (should not happen for a well-formed record) is never filtered out by a
-    since cutoff, the same as a15's own comparison already worked (a plain
-    string comparison, unchanged from a15 for the change-record rows this
-    filter already covered).
-
-    Fix round 1, item 1: a row's timestamp can come from an agent-writable
-    file (a launch record in approvals/consumed/), so it may not be a string
-    at all (for example a bare number). A comparison against a non-string
-    raises TypeError, not ValueError; caught here so a hostile or corrupt
-    value never crashes the log, and is never filtered out by since either
-    (an unfilterable row is shown, not hidden)."""
+    """Compare instants. A date alone starts at midnight UTC, as in the log.
+    Leave records with missing or unreadable timestamps visible for review.
+    """
     if not since or not at:
         return False
     try:
-        return at < since
-    except TypeError:
+        cutoff = datetime.fromisoformat(since)
+        if cutoff.utcoffset() is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
+        return _epoch(at) < cutoff.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
         return False
 
 
@@ -3312,11 +3313,13 @@ def wait_for_decision(workspace, client, request_id, seconds, *, poll=1.0, clock
     its own exit 2 rather than any of WAIT_CODES."""
     if type(seconds) is not int or not 0 <= seconds <= WAIT_MAX:
         raise ws.WorkspaceError(f"--wait takes 0 to {WAIT_MAX} seconds")
+    if not poll > 0:
+        raise ws.WorkspaceError("poll must be positive")
     deadline = clock() + seconds
     while True:
         state, detail = decision(workspace, client, request_id, now=clock())
         if state != "pending":
             return state, detail
-        if clock() >= deadline:
+        if (remaining := deadline - clock()) <= 0:
             return "timeout", {"waited_seconds": seconds}
-        sleep(min(poll, max(0.0, deadline - clock())) or poll)
+        sleep(min(poll, remaining))

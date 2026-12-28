@@ -284,7 +284,7 @@ def main() -> int:
     # Code-fence stripping
     payload, err = contracts.safe_parse_json('```json\n{"a": "ok"}\n```\nThanks!')
     check("F-SP-7 code-fence stripped",
-          payload == {"a": "ok"})
+          payload == {"a": "ok"} and contracts._strip_fences("```json\n{}\n```").strip() == "{}")
 
     # No JSON at all
     payload, err = contracts.safe_parse_json("Just prose, no braces here")
@@ -333,13 +333,14 @@ def main() -> int:
         # _build_prompt deterministic
         built = harness._build_prompt(fixture.prompt_template, "TEST INPUT")
         check("F-HR-1 _build_prompt substitutes placeholder",
+              built == fixture.prompt_template.replace("{{INPUT}}", "TEST INPUT") and
               "TEST INPUT" in built and "{{INPUT}}" not in built)
 
         # template without placeholder appends input
         no_placeholder = "Just a prompt body."
         appended = harness._build_prompt(no_placeholder, "DATA")
         check("F-HR-1b _build_prompt appends when no placeholder",
-              appended.endswith("DATA"))
+              appended == no_placeholder + "\n\nDATA")
 
     # gemini_available is deterministic bool
     check("F-HR-2 gemini_available returns bool",

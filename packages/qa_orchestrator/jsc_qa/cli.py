@@ -129,15 +129,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     #   4. fallback to the group's first member (back-compat)
     operator_prefs = list(dict.fromkeys(args.prefer_surface or []))
     for ct_id, group in one_of_groups:
-        # Skip if any member of this group is already covered.
-        if any(g in all_surfaces_to_dispatch for g in group):
-            continue
         chosen = None
         reason = ""
         for pref in operator_prefs:
             if pref in group:
                 chosen, reason = pref, "operator --prefer-surface"
                 break
+        if chosen is None and any(g in all_surfaces_to_dispatch for g in group):
+            continue
         if chosen is None:
             for pref in ONE_OF_DEFAULT_PREFERENCE:
                 if pref in group:
@@ -145,7 +144,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     break
         if chosen is None:
             chosen, reason = group[0], "group order fallback (no preference matched)"
-        all_surfaces_to_dispatch[chosen] = "one_of"
+        all_surfaces_to_dispatch.setdefault(chosen, "one_of")
         print(f"one_of[{ct_id}]: chose {chosen!r} from {group} ({reason})")
 
     # Normal QA runs never consult ambient/global skip tokens. Legacy token

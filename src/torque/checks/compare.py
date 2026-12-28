@@ -126,6 +126,8 @@ class Outcome:
 
 def _grants(node) -> list[str]:
     """What an access entry grants: its true flags, and a tab visibility other than None or Hidden."""
+    if node.tag == "layoutAssignments" and node.value("layout"):
+        return ["layout"]
     out = [c.tag for c in node.children if c.tag in FLAG_TAGS and c.text.strip().lower() == "true"]
     vis = node.value("visibility")
     if vis and vis.lower() not in NO_TAB_ACCESS:
@@ -165,6 +167,8 @@ def _nk(node) -> str:
 def _text(node) -> str:
     """A leaf's value for comparing: 0 and 0.0 (or 65 and 65.0) are one number; an API name's case does not count."""
     t = node.text.strip()
+    if node.tag == "stringValue":
+        return t
     if NUMBER.fullmatch(t) and "." in t:
         return t.rstrip("0").rstrip(".")          # 65.0 is 65 and 1.50 is 1.5; 007 stays 007
     return unquote(t).lower() if node.tag in KEYS else t
@@ -179,7 +183,7 @@ def _defaultish(node) -> bool:
     """A leaf with a default value, or an element holding only such leaves: it carries nothing."""
     if node.children:
         return all(_defaultish(c) for c in node.children)
-    return node.text.strip().lower() in DEFAULTISH
+    return node.tag != "stringValue" and node.text.strip().lower() in DEFAULTISH
 
 
 def _fp(node) -> tuple:
@@ -273,9 +277,8 @@ class _Run:
                           "after the deploy, or the file is not what was deployed")
             return
         known = SERVER_ADDITIONS.get(self.type, {}).get(tag)
-        if known is not None:
-            ok = known(node) if callable(known) else (not node.children and not source_has
-                                                      and node.text.strip() in known)
+        if known is not None and not source_has:
+            ok = known(node) if callable(known) else (not node.children and node.text.strip() in known)
             if ok:
                 self.out.known_additions.append(label)
                 return

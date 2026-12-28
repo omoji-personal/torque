@@ -260,6 +260,8 @@ def test_setup_ends_with_a_real_trial(shelf, capsys, monkeypatch):
     monkeypatch.setattr(models, "MODELS", (broken,))
     code, out, err = run(capsys, "setup", "--yes")
     assert code == 2 and "tiny could not be loaded (ZeroDivisionError)" in err and "Ready" not in out
+    monkeypatch.setattr(models, "detectors", lambda: [("tiny", lambda text: 1 / 0)])
+    assert "tiny failed (ZeroDivisionError)" in run(capsys, "setup", "--yes")[2]
 
 
 def test_the_two_real_models_are_fixed_by_version_and_content():
@@ -274,6 +276,8 @@ def test_a_long_text_is_read_in_overlapping_windows_with_the_right_places():
     text = "x " * 600 + NAME + " y" * 600
     found = models.in_windows(by_name, text)
     assert {text[s.start:s.end] for s in found} == {NAME}
+    split = "x " * (models.WINDOW // 2 - 1) + NAME
+    assert {split[s.start:s.end] for s in models.in_windows(by_name, split)} == {NAME}
 
 
 def test_torque_without_the_extra_loads_none_of_its_packages():

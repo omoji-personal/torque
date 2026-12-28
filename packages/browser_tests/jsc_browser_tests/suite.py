@@ -135,10 +135,14 @@ async def run_suite(config) -> int:
     from . import report, manifest
     from .runner import FlowResult
 
+    from .sf_client import SfClient
+
     sf = config["sf"]
     target_org = config.get("target_org") or getattr(sf, "target_org", None)
     if not target_org:
         raise ValueError("An explicit target org is required")
+    if isinstance(sf, SfClient) and sf.target_org != target_org:
+        raise ValueError("Suite target org differs from the Salesforce client target")
 
     flows = config.get("flows")
     if flows is None:
@@ -165,11 +169,11 @@ async def run_suite(config) -> int:
 
     if write_gate_ok:
         from .provisioning.object_registry import load_registry
-        from .provisioning.teardown import verify_zero_leak
+        from .provisioning.teardown import MissingCount, carrier_scope, verify_zero_leak
         base = Path(config.get("run_dir") or ".")
         run_dir = artifact_child(base, runid)
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        cell_config = {**config, "run_dir": str(run_dir), "runid": runid}
+        cell_config = {**config, "target_org": target_org, "run_dir": str(run_dir), "runid": runid}
         # Preserve the record-name prefix independently of the encoded artifact path.
         cells = expand_cells(flows, profiles)
         cell_config["profiles"] = list(dict.fromkeys(c.profile for c in cells if c.applicable))
@@ -188,6 +192,7 @@ async def run_suite(config) -> int:
 
         executor = config.get("cell_executor") or _live_cell_executor
         executed = 0
+        ran_writer = False
         for cell in cells:
             if not cell.applicable:
                 not_applicable = FlowResult(flow_name=cell.flow.spec.name, profile=cell.profile,
@@ -214,6 +219,7 @@ async def run_suite(config) -> int:
                 cell_dir = run_dir / artifact_dir
                 try:
                     cell_dir.mkdir(exist_ok=True, mode=0o700)
+                    ran_writer = ran_writer or getattr(cell.flow.spec, "writes", True)
                     fr = await executor(cell, {**cell_config, "run_dir": str(cell_dir), "cell_id": cell_id})
                 except Exception as exc:
                     fr = FlowResult(flow_name=cell.flow.spec.name, profile=cell.profile,
@@ -230,11 +236,18 @@ async def run_suite(config) -> int:
 
         # post-run zero-leak verification: TEST-<runid> carrier survivors == teardown leak
         try:
-            carriers = [api for api, e in load_registry(config.get("registry_path")).items() if e.test_record_carrier]
+            carriers, gap = carrier_scope(load_registry(config.get("registry_path")))
             if carriers and not preflight_failed:
-                survivors = verify_zero_leak(sf, runid, carriers)
-                cleanup_status = "LEAK_OBSERVED" if survivors else "OBSERVED_CLEAR"
-                cleanup_detail = f"Queried {len(carriers)} configured objects by this run's name prefix; no claim about objects outside that scope."
+                if not ran_writer:
+                    gap = ""  # A read-only run leaves no child records.
+                try:
+                    survivors = verify_zero_leak(sf, runid, carriers)
+                except MissingCount as exc:
+                    survivors = exc.survivors
+                    gap = f"{gap} {exc}".strip()
+                cleanup_status = "LEAK_OBSERVED" if survivors else ("NOT_CHECKED" if gap else "OBSERVED_CLEAR")
+                cleanup_detail = gap or (f"Queried {len(carriers)} configured objects by this run's name prefix; "
+                                         "no claim about objects outside that scope.")
             elif requires_writes and not preflight_failed:
                 cleanup_status = "NOT_CHECKED"
                 cleanup_detail = "No test-record registry supplied for this mutating flow; cleanup has not been verified."

@@ -341,6 +341,12 @@ def gate_hook_item(python: str, event: str = "PreToolUse") -> dict:
     return item
 
 
+def hook_calls(entry) -> list:
+    """The calls of one entry in a settings file; none when it holds something else there."""
+    calls = entry.get("hooks") if isinstance(entry, dict) else None
+    return calls if isinstance(calls, list) else []
+
+
 def gate_hook_call(item) -> tuple[str, ...] | str | None:
     """How a hook entry runs the gate: its argument vector in exec form (`args` set),
     its command line in shell form, or None when it does not run torque.gate."""
@@ -372,10 +378,15 @@ def _gate_item(item) -> bool:
     return gate_hook_call(item) is not None
 
 
+# With one of these Claude Code runs a hook beside the call, or for some calls only.
+UNGATED_FIELDS = ("async", "asyncRewake", "if")
+
+
 def _rewritten(item: dict, wanted: dict) -> dict:
-    """Torque's own gate entry as `wanted` writes it; fields Torque does not set stay."""
-    return {**{key: value for key, value in item.items() if key not in ("command", "args", "shell", "onFailure")},
-            **wanted}
+    """Torque's own gate entry as `wanted` writes it; fields Torque does not set stay, but for
+    those with which Claude Code would not wait for the check before a call."""
+    drop = {"command", "args", "shell", "onFailure"} | (set(UNGATED_FIELDS) if "onFailure" in wanted else set())
+    return {**{key: value for key, value in item.items() if key not in drop}, **wanted}
 
 
 def _with_hooks(settings: dict, hook_python: str | None = None) -> dict:
@@ -400,12 +411,18 @@ def _with_hooks(settings: dict, hook_python: str | None = None) -> dict:
     failure this whole mechanism exists to prevent."""
     python = hook_python or sys.executable
     out = dict(settings)
-    hooks = dict(out.get("hooks") or {})
+    hooks = out.get("hooks") or {}
+    if not isinstance(hooks, dict) or any(not isinstance(hooks.get(event) or [], list) for event in HOOK_EVENTS):
+        raise ws.WorkspaceError(".claude/settings.json holds hooks in a form Claude Code does not read; correct or "
+                                "remove them first")
+    hooks = dict(hooks)
     for event in HOOK_EVENTS:
         wanted = gate_hook_item(python, event)
         entries, present = [], False
         for entry in hooks.get(event) or []:
-            if isinstance(entry, dict) and isinstance(entry.get("hooks"), list) and any(map(_gate_item, entry["hooks"])):
+            if any(map(_gate_item, hook_calls(entry))):
+                if all(torque_hook_python(item) is not None for item in entry["hooks"]):
+                    entry = {**entry, "matcher": ".*"}
                 entry = {**entry, "hooks": [_rewritten(item, wanted) if torque_hook_python(item) is not None else item
                                             for item in entry["hooks"]]}
                 present = True
@@ -422,8 +439,7 @@ def _claude_wired(data: dict) -> bool | None:
     hooks = data.get("hooks", {})
     if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
         return None
-    return any(_gate_item(item) for entry in hooks.get("PreToolUse", []) if isinstance(entry, dict)
-               and isinstance(entry.get("hooks"), list) for item in entry["hooks"])
+    return any(_gate_item(item) for entry in hooks.get("PreToolUse", []) for item in hook_calls(entry))
 
 
 def _claude_merged(data: dict, entry: dict) -> dict:
@@ -466,9 +482,67 @@ def _antigravity_wired(data: dict) -> bool | None:
     from . import gate_antigravity as agy
     wired = any(agy.HOOK_MODULE in str(hook.get("command") or "")
                 for spec in data.values() if isinstance(spec, dict)
-                for entry in (spec.get("PreToolUse") or []) if isinstance(entry, dict)
-                for hook in (entry.get("hooks") or []) if isinstance(hook, dict))
+                and isinstance(spec.get("PreToolUse"), list)
+                for entry in spec["PreToolUse"] for hook in hook_calls(entry) if isinstance(hook, dict))
     return None if not wired and agy.HOOK_NAME in data else wired
+
+
+def _antigravity_converted(data: dict) -> tuple[dict, int]:
+    """Antigravity's hook file with each command Torque wrote before 2.0.0a29 replaced by
+    today's for the same interpreter (it answers "deny" itself when the gate cannot
+    start), and how many changed. Every other entry stays as it is."""
+    from . import gate_antigravity as agy
+    out, count = json.loads(json.dumps(data)), 0
+    for spec in out.values():
+        entries = spec.get("PreToolUse") if isinstance(spec, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            for item in hook_calls(entry):
+                written = agy.torque_hook(item.get("command")) if isinstance(item, dict) else None
+                if written is not None and not written[1]:
+                    item["command"] = agy.hook_command(written[0])
+                    count += 1
+    return (out, count) if count else (data, 0)
+
+
+def _short_limit(timeout) -> bool:
+    from . import gate_antigravity as agy
+    return isinstance(timeout, (int, float)) and timeout < agy.HOOK_TIMEOUT
+
+
+def _antigravity_rewritten(data: dict, python: str) -> dict:
+    """Antigravity's hook file with Torque's own entry pointed at `python`, covering every
+    tool, switched on and with time to answer. A command, a matcher or a switch that also serves someone
+    else's hook stays as it is."""
+    from . import gate_antigravity as agy
+    out = json.loads(json.dumps(data))
+    own = lambda item: isinstance(item, dict) and agy.torque_hook(item.get("command")) is not None
+    for spec in out.values():
+        entries = spec.get("PreToolUse") if isinstance(spec, dict) else None
+        entries = entries if isinstance(entries, list) else []
+        for entry in entries:
+            calls = hook_calls(entry)
+            alone = bool(calls) and all(map(own, calls))
+            for item in filter(own, calls):
+                item["command"] = agy.hook_command(python)
+                if _short_limit(item.get("timeout")):
+                    item["timeout"] = agy.HOOK_TIMEOUT
+            if alone:
+                entry["matcher"] = "*"
+        if entries and all(hook_calls(entry) and all(map(own, hook_calls(entry))) for entry in entries) \
+                and set(spec) <= {"PreToolUse", "enabled"}:
+            spec.pop("enabled", None)
+    return out
+
+
+def _store(path: Path, data: dict) -> None:
+    """Write a host's hook file: a new one, or the text of an existing one with its mode kept."""
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.exists():
+        # The file's mode and group stay: a settings file another account reads stays readable.
+        ws._atomic_replace_text(path, text, keep_mode=True)
+    else:
+        ws.atomic_write_new(path, text)
 
 
 def wire_gate_hooks(root, *, claude: bool = True, antigravity: bool = False, check: bool = False,
@@ -477,7 +551,8 @@ def wire_gate_hooks(root, *, claude: bool = True, antigravity: bool = False, che
     Code's in .claude/settings.json and, with `antigravity`, Antigravity's in
     .agents/hooks.json, for the interpreter that runs this (`python`). A Claude Code
     gate entry Torque wrote in shell form is converted to exec form for the same
-    interpreter; an entry the owner wrote and everything else in those files is kept,
+    interpreter, and an Antigravity entry it wrote before 2.0.0a29 to today's command;
+    an entry the owner wrote and everything else in those files is kept,
     and a file that is not a JSON object is never rewritten. One row per host: host, path,
     status (present, added, converted; missing or to_convert under `check`; failed with a
     reason) and the entry to add by hand."""
@@ -492,7 +567,7 @@ def wire_gate_hooks(root, *, claude: bool = True, antigravity: bool = False, che
     if antigravity:
         entry = agy.hook_entry(python)
         rows.append(_wire(root, ".agents/hooks.json", "Antigravity", entry, check, add,
-                          _antigravity_wired, lambda data, entry: {**data, **entry}))
+                          _antigravity_wired, lambda data, entry: {**data, **entry}, _antigravity_converted))
     return rows
 
 
@@ -522,18 +597,13 @@ def _wire(root: Path, relative: str, host: str, entry: dict, check: bool, add: b
         return {**row, "status": "missing"}
     else:
         data, status = merged(data, entry), "added"
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    new = not path.exists()
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if path.exists():
-            # The file's mode and group stay: a settings file another account reads stays readable.
-            ws._atomic_replace_text(path, text, keep_mode=True)
-        else:
-            ws.atomic_write_new(path, text)
-            if os.name != "nt" and relative == ".claude/settings.json":
-                # Readable to a setup delegate that later rewrites it with --with-hooks
-                # (docs/delegated-approver.md); the workspace folder itself stays private.
-                path.chmod(0o644)
+        _store(path, data)
+        if new and os.name != "nt" and relative == ".claude/settings.json":
+            # Readable to a setup delegate that later rewrites it with --with-hooks
+            # (docs/delegated-approver.md); the workspace folder itself stays private.
+            path.chmod(0o644)
     except OSError as exc:
         return {**row, "status": "failed", "reason": f"{relative} could not be written ({exc})"}
     return {**row, "status": status}
@@ -560,15 +630,18 @@ def _gate_items(root: Path):
             continue
         specs = [data.get("hooks")] if host == "Claude Code" else list(data.values())
         for item in (item for spec in specs if isinstance(spec, dict) for entries in spec.values()
-                     if isinstance(entries, list) for entry in entries if isinstance(entry, dict)
-                     for item in entry.get("hooks") or [] if isinstance(item, dict)):
+                     if isinstance(entries, list) for entry in entries
+                     for item in hook_calls(entry) if isinstance(item, dict)):
             if host == "Claude Code":
                 call, python = gate_hook_call(item), torque_hook_python(item)
                 if call is not None:
                     yield host, relative, data, item, python or (call[0] if isinstance(call, tuple) else None), python is not None
-            elif str(item.get("command") or "").endswith(f" -I -m {agy.HOOK_MODULE}"):
-                python = item["command"][:-len(f" -I -m {agy.HOOK_MODULE}")].strip('"')
-                yield host, relative, data, item, python, item["command"] == agy.hook_command(python)
+            else:
+                command, written = str(item.get("command") or ""), agy.torque_hook(item.get("command"))
+                if written is not None:
+                    yield host, relative, data, item, written[0], True
+                elif command.endswith(f" -I -m {agy.HOOK_MODULE}"):
+                    yield host, relative, data, item, command[:-len(f" -I -m {agy.HOOK_MODULE}")].strip('"'), False
 
 
 def other_gates(root) -> list[dict]:
@@ -597,8 +670,7 @@ def move_gate_hooks(root) -> list[str]:
         wanted = dict(item)
         if own and relative == ".claude/settings.json":
             event = next((name for name, entries in data["hooks"].items() if isinstance(entries, list)
-                          and any(item is held for entry in entries if isinstance(entry, dict)
-                                  for held in entry.get("hooks") or [])), "PreToolUse")
+                          and any(item is held for entry in entries for held in hook_calls(entry))), "PreToolUse")
             wanted = _rewritten(item, gate_hook_item(sys.executable, event))
         elif own:
             wanted["command"] = agy.hook_command(sys.executable)

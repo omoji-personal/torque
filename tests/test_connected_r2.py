@@ -202,7 +202,8 @@ def test_d4_require_refuses_after_suspension(w, tmp_path):
 
 
 def test_d4_sign_off_needs_a_time_and_the_record_its_client():
-    base = {"schema": consent.SCHEMA, "client": "acme", "status": "active", "data_allowed": ["metadata"],
+    base = {"schema": consent.SCHEMA, "client": "acme", "status": "active", "agreed_on": "2026-09-30",
+            "data_allowed": ["metadata"],
             "approved_orgs": [{"alias": "a", "org_id_18": "00D000000000001AAA", "kind": "sandbox"}],
             "reviewer": {"name": "R", "signed_off_at": "2026-09-30T10:00:00+00:00"}}
     assert consent.consent_problems(base) == []

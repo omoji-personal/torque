@@ -42,7 +42,7 @@ uv's makers and runs it; [their page](https://docs.astral.sh/uv/getting-started/
 **3. Install Torque.** This is the last release:
 
 ```sh
-uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a28/torque_salesforce-2.0.0a28-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a29/torque_salesforce-2.0.0a29-py3-none-any.whl
 ```
 
 It worked if you see `Installed 10 executables`. You only need the last one, `torque`.
@@ -74,7 +74,7 @@ and keep this window open. In a new window, type `cd torque-demo` first.
 **Already using [pipx](https://pipx.pypa.io/stable/installation/)?** Then this line replaces steps 2 and 3:
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a28/torque_salesforce-2.0.0a28-py3-none-any.whl
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a29/torque_salesforce-2.0.0a29-py3-none-any.whl
 ```
 
 If the window does not find `torque`, run `uv tool update-shell` or `pipx ensurepath`, open a new window
@@ -82,14 +82,14 @@ and repeat only the line that failed.
 
 ## From the ZIP, without uv
 
-Use this way if you may not install uv, or want to read the source first. If Torque is installed already,
-skip to [Review the change](#review-the-change).
+Use the ZIP if you want the source or cannot use uv. If Torque is installed,
+use step 4 above to make and enter the practice folder.
 
 ### Get the files
 
 1. [Download the main branch ZIP](https://github.com/omoji-personal/torque/archive/refs/heads/main.zip)
    or choose **Code > Download ZIP** on [GitHub](https://github.com/omoji-personal/torque).
-   The training files this guide uses are on `main` and in release `v2.0.0a28`.
+   The training files this guide uses are on `main` and in release `v2.0.0a29`.
 2. Extract the ZIP, for example in Downloads (on Windows a folder with a short path).
    Open the extracted `torque-main` folder containing `pyproject.toml`, `README.md` and `src`. Torque will make a second folder next to it, `torque-demo`.
 3. Use [Python 3.10 or newer](https://www.python.org/downloads/). Python 3.12 is
@@ -194,10 +194,9 @@ The check also brings up earlier lessons. The first one,
 lost: the deploy replaces the whole set. Both reports repeat the lessons and name follow-up commands for
 real work. There is nothing to retrieve, rate or edit here.
 
-A warning does not count as an error for the computer, so read the report even when the command
-succeeds. In an automated script, add `--fail-on warning` to
-make it stop on a warning. The training files are independent comparison samples. They are not a
-deployable project.
+Read the report even on success. Add `--fail-on warning` to exit 1 for a new warning or
+error. Inherited findings do not count. The training files are comparison samples only.
+Do not deploy them.
 
 ### 2. Keep the decision and the open test
 
@@ -275,7 +274,7 @@ can review the reasoning. Run Torque yourself to check the files.
 | Symptom | Next step |
 | --- | --- |
 | `uv: command not found` | Close the window and open a new one. Still not found: run step 2 again and read its last lines, or use [the ZIP](#get-the-files). |
-| `torque: command not found`, on Windows `torque` is not recognized | Close the window and open a new one. Still not found: run `uv tool update-shell` (with pipx: `pipx ensurepath`) and open another. From the ZIP, only the window you installed in knows `torque`: open a terminal in the extracted folder, repeat the line from the Mac steps that starts with `export PATH`, then type `cd ../torque-demo`. |
+| `torque: command not found`, on Windows `torque` is not recognized | Reopen the terminal. If needed, run `uv tool update-shell` or `pipx ensurepath` and reopen it. For the ZIP, start in the extracted folder. Repeat the line beginning with `$env:Path` in PowerShell or `export PATH` on Mac or Linux. Then run `cd ../torque-demo`. |
 | `no such file or folder: training/proposed` | The window is not in the practice folder. Type `cd torque-demo` and repeat the line. From the ZIP, that folder is next to the extracted one: `cd ../torque-demo`, on Windows `cd ..\torque-demo`. |
 | ZIP: Python is missing or older than 3.10 | Install a supported Python, reopen the terminal in the source folder and check the version again. Or use uv, which brings its own. |
 | ZIP: pip cannot find a project | Check that `pyproject.toml` is in this folder. Extract the ZIP first. Include the final dot in `pip install .`. |

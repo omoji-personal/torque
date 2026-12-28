@@ -1,5 +1,73 @@
 # Changelog
 
+## 2.0.0a29 - repairs from a review of the whole code: backups, undo, upgrades, reports, 2026-12-28 (not published to a package index)
+
+This version adds no new command. Torque's code, tests and guides were read from beginning to end by AI reviewers. Their
+notes were tested one by one, and most of what was wrong is repaired here. Two faults are left open;
+[the record of this version](docs/validation-alpha29.md#remaining-acceptance) names them. We know of no case where one
+of these faults did harm in a client's org.
+
+- **Backups and undo.** A bulk load or delete now uses one and the same copy of your file for the backup and for the
+  load, also when you save the original while the job runs. Torque now notices more backups that are incomplete, which
+  it took for complete before. It then stops a bulk delete in every org. In a production org it also stops a bulk
+  update, an upsert and a deploy with `--metadata`; in a sandbox it warns, and a bulk update, a bulk upsert and such a
+  deploy go on. A deploy that names a folder or a manifest still saves no earlier state. Undo checks the saved files
+  first, names fields that are missing, and looks whether a restored record is really back. Its preview prints every
+  step for undoing the undo.
+- **After an interruption.** When creating, changing or deleting a record stops halfway, also because you pressed
+  Ctrl+C, Torque tells you to look in the org before you try again. An upsert warns when it changed a record that has no
+  matching backup. Two windows can no longer take over the same abandoned lock on an org. Package changes that are still
+  running are reported as running, with exit code 22, and an answer Torque cannot read no longer counts as success.
+- **Upgrades of a workspace.** Going back to an earlier state keeps your copies when one of them is damaged, when the
+  order of the upgrades is not certain, or when another upgrade is still running. A preview and `--diff` refuse options
+  they would otherwise ignore. A handoff or export made twice no longer writes over a draft you edited.
+- **Checks before and after a deploy.** `torque check metadata` now lists the powerful rights that a change adds to a
+  profile before those the profile already had, in one message. `torque check deployed` sees a missing page layout
+  assignment, a different Flow version, and a changed text value in a Flow that looks like a number; it took some of
+  these for equal. `torque check result` and `torque check deployed` read the report that `torque deploy` saves.
+- **Browser checks** wait until the record form is visible, tell a missing field from an empty one, and keep to the
+  chosen org until they have cleaned up. `torque guarded test-records remove` has a new option, `--target-org`, for a
+  record ID that exists in two orgs, as after a sandbox copy. It takes the alias or the org ID.
+- **Masking** keeps the difference between record IDs that differ only in upper and lower case, also when a model takes
+  them for something else, as long as the ID stands by itself and not inside a longer address. It no longer replaces
+  every "the" because of one wrong guess, and covers a listed word also when the words around it look like a label.
+  Restoring no longer takes the placeholder of an IP address for that of a street address.
+- **Reports** more often tell a missing result from zero. `torque advisory receipt --strict` can now pass with
+  statements a person made: it counts them as settled and names each one. When the pictures of a screen recording cannot
+  be compared, the meeting tool goes on, warns, and says how many it could not compare. Without any usable picture it
+  stops.
+- **Build-only mode** knows more programs under their other names, and reads more of what a line of code does by
+  itself: a request to a Salesforce address, a sign-in to an org, a walk through a whole folder, the deletion of the
+  whole workspace. It also stops opening a page of an org in your browser. A program under another name now gets the
+  answer its plain name gets, so some lines pass that were stopped only because the name was unknown. Two harmless
+  kinds of line that it stopped now pass as well: a `case` with a pattern for everything else, and an HTTPie request
+  with the method PATCH, which is now decided like a POST. The guide says
+  [what it still cannot see](docs/ai-access.md#what-it-cannot-stop).
+- **Connected mode** follows build-only mode in this. A PATCH with HTTPie is decided like a POST there too, so it can
+  send a file of the session's own client without a question. A program it now knows under another spelling is decided
+  like the plain name, so reading from the client's own approved org, or a check-only deploy to it, may need no
+  question there either. Apart from that and those two kinds of line it lets nothing pass that 2.0.0a28 stopped or
+  asked about.
+- **Connected mode now refuses to start without a working safety check. This can stop a start that worked before.**
+  `torque launch` first runs the hook of the AI program it starts, Claude Code or Antigravity, on two made-up calls.
+  When the hook is missing, does not cover every call or does not answer as it should, nothing starts and the message
+  says how to repair it. An option that turns Claude Code's hooks off, such as `--bare`, stops the start too, and the
+  message says what to leave out. Build-only mode and work without a connection start as before. `torque approval
+  permissions --write --with-hooks` now writes the hook of both programs.
+- **Antigravity: a correction.** Our guides said that a hook that crashes blocks the call. That was true for the first
+  versions we saw; later ones run the call. Torque's hook there now answers "deny" itself when it cannot start.
+  `torque workspace upgrade` renews the entry in a workspace you already have. Every call a working hook let through
+  before still passes.
+- The guide for a separate approver account now lists every file to lock, Antigravity's hook file among them.
+- A consent record or a hook file that was damaged by hand is now reported as damaged. `torque client consent show` and
+  `torque doctor` ended with an error message from Python. A stored consent does not count as usable when its date does
+  not exist, such as 30 February, when an org in it is blank or contradicts another, or when it names no kind of data.
+  `torque client consent show` says what is wrong; record the consent again.
+- Lessons keep more of your quoted keys and examples as you wrote them, and are found again for a command with quoted or
+  attached paths. Torque says so when it saved a change but could not log the feedback.
+- The guides now match the commands. Among others corrected: handoffs, approvals, checks, recovery, masking, browser
+  sign-in, and what the hook does in each mode.
+
 ## 2.0.0a28 - build-only mode reads a command to the end or stops it, 2026-12-26 (not published to a package index)
 
 - **If you use build-only or connected mode, update.** In every published version up to 2.0.0a27, the check of

@@ -38,8 +38,8 @@ torque doctor --workspace . --client NAME
 ```
 
 `torque deploy` and `torque data` print the matching lessons on stderr before the step.
-They never block and never fail the command. What prints there is kept rare and
-specific: a lesson about a component type the step touches (from `--metadata` members,
+A busy lesson log can delay the step by 20 seconds. Torque looks for a lesson
+about a component type the step touches (from `--metadata` members,
 paths or the types the caller gives), or one whose command pattern names an option or
 value of this command (`*destructive*`, `--hard-delete`, `--manifest`). A task alone or a
 broad pattern ("any deploy") is not enough, and a lesson that answers an error
@@ -116,12 +116,10 @@ promoted_to: []
 Optional body, about 15 lines at most: the error text, a minimal reproduction, one example.
 ```
 
-- A person or an agent may edit the file. Keys Torque does not know are kept in the
-  lesson's own scope, and their names and values are scrubbed like the rest whenever
-  Torque writes the file. A copy to a wider scope (`promote`) leaves them out and the
-  proposal names them.
-- A file that cannot be read is skipped, named in the output and in `torque doctor`, and
-  never stops a command. `README.md` in a lessons folder is not read as a lesson.
+- Anyone may edit the file. Torque scrubs and keeps unknown top-level keys in this scope.
+  `promote` names and omits them. Rewriting the file drops unknown keys inside `applies`.
+- Torque skips unreadable files and those over 256 KiB. Check the output or
+  `torque doctor` for their names. `README.md` is ignored.
 - `applies.commands` are patterns with `*`. A Torque wrapper and the command it runs count
   as the same command: `torque deploy` and `sf project deploy start`, `torque deploy-quick`,
   `-resume`, `-abort` and `sf project deploy quick`, `resume`, `cancel`, `torque apex run`,
@@ -143,13 +141,13 @@ exception is an explicit question: `torque lesson for` shows up to two matching 
 of the selected client or initiative as hints, after the active lessons (see Recall). A
 firm candidate is never a hint, and a candidate never leaves its client.
 
-A candidate becomes active on a basis: `torque lesson verify ID --evidence
-reproduced[:REF] | official-doc:URL | second-occurrence[:REF] | consultant-said`. The same
-lesson captured again on another occasion is recorded as a second occurrence, which
-admits it; captured again on the same occasion, nothing is added. Another occasion is
-another day than every one the lesson's evidence names and, where both carry one,
-another session record. Two session records on one day are one occasion, so an agent
-cannot admit its own note by recording two sessions.
+A candidate becomes active on a basis such as `torque lesson verify ID --evidence
+reproduced --workspace . --client NAME`. Other choices include `official-doc:URL`,
+`second-occurrence` and `consultant-said`.
+
+A repeat capture can admit a candidate on a different day from all prior evidence
+and, when recorded, in a different session. A retired lesson stays retired. Use
+`restore` to bring it back.
 
 A file may be edited by hand, also to `state: active`. A client, initiative or firm
 lesson counts as active only when its record carries a basis: source `consultant`, or
@@ -177,11 +175,10 @@ asks for a basis. The rule is one function, `lesson.unbacked_active`.
   more), including error codes and known error messages the text quotes. What was
   inferred is printed so it can be corrected: `torque lesson edit ID --set
   applies.types=Flow,CustomField`.
-- `torque lesson harvest --host claude|codex|antigravity [--dir PATH] [--since DATE]` lists
-  the files the host's own memory changed since the last harvest: name, type, one-line
-  description, path. It copies nothing, because a host's memory mixes clients. A note
-  enters a scope only through `torque lesson add --from-file PATH ...` once someone has
-  chosen the scope. Started anywhere, also above the clients (`--dir` naming the
+- `torque lesson harvest --workspace . --host codex` lists up to 40 files changed
+  since the last harvest. Choose `claude`, `codex` or `antigravity`. Use `--dir PATH`,
+  `--since DATE` or `--limit N` as needed. It copies nothing. To add a note, choose
+  its scope and use `torque lesson add --from-file PATH ...`. Started anywhere, also above the clients (`--dir` naming the
   workspace or a folder that holds several workspaces), it never enters the folder of
   another client or initiative, of this workspace or any other (a folder with a
   `client.json` or `binding.json`, or under a workspace's `clients/` or `initiatives/`),
@@ -232,8 +229,8 @@ environment variable's name (`SF_PASSWORD`) and words such as `required` or `red
 Identifiers. An org Id (`00D`) or a user Id (`005`) is known by its key prefix and its
 length, 15 or 18 characters, whatever the rest is made of; `00DXXXXXXXXXXXX` is a
 placeholder. Other record Ids have no fixed prefix, so a broader heuristic marks a 15 or
-18 character token as one when it mixes three or more digits with letters and has the
-padding zeros of a record number, or when its 18-character checksum holds; an ordinary
+18 character token as one when it mixes three or more digits with letters and also has either
+the padding zeros of a record number or a valid 18-character checksum; an ordinary
 15-letter word, a short hash or a version number is left alone. In firm scope a client
 name, slug or org alias of two characters is matched as registered and in capitals, on
 word boundaries (`XY`, not `XYZ`); a one-character name is not matched, since it would
@@ -276,13 +273,11 @@ firm lesson, and every promotion proposal, is read by a person before it is appl
   lesson's command pattern that names an option or a value beyond the command's name
   (`*destructive*`, `sf project retrieve start*--manifest*`) weighs more than a broad one
   (`sf project deploy *`).
-- `--path` infers the metadata type from a file name, a folder or a `package.xml`
-  (`*.flow-meta.xml` is Flow, `*.field-meta.xml` is CustomField, and so on). Only names
-  are read, links to folders are not followed, and a path inside the folder of another
-  client or initiative of the workspace is not looked into. A folder walk reads at most
-  2,000 names and says so in one line when it stops there. An underscore joins a name:
-  `Flow:Update_Layout_Flow` is a flow, not a layout.
-- `--error` takes the first line of an error. It matches the lessons' error matchers and,
+- `--path` infers types from names. For an explicit XML file other than `*-meta.xml`,
+  it also looks for `<name>` entries in the first 200,000 characters. A folder walk
+  skips linked folders and other engagements. It reports a stop at 2,000 names.
+  Underscores join a name, so `Flow:Update_Layout_Flow` names one flow.
+- `--error` searches all supplied lines. It matches the lessons' error matchers and,
   for the advisory catalogue, a note whose title or symptom names the same error code or
   shares the error's wording.
 - A lesson about other component types than the ones asked for does not match on its
@@ -295,7 +290,7 @@ firm lesson, and every promotion proposal, is read by a person before it is appl
   followed by `If it worked: torque lesson verify ID --evidence reproduced`, which makes
   it active with its basis recorded. With `--json` they are under `candidate_hints`, apart
   from `lessons`; other matching candidates are counted in `candidates_not_shown`.
-  `--include-candidates` lists every matching candidate among the lessons instead.
+  `--include-candidates` includes them in the same limit (default 5).
 - Each lesson prints in three lines: id and WHEN, DO and WHY, then scope, evidence type,
   age and counters. Every print appends a `shown` event; when the session id is known, a
   lesson counts once per session and surface. `torque context`, which every session starts
@@ -328,7 +323,7 @@ never raises.
 | `verify ID [--evidence TYPE[:REF]]` | dates the lesson, sets the next review date, clears a stale mark, admits a candidate |
 | `retire ID --reason TEXT` | keeps the file, never shows the lesson |
 | `restore ID` | brings a retired lesson back, or clears a stale mark |
-| `edit ID --set key=value ...` | changes fields; lists as comma-separated words. The body is edited in the file. State and source are not set here: they change through `verify`, `retire` and `restore`, which record why |
+| `edit ID --set key=value ...` | A comma-separated value replaces the list. Edit the body in the file. Use `verify`, `retire` or `restore` for state. The source stays fixed. |
 | `show ID`, `list`, `search TERMS` | read; `show pending|active|archive` still lists by state |
 
 A new id is the date and eight random characters, chosen so that no lesson this command
@@ -364,9 +359,9 @@ the custom names (`Something__c`) in the text for a person to confirm (not refus
 firm lesson may name fields),
 and what a person must confirm. It applies nothing. `torque lesson promote --apply
 PROPOSAL` performs the one promotion that stays inside the workspace, client (or
-initiative) to firm: it scrubs the text between the fences again, every key in it
-included, and writes that text and nothing else as the firm copy, then marks the source
-`promoted_to`. For a rule, a skill,
+initiative) to firm. It scrubs the fenced text and every key again. The firm copy is
+saved as `active` regardless of the proposed state. The source gets `promoted_to`.
+For a rule, a skill,
 a recipe, a check or a platform lesson the proposal is the deliverable: shared and
 shipped guidance is changed by a person or a pull request, and the lesson is then
 recorded with `torque lesson edit ID --set promoted_to=rule:NAME`. Apply only on the
@@ -432,11 +427,10 @@ Platform lessons live in `lessons/*.md` in the Torque repository and are bundled
 
 ## From the earlier store
 
-`torque lesson migrate --workspace . --client NAME` imports the earlier JSON lessons
-(`state/memory/lessons/`) of the selected client into this format, once: pending lessons
-become candidates, active ones stay active, archived ones are retired. The old files are
-left in place. The hook-driven capture, spool, ranker, index and injector of the earlier
-package had no caller and were removed.
+`torque lesson migrate --workspace . --client NAME` imports from `state/memory/lessons/`
+and keeps the old files. Pending becomes candidate, archived becomes retired. Active
+lessons without a basis count as candidates. Even on exit 0, check `problems` in
+`--json` for skipped lessons.
 
 ## Limits
 

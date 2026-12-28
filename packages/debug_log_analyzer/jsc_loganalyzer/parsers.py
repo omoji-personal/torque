@@ -38,9 +38,11 @@ class _Event:
 
 def _events(lines: list[str]) -> list[_Event]:
     events: list[_Event] = []
+    timestamped = False
     for i, line in enumerate(lines):
         m = _EVENT_LINE.match(line.rstrip())
-        if m:
+        if m and not (timestamped and line.lstrip().startswith("|")):
+            timestamped = not line.lstrip().startswith("|")
             events.append(_Event(i, m.group("name"), m.group("fields") or ""))
         elif events and events[-1].name:
             events[-1].more.append((i, line))
@@ -180,11 +182,16 @@ def parse_missing_callout_response(log: str, lines: list[str]) -> list[Finding]:
     """For every CALLOUT_REQUEST, expect a CALLOUT_RESPONSE within ~50 subsequent lines."""
     findings: list[Finding] = []
     events = _events(lines)
-    for n, event in enumerate(events):
+    responses = iter(e.line for e in events if e.name == "CALLOUT_RESPONSE")
+    response = next(responses, None)
+    for event in events:
         if event.name != "CALLOUT_REQUEST":
             continue
-        later = (other for other in events[n + 1:] if other.line <= event.line + 50)
-        if not any(other.name == "CALLOUT_RESPONSE" for other in later):
+        while response is not None and response <= event.line:
+            response = next(responses, None)
+        if response is not None and response <= event.line + 50:
+            response = next(responses, None)
+        else:
             findings.append(
                 Finding(
                     category="missing-callout-response",
@@ -272,15 +279,18 @@ def parse_vr_inside_trigger(log: str, lines: list[str]) -> list[Finding]:
     return findings
 
 
-# Clause-aware bounds checks: match WHERE / LIMIT as whole words anywhere in the
-# reconstructed statement (case-insensitive). `\b` word boundaries prevent a
-# field name like `Limit_Value__c` or `Somewhere__c` from satisfying the check
-# — only a real `WHERE` / `LIMIT` keyword counts. (The earlier space-padded
-# `" LIMIT "` check already refuted the Limit_Value__c false-positive; the
-# word-boundary form preserves that guarantee while also catching a LIMIT/WHERE
-# that lands at the very start/end of a reconstructed fragment.)
-_HAS_WHERE = re.compile(r"\bWHERE\b", re.IGNORECASE)
-_HAS_LIMIT = re.compile(r"\bLIMIT\b", re.IGNORECASE)
+def _outer_bound(query: str) -> bool:
+    """Only a clause at the outer SELECT can restrict the parent records."""
+    depth = 0
+    for match in re.finditer(r"'(?:\\.|[^'\\])*'|[()]|\b(?:WHERE|LIMIT)\b", query, re.I):
+        token = match[0]
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth = max(depth - 1, 0)
+        elif not depth and not token.startswith("'"):
+            return True
+    return False
 
 
 def parse_unbounded_soql(log: str, lines: list[str]) -> list[Finding]:
@@ -299,7 +309,7 @@ def parse_unbounded_soql(log: str, lines: list[str]) -> list[Finding]:
         if not m:
             continue
         full_query = " ".join([m.group(0).strip(), *(text.strip() for _, text in event.more if text.strip())])
-        if not _HAS_WHERE.search(full_query) and not _HAS_LIMIT.search(full_query):
+        if not _outer_bound(full_query):
             findings.append(
                 Finding(
                     category="unbounded-soql",

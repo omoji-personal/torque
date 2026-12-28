@@ -21,6 +21,7 @@ import sys
 import time
 
 from . import _common as c
+from .data_create import _get_record
 
 
 # Salesforce API name: starts with a letter, then letters/digits/underscores,
@@ -142,6 +143,15 @@ def run(args: argparse.Namespace) -> int:
         t0 = time.monotonic()
         if snapshot_status == "complete":
             after_row = _get_record(args.target_org, args.sobject, args.record_id)
+            rid = after_row.get("Id") if isinstance(after_row, dict) else None
+            if not isinstance(rid, str) or rid[:15] != args.record_id[:15]:
+                ctx.update_phase("post_finalize", status="partial",
+                                 duration_seconds=round(time.monotonic() - t0, 2),
+                                 error="The requested record could not be read back.")
+                ctx.manifest["snapshot_status"] = "partial"
+                ctx.save()
+                print("Could not verify the restored record. Check the org before retrying.", file=sys.stderr)
+                return c.EXIT_POST_FINALIZE_FAILED
             ctx.manifest["payload"]["after_row"] = after_row
         ctx.update_phase("post_finalize",
             status="complete", duration_seconds=round(time.monotonic() - t0, 2),
@@ -155,16 +165,3 @@ def run(args: argparse.Namespace) -> int:
 
     finally:
         ctx.release_lock()
-
-
-def _get_record(target_org: str, sobject: str, record_id: str) -> dict | None:
-    cmd = ["sf", "data", "get", "record",
-           "--target-org", target_org, "--sobject", sobject, "--record-id", record_id, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=30)
-    if code != 0:
-        return None
-    import json
-    try:
-        return json.loads(stdout).get("result", {})
-    except json.JSONDecodeError:
-        return None

@@ -62,10 +62,9 @@ and handoff but no org, consent, approval or connected-mode powers; see
 solution design, configuration, testing, support, and handoffs. It does not
 claim to encode their actual policies or imply employer approval of this tool.
 
-Choose an explicit client for context and an explicit org for execution. Normal
-Salesforce authentication and the user's task authorization remain in effect.
-There is no separate Torque permission ceremony. Existing platform limits and
-meaningful checks in optional execution wrappers still apply.
+Name the client and org. Salesforce authentication, the user's authorization,
+platform limits and wrapper checks still apply. Connected mode requires
+`--approval required` and Torque approval for writes and browser windows.
 
 Private workspaces are a context organization boundary, not an operating-system
 sandbox: the assistant and tools retain the filesystem access their host grants.

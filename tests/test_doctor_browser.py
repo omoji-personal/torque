@@ -41,7 +41,8 @@ def test_the_module_without_a_browser_is_not_browser_ready(machine):
                for action in report["next_actions"])
 
 
-def test_host_tab_login_is_ready_with_the_cli_alone(machine):
+def test_host_tab_login_is_ready_with_the_cli_alone(machine, monkeypatch):
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object() if name == "yaml" else None)
     code, output = doctor("--for", "browser-login", "--json")
     report = json.loads(output)
     assert code == 0 and report["ready"] is True
@@ -51,9 +52,21 @@ def test_host_tab_login_is_ready_with_the_cli_alone(machine):
     assert "Playwright" in report["capabilities"]["browser"]["covers"]
 
 
-@pytest.mark.parametrize("folder", ["chromium-1140", "chromium_headless_shell-1140"])
-def test_a_downloaded_browser_makes_the_playwright_mode_ready(machine, folder):
-    (machine / folder).mkdir()
+def install(folder, program="chrome-win/chrome.exe"):
+    path = folder / program
+    path.parent.mkdir(parents=True)
+    path.write_text("", encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("folder, program", [
+    ("chromium-1140", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"), ("chromium-1140", "chrome-linux/chrome"),
+    ("chromium-1260", "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+    ("chromium-1140", "chrome-win/chrome.exe"), ("chromium_headless_shell-1140", "chrome-linux/headless_shell"),
+    ("chromium_headless_shell-1260", "chrome-headless-shell-mac-arm64/chrome-headless-shell"),
+])
+def test_a_downloaded_browser_makes_the_playwright_mode_ready(machine, folder, program):
+    install(machine / folder, program)
     code, output = doctor("--for", "browser", "--json")
     report = json.loads(output)
     assert code == 0 and report["ready"] is True and report["capabilities"]["browser"]["missing"] == []
@@ -87,7 +100,7 @@ def test_without_the_cli_neither_mode_is_ready(monkeypatch):
 
 def test_browsers_inside_the_package_are_found(monkeypatch, tmp_path):
     package = tmp_path / "site" / "playwright"
-    (package / "driver" / "package" / ".local-browsers" / "chromium-1140").mkdir(parents=True)
+    install(package / "driver" / "package" / ".local-browsers" / "chromium-1140")
     spec = type("Spec", (), {"origin": str(package / "__init__.py")})()
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: spec if name == "playwright" else None)
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")

@@ -203,6 +203,11 @@ class TestExitCodeLogic(unittest.TestCase):
         findings = code_analyzer.violations_to_findings(FIXTURE)
         self.assertTrue(code_analyzer.has_blocking(findings))
 
+    def test_one_severity_alone_blocks(self):
+        for severity, blocks in ((1, True), (2, True), (3, False), (4, False), (5, False)):
+            report = {**FIXTURE_P2_ONLY, "violations": [{**FIXTURE_P2_ONLY["violations"][0], "severity": severity}]}
+            self.assertEqual(code_analyzer.has_blocking(code_analyzer.violations_to_findings(report)), blocks, severity)
+
     def test_has_blocking_false_when_only_p2(self):
         findings = code_analyzer.violations_to_findings(FIXTURE_P2_ONLY)
         self.assertFalse(code_analyzer.has_blocking(findings))

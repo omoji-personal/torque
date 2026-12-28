@@ -1176,7 +1176,13 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
 
     # Extract any path-like tokens from the change description that look like apex files
     # R1 Codex-007: triggers handled wrong by jsc_probes — filter to .cls only for honesty
-    raw_paths = re.findall(r"\S+\.(?:cls|trigger)\b", change_description)
+    source_path = re.compile(
+        r'"([^"\n]+\.(?:cls|trigger))"|'
+        r"'([^'\n]+\.(?:cls|trigger))'|"
+        r"`([^`\n]+\.(?:cls|trigger))`|"
+        r"""([^\s"'`]+\.(?:cls|trigger)\b)"""
+    )
+    raw_paths = [match[1] or match[2] or match[3] or match[4] for match in source_path.finditer(change_description)]
     trigger_paths_dropped = [p for p in raw_paths if p.endswith(".trigger")]
     raw_paths = [p for p in raw_paths if p.endswith(".cls")]
     # Per audit codex-R3-P1-10: strip Markdown / quote punctuation from token edges
@@ -1538,6 +1544,9 @@ def _vision_manifest_inventory(target_org: str):
     scope = workspace_root().resolve()
     if not qa_base.is_relative_to(scope):
         raise ValueError("Browser evidence path escapes the selected client")
+    def unreadable(error):
+        raise error
+
     manifests = []
     # The writer shortens the folder name when the workspace path is long (Windows).
     names = (artifact_child(qa_base, target_org).name, artifact_component(target_org), target_org)
@@ -1549,7 +1558,7 @@ def _vision_manifest_inventory(target_org: str):
             continue
         if not target_root.is_dir() or not target_root.resolve().is_relative_to(qa_base):
             raise ValueError("Browser target evidence directory escapes the selected client")
-        for directory, dirs, files in os.walk(target_root, followlinks=False):
+        for directory, dirs, files in os.walk(target_root, followlinks=False, onerror=unreadable):
             current = Path(directory)
             if any((current / name).is_symlink() for name in dirs):
                 raise ValueError("Browser run evidence directory must not be a symlink")

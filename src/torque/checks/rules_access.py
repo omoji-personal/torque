@@ -120,21 +120,31 @@ def profile_in_change(comp: Component, ctx: Context) -> list[Finding]:
                     "change.", line=comp.line, subject="profile")]
 
 
+def _powerful_grants(comp: Component) -> list[str]:
+    named = [POWERFUL_USER[u.value("name")] for u in comp.node.all("userPermissions")
+             if u.flag("enabled") and u.value("name") in POWERFUL_USER]
+    named += [f"{label} on {op.value('object')}" for op in comp.node.all("objectPermissions")
+              for tag, label in POWERFUL_OBJECT.items() if op.flag(tag)]
+    return named
+
+
 def powerful_permission(comp: Component, ctx: Context) -> list[Finding]:
     if comp.type not in GRANT_TYPES or comp.node is None:
         return []
     if comp.type == "Profile":       # one finding per profile: an administrator profile enables many of these
-        named = [POWERFUL_USER[u.value("name")] for u in comp.node.all("userPermissions")
-                 if u.flag("enabled") and u.value("name") in POWERFUL_USER]
-        named += [f"{label} on {op.value('object')}" for op in comp.node.all("objectPermissions")
-                  for tag, label in POWERFUL_OBJECT.items() if op.flag(tag)]
+        named = _powerful_grants(comp)
+        inherited = None
+        if comp.baseline is not None and comp.baseline.node is not None:
+            old = set(_powerful_grants(comp.baseline))
+            inherited = all(name in old for name in named)
+            named.sort(key=lambda name: name in old)
         if not named:
             return []
         shown = ", ".join(named[:6]) + (f" and {len(named) - 6} more" if len(named) > 6 else "")
         return [Finding("access.powerful-permission", "warning", comp, f"The profile enables {shown}.",
                         "A profile deploy gives these to everyone who has the profile; keep them only if the "
                         "requirement names them, and grant the rest through permission sets.", line=comp.line,
-                        subject="profile-powerful")]
+                        subject="profile-powerful", inherited=inherited)]
     out = []
     for up in comp.node.all("userPermissions"):
         name = up.value("name")

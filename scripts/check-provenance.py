@@ -10,7 +10,7 @@ def main():
     manifest = json.loads((root / "packages/provenance.json").read_text(encoding="utf-8"))
     problems = []
     seen = set()
-    for entry in manifest["files"]:
+    for entry in [*manifest["files"], *manifest["new_files"]]:
         name = entry["path"]
         path = root / name
         if name in seen or Path(name).is_absolute() or ".." in Path(name).parts:

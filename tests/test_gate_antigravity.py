@@ -495,9 +495,11 @@ def test_a_check_that_ends_while_the_time_runs_out_gives_one_answer_a_denial():
 
 
 def test_the_hook_command_is_isolated_and_quoted_only_when_needed():
-    assert agy.hook_command("/opt/venv/bin/python") == "/opt/venv/bin/python -I -m torque.gate_antigravity"
-    assert agy.hook_command(r"C:\Program Files\venv\python.exe") == (
-        r'"C:\Program Files\venv\python.exe" -I -m torque.gate_antigravity')
+    assert agy.hook_command("/opt/venv/bin/python").startswith("/opt/venv/bin/python -I -m torque.gate_antigravity || ")
+    spaced = agy.hook_command(r"C:\Program Files\venv\python.exe", windows=True)
+    assert spaced.startswith(r'"C:\Program Files\venv\python.exe" -I -m torque.gate_antigravity || ')
+    # cmd keeps a line's quotes only when there are exactly two, so the answer after || adds none.
+    assert spaced.count('"') == 2 and not set("&<>^%!") & set(spaced)
     entry = agy.hook_entry("/opt/venv/bin/python")[agy.HOOK_NAME]["PreToolUse"][0]
     assert entry["matcher"] == "*" and entry["hooks"][0]["timeout"] == agy.HOOK_TIMEOUT
 

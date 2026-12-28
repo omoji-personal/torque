@@ -8,10 +8,15 @@ what it refuses in a Claude Code one.
 Register it in the workspace's `.agents/hooks.json` (see `hook_entry`):
 
   {"torque-gate": {"PreToolUse": [{"matcher": "*", "hooks": [
-      {"type": "command", "command": "PYTHON -I -m torque.gate_antigravity", "timeout": 30}]}]}}
+      {"type": "command", "command": "PYTHON -I -m torque.gate_antigravity || DENY", "timeout": 30}]}]}}
 
-Antigravity blocks a call when its hook crashes, runs past its timeout or prints
-no decision, so a missing interpreter or a failed import blocks too.
+A hook that fails does not stop the call: Antigravity logs a missing program, an exit
+code other than 0, a timeout or an answer it cannot read, and runs the call (its own
+hooks.md in 1.5.29; seen with 1.6.4 on Linux). Only a valid "deny" stops one. DENY is
+therefore a second command that prints that answer when the first one cannot start or
+fails, for example because the interpreter moved or Torque does not load. A hook that
+runs past its timeout is the case it cannot cover; the gate answers well inside it.
+Versions 1.3.1 and 1.4.9 blocked the call after such a failure.
 
 Antigravity has no answer that means "no opinion". A call the gate has no
 objection to is answered "allow" only when it is a read inside the folders the
@@ -85,6 +90,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import threading
 
@@ -154,12 +160,62 @@ _PATH_ARGUMENTS = ("AbsolutePath", "Path", "DirectoryPath", "SearchPath", "Searc
 UNATTENDED = "binding"
 
 
-def hook_command(python: str) -> str:
+CANNOT_START = ("Torque gate: it could not start, so this call is blocked. In your own terminal, run torque doctor for "
+                 "this workspace.")
+
+
+def _deny_command(windows: bool) -> str:
+    """The command that answers "deny" for a gate that could not. `sh` prints the JSON
+    itself. On Windows the text holds no double quote, because how one survives
+    `cmd /c` depends on how the caller quoted the whole line; PowerShell puts them in."""
+    if not windows:
+        return "echo '" + json.dumps({"decision": "deny", "reason": CANNOT_START}) + "'"
+    return ("powershell -NoProfile -NonInteractive -Command ('{#decision#:#deny#,#reason#:#" + CANNOT_START
+            + "#}').Replace('#',[string][char]34)")
+
+
+def _quoted(python: str, windows: bool) -> str:
+    if not windows and re.search(r"[^\w\s@%+=:,./~-]", python):
+        return shlex.quote(python)                       # sh reads an apostrophe or a bracket as its own
+    return f'"{python}"' if re.search(r"\s", python) else python
+
+
+def _plain_command(python: str, windows: bool) -> str:
+    return f"{_quoted(python, windows)} -I -m {HOOK_MODULE}"
+
+
+def hook_command(python: str, windows: bool | None = None) -> str:
     """The hook command for an interpreter that has Torque installed. Antigravity
     runs it through `cmd /c` on Windows and `sh -c` elsewhere, from `.agents/`.
     -I keeps the working folder, PYTHONPATH and the user site off sys.path, so a
-    torque/ folder written into the workspace is never imported."""
-    return (f'"{python}"' if re.search(r"\s", python) else python) + f" -I -m {HOOK_MODULE}"
+    torque/ folder written into the workspace is never imported. What follows `||`
+    answers "deny" when that interpreter does not start or the gate fails."""
+    windows = os.name == "nt" if windows is None else windows
+    return f"{_plain_command(python, windows)} || {_deny_command(windows)}"
+
+
+def torque_hook(command) -> tuple[str, bool] | None:
+    """(interpreter, whether it is today's form) of a hook command Torque wrote: today's,
+    or the one before 2.0.0a29 without the answer after `||`. None for any other command."""
+    text = command if isinstance(command, str) else ""
+    for tail, windows in ((" || " + _deny_command(False), False), (" || " + _deny_command(True), True), ("", None)):
+        end = f" -I -m {HOOK_MODULE}{tail}"
+        if not text.endswith(end):
+            continue
+        written = text[:-len(end)]
+        if windows is False:
+            try:
+                words = shlex.split(written)
+            except ValueError:
+                words = []
+            if len(words) == 1 and written == _quoted(words[0], False):
+                return words[0], os.name != "nt"
+        python = written.strip('"')
+        if written == (f'"{python}"' if re.search(r"\s", python) else python):
+            # Before 2.0.0a29 a path was put in quotes only for a space in it.
+            return python, windows is not None and windows == (os.name == "nt") and written == _quoted(python, windows)
+        return None
+    return None
 
 
 def hook_entry(python: str) -> dict:
@@ -399,7 +455,7 @@ def _answer() -> tuple[str, str] | None:
             raise ValueError("the hook input must be a JSON object")
         if "toolCall" not in payload:
             # An event with no tool call (after a call, around a model call, at the
-            # end): nothing to decide. For a tool call this is no decision, a block.
+            # end): nothing to decide.
             return None
         event = gate_event(payload)
         # The folder the session was started in binds it, as CLAUDE_PROJECT_DIR does

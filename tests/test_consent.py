@@ -1,4 +1,5 @@
 from collections import namedtuple
+import hashlib
 import json
 
 import pytest
@@ -52,7 +53,7 @@ def test_evidence_is_captured_with_hash(firm):
     item = record(root, letter)
     client = root / "clients" / "acme"
     assert (client / item["evidence"]["path"]).read_bytes() == letter.read_bytes()
-    assert len(item["evidence"]["sha256"]) == 64
+    assert item["evidence"]["sha256"] == hashlib.sha256(letter.read_bytes()).hexdigest()
 
 
 def test_requires_operator(firm):
@@ -112,6 +113,115 @@ def test_hand_edited_record_is_not_usable(firm):
     path.write_text(json.dumps(data), encoding="utf-8")
     assert consent.consent_problems(consent.load_consent(root, "Acme"))
     assert consent.approved_org(consent.load_consent(root, "Acme"), "everything") is None
+
+
+@pytest.mark.parametrize("change", [
+    {"approved_orgs": "everything"}, {"approved_orgs": [1, {"alias": "acme-sbx"}]}, {"data_allowed": 5},
+    {"approved_orgs": None, "data_allowed": None}, {"reviewer": "Jane"},
+])
+def test_a_damaged_record_is_shown_with_its_problems(firm, capsys, change):
+    """`client consent show` and the history of the setup go on, and say what is wrong."""
+    from torque import cli, delegation
+    root, letter = firm
+    record(root, letter)
+    path = root / "clients" / "acme" / "consent.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")),
+                                "recorded_by_actor": {"account": "setup"}, **change}), encoding="utf-8")
+    assert cli.main(["client", "consent", "show", "--workspace", str(root), "--client", "Acme"]) == 0
+    assert "Not usable: " in capsys.readouterr().out
+    assert any(step["step"] == "consent-record:acme" for step in delegation.setup_steps(root))
+
+
+@pytest.mark.parametrize("day", ["2026-02-30", "2026-13-01", "2025-02-29", "0000-01-01"])
+def test_a_day_that_does_not_exist_is_refused(firm, day):
+    root, letter = firm
+    with pytest.raises(ws.WorkspaceError, match="real date"):
+        record(root, letter, agreed_on=day)
+
+
+@pytest.fixture
+def signed(firm):
+    root, letter = firm
+    record(root, letter, agreed_on="2024-02-29")
+    return consent.sign_off(root, "Acme", "Reviewer", presence=YES)
+
+
+@pytest.mark.parametrize("change", [{}, {"agreed_on": None}, {"agreed_on": "2026-02-29"},
+                                    {"agreed_on": "20260228"}])
+def test_stored_agreement_day(signed, change):
+    signed.pop("agreed_on")
+    assert "agreed_on" in " ".join(consent.consent_problems({**signed, **change}))
+
+
+def test_stored_day_accepts_the_decimal_digits_used_by_earlier_writers(firm, signed):
+    # Earlier versions accepted any decimal digits in the four, two and two positions.
+    signed["agreed_on"] = "۲۰۲۴-۰۲-۲۹"
+    assert consent.consent_problems(signed) == []
+    signed["agreed_on"] = "۲۰۲۳-۰۲-۲۹"
+    assert "agreed_on" in " ".join(consent.consent_problems(signed))
+    with pytest.raises(ws.WorkspaceError, match="agreed_on"):
+        record(*firm, agreed_on="۲۰۲۴-۰۲-۲۹")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("alias", "  "), ("kind", ""), ("org_id_18", "00D00000000000!"),
+    ("org_id_18", "00D000000000001A"), ("org_id_18", "00D000000000001AA_"),
+])
+def test_stored_org_fields(signed, key, value):
+    signed["approved_orgs"][1][key] = value
+    assert "org" in " ".join(consent.consent_problems(signed))
+
+
+def test_stored_org_alias_must_be_unambiguous(signed):
+    first, second = signed["approved_orgs"]
+    first["org_id_18"] = first["org_id_18"][:15]
+    signed["approved_orgs"].append(dict(first))
+    assert consent.consent_problems(signed) == []
+    second["alias"] = first["alias"]
+    assert first["alias"] in " ".join(consent.consent_problems(signed))
+
+
+def test_stored_data_can_be_agreed_for_just_one_org(signed):
+    signed["data_allowed"] = []
+    org = signed["approved_orgs"][1]
+    org["extra_data"] = []
+    assert "data class" in " ".join(consent.consent_problems(signed))
+    org["extra_data"] = ["records"]
+    assert consent.consent_problems(signed) == []
+
+
+@pytest.mark.parametrize("client", ["acme", "beta"])
+def test_show_checks_the_selected_client_in_text_and_json(firm, signed, client, capsys):
+    from torque import cli
+    root, _ = firm
+    signed["client"] = client
+    path = root / "clients" / "acme" / "consent.json"
+    path.write_text(json.dumps(signed), encoding="utf-8")
+    args = ["client", "consent", "show", "--workspace", str(root), "--client", "Acme"]
+    assert cli.main(args) == 0
+    text = capsys.readouterr().out
+    assert ("another client" if client == "beta" else "Usable for connected work") in text
+    assert cli.main([*args, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {**signed, "problems": consent.consent_problems(signed, "acme")}
+    assert json.loads(path.read_text(encoding="utf-8")) == signed
+
+
+def test_show_json_without_a_record(firm, capsys):
+    from torque import cli
+    root, _ = firm
+    assert cli.main(["client", "consent", "show", "--workspace", str(root), "--client", "Acme", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["problems"] == ["no consent record"]
+
+
+def test_doctor_checks_the_selected_client(firm, signed, monkeypatch, tmp_path):
+    from torque import doctor_connected
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    root, _ = firm
+    path = root / "clients" / "acme" / "consent.json"
+    path.write_text(json.dumps({**signed, "client": "beta"}), encoding="utf-8")
+    report = doctor_connected.report(root, "Acme", probe=lambda event: (2, ""))
+    assert any("another client" in problem for problem in report["problems"])
 
 
 def test_file_is_private(firm):

@@ -72,7 +72,7 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
     ctx.scope_mode = sc.mode
     if sc.mode == "all":
         ctx.scope_word = "in scope"
-    found = rules.run(in_scope, ctx)
+    found = rules.run(in_scope, ctx, sc.baseline)
     dropped = Counter()
     ignored = set(ignore or []) | cfg.rules_everywhere()
     kept: list[Finding] = []
@@ -81,12 +81,9 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
             dropped[f.rule] += 1
         else:
             kept.append(f)
-    run, extra = analyzer.run(analyzer_mode, in_scope, project.root, kept, ignored, runner=runner)
-    for f in extra:
-        if f.rule in ignored or cfg.rule_ignored(f.rule, f.path):
-            dropped[f.rule] += 1
-        else:
-            kept.append(f)
+    run, extra = analyzer.run(analyzer_mode, in_scope, project.root, kept, ignored, runner=runner,
+                              rule_ignored=cfg.rule_ignored, dropped=dropped)
+    kept.extend(extra)
     kept = rules.order(kept)
     base = project.root or os.path.abspath(paths[0] if os.path.isdir(paths[0]) else os.path.dirname(paths[0]) or ".")
     types = sorted({c.type for c in in_scope})

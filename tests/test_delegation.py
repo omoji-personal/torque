@@ -40,7 +40,7 @@ def test_agent_reason_keeps_operator_present_messages():
 
 def test_set_delegate_needs_presence_or_an_administrator(root):
     with pytest.raises(ws.WorkspaceError, match="real terminal"):
-        delegation.set_delegate(root, "approver", ACCOUNT, ME, "ai", presence=NO, geteuid=lambda: ME,
+        delegation.set_delegate(root, "approver", ACCOUNT, ME, "ai", presence=NO, geteuid=lambda: ME or 1,
                                 getuid=lambda: ME + 1)
     delegation.set_delegate(root, "approver", ACCOUNT, ME, "ai", geteuid=ROOT)
     config = ws.load_workspace(root)[1]

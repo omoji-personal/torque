@@ -1,12 +1,15 @@
 # Guarded reads
 
-Connected mode lets an AI session read an org's metadata, and its records only when the client agreed to that.
-Some clients agree to metadata and nothing else. Guarded reads are for those orgs: they answer the questions a
-build needs without handing record data to the session.
+Connected mode reads an org's metadata, and its records only when the client agreed to that. Guarded
+reads are for a client who agreed to metadata and nothing else: they answer the questions a build
+needs without handing record data to the session.
 
-Off by default. It is a fallback for a firm that cannot get record access approved, and it is data
-minimization, not zero disclosure. The session learns counts, whether fields are filled in, and the values of
-what you chose to release. Every call is recorded, and `torque guarded exposure` shows what was shown.
+Each org needs `metadata` consent. For counts and fill rates add `counts`, for configuration
+`config_records`, for test data `test_records`. Adding `records` instead covers all three.
+
+Off by default. This is data minimization, not zero disclosure: a session sees counts, fill rates
+and released values. `torque guarded exposure`
+lists logged reads and fields. It omits values and can miss calls that failed before logging.
 
 ## What a session can do with it
 
@@ -41,10 +44,11 @@ begins with `~+`, `~-` or `~name`, is refused.
    does not know that name and treats the workspace as build-only: its hook refuses org work there, and its
    commands refuse the file. Its gate lacks fixes these rules rely on. Switching guarded reads off, or
    leaving connected mode, writes the plain name again.
-2. The client's consent, per org: `torque client consent record ... --data metadata --org acme-prod
-   --org-data acme-prod=counts,config_records,test_records`, then the second reviewer's sign-off as usual.
-   In PowerShell put the value in quotes (`--org-data "acme-prod=counts,config_records,test_records"`):
-   there an unquoted comma makes a list, and the command receives the classes as separate words.
+2. Use the actual date and an existing agreement file. Record only agreed classes.
+   `torque client consent record --workspace W --client C --agreed-on 2026-09-30
+   --evidence agreement.pdf --data metadata --org acme-prod
+   --org-data "acme-prod=counts,config_records,test_records"`
+   Keep the quotes in PowerShell. Get the second reviewer's sign-off.
    A consent that holds one of these classes is written in a newer format that an older Torque refuses, so
    every machine that works on this client needs this version.
 3. What may be shown, per client:
@@ -53,7 +57,8 @@ begins with `~+`, `~-` or `~name`, is refused.
    - a configuration object and the fields that show: `torque guarded policy release-object ... --object
      npsp__Trigger_Handler__c --fields npsp__Class__c,npsp__Object__c,npsp__Active__c --acknowledge-records`;
    - a test record: `torque guarded test-records add ... --object Account --id 001...
-     [--with-children Opportunity.AccountId]`.
+     [--with-children Opportunity.AccountId]`. `test-records remove ID` takes it off again; when several orgs
+     hold the same ID, `--target-org` names the one meant, by its alias or its org ID.
 
 Until you release or register something, a session gets only what needs no release: how many records an
 object has, how many have a field filled in (not for a field that is sensitive or classified), which fields
@@ -63,38 +68,39 @@ person at a real terminal and a confirmation code, and the gate refuses them in 
 ## The rules
 
 Counts
-- Group and filter only by released fields. A picklist or a checkbox is released `exact`. A date groups by
-  year, quarter or month. A field released `coarse` takes rounded filters only: a number with at most two
-  significant digits, a date from the first day of a month.
-- A group smaller than the minimum (5 by default, never below 3) is not printed, and the output does not say
-  whether there was one. An empty result and a small one look the same.
+- Use up to 3 grouping fields, 6 filters and 20 values per list. More than 200 groups
+  stops the query. Groups below the minimum (default 5, at least 3) stay hidden.
+- Group or filter by released fields. Use `exact` for picklists and checkboxes. Group dates
+  by year, quarter or month. Coarse filters take numbers with up to two significant digits,
+  dates with `>=` or `<` on the first of a month, or a period such as `THIS_YEAR`.
 - A picklist value that is not configured in the org prints as `<other>`: an unrestricted picklist can hold
   any text a record was given.
-- "Is it filled in" (`fill-rate`, `= null`, `!= null`) needs no release, except for a field the org classifies or
-  whose name marks it sensitive (birth date, gender, health and the like): those follow their release.
-  The word has to stand as a word of the name or label (`BirthDate`, `SSNStatus`, `DOB2`, `Salaries`); one
-  glued to another with no capital, digit or separator (`ssnstatus`) is not found, so name-based protection
-  is a help and not the control. The control is what the consultant releases.
+- `fill-rate` takes up to 10 fields. A total below the minimum hides all rows.
+  A nonzero filled or blank count below the minimum hides that field's count.
+- Fill and null tests need a release for classified or sensitive fields. Sensitive words
+  must stand out in the name or label (`BirthDate`, `SSNStatus`, `DOB2`, `Salaries`).
+  Joined words like `ssnstatus` can be missed. Review each field before release.
 
-What can never be released: free text, names, email, phone, addresses, encrypted fields, files, lookups, a
-field the org classifies as confidential or under a compliance group, a formula that reads another record, and
-a field whose type these rules do not know (such a field shows only whether it is set, in a registered test
-record too, and so does a formula made from one).
-A field whose name has a sensitive word needs `--acknowledge-sensitive`. The org's own classification is read
-on every call; when it cannot be read, or has no row for a field, that field cannot be released, counted,
-tested for null or shown in a configuration row (the consultant can switch this off with `torque guarded
-policy set-classification --workspace W --client C --value ignore`). A registered test record is the
-exception: its values are made up, and they show whatever the field's classification.
+For counts, never release free text, names, email, phone, addresses, encrypted fields,
+files or lookups except `RecordTypeId`. Use `RecordType.Name` or `RecordType.DeveloperName`
+to filter. Cross-record formulas, unknown types and fields marked confidential or
+subject to compliance are also excluded.
+
+A sensitive name needs `--acknowledge-sensitive`. By default a failed classification lookup
+stops even registered test reads. Missing classifications block release, counts, null tests
+and configuration display. To ignore classification, the consultant can use
+`torque guarded policy set-classification --workspace W --client C --value ignore`.
 
 Configuration objects
-- A custom setting or a custom metadata type can be released whole. Any other object needs the list of fields
-  that show and `--acknowledge-records`. Objects that hold people (Account, Contact, Lead, User, Case,
-  Opportunity, tasks, messages, files, campaign members) are refused.
-- In a row, a field the release does not name shows `<set>` or `<blank>`.
+- Torque blocks a fixed list including Account and Contact, and objects with `IsPersonAccount`.
+  Check custom objects for personal data. You can release whole custom settings or custom metadata types.
+- For other objects list fields and use `--acknowledge-records`. Rows include the row ID and
+  can show names and free text. Other fields show `<set>` or `<blank>`.
 
 Test records
-- Only an id you registered is read. Registering says the record holds made-up data, and so do the records
-  that feed its totals.
+- Register only made-up records with made-up inputs to totals. `--with-children` covers
+  up to 200 current children. Register later ones separately. Each client can have 2,000 IDs.
+- `related` reads child IDs and counts unregistered children unless the list is cut short.
 - A lookup to a record that is not registered shows `<unregistered 001>`. A roll-up summary and a formula that
   reads a parent show `<set>` unless you released that field. Children are shown only when each is registered.
 
@@ -107,7 +113,7 @@ Test records
   read what you allow.
 - A write you approve can print data (anonymous Apex prints what its script prints). Read the script.
 - A released number or date can be narrowed by many queries, down to the precision of its release. Release a
-  field `exact` only when its exact values could be shared. Every call is in the record.
+  field `exact` only when its exact values could be shared.
 - A small group is left out of a listing, not out of arithmetic: a count with a filter and a count without one
   can be subtracted. Release a field only when its whole distribution, small groups included, could be shared.
 - A field that automation fills from other records (a total written by Apex or a flow) looks like any other
@@ -118,4 +124,4 @@ Test records
 
 Under the client's `approvals/` folder, which a session's tools cannot write: `guarded-policy.json` (names
 and settings, no org value), `test-records.json` (ids, no field value), and `guarded-activity/` (one file per
-call: lane, object, fields and how each printed, filters as typed, how many rows; no org value).
+logged call with the object, fields, display rules, filters as typed and row counts).

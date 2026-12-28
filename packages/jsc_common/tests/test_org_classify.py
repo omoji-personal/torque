@@ -10,7 +10,7 @@ from jsc_common.org_classify import DEFAULT_PROD_ALIASES, is_production_target
 @pytest.fixture(autouse=True)
 def no_real_sf(monkeypatch):
     def forbidden(*args, **kwargs):
-        raise AssertionError("Unexpected real subprocess")
+        pytest.fail("Unexpected real subprocess")
     monkeypatch.setattr(subprocess, "run", forbidden)
 
 

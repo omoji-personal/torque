@@ -50,7 +50,7 @@ def cmd_revert_token_grant(args: argparse.Namespace) -> int:
             command=cmd_to_fingerprint,
             command_fingerprint=None if cmd_to_fingerprint else "sha256:" + ("0" * 64),
             reason=args.reason,
-            expiry_seconds=args.expires_in * 60 if args.expires_in else None,
+            expiry_seconds=None if args.expires_in is None else args.expires_in * 60,
         )
     except ValueError as e:
         print(f"error: token mint failed: {e}", file=sys.stderr)
@@ -60,10 +60,11 @@ def cmd_revert_token_grant(args: argparse.Namespace) -> int:
     print(f"  operation_type: {args.operation_type}")
     print(f"  org_id_18:      {org.org_id_18} ({org.alias})")
     print(f"  reason:         {args.reason}")
-    print(f"  expires:        {args.expires_in or '15'} minutes from now")
+    minutes = intent_marker.MAX_TTL_BY_OP_TYPE[args.operation_type] // 60 if args.expires_in is None else args.expires_in
+    print(f"  expires:        {minutes} minutes from now")
     if not cmd_to_fingerprint:
-        print(f"  WARNING: --command not specified; manual-bypass token will allow ANY command "
-              f"against this org. Consider passing --command for a tighter binding.")
+        print(f"  WARNING: No --command was supplied. This {args.operation_type} token is not bound "
+              "to a specific command.")
     return 0
 
 
@@ -205,8 +206,8 @@ def cmd_revert_show(args: argparse.Namespace) -> int:
         # snapshot the executor will refuse is worse than showing nothing.
         from . import revert_capabilities as _rcap
         revert_status = "✓" if _rcap.effective_capabilities(m).get("automatic_revertible") is True else "?"
-        print(f"  [{m.get('snapshot_status', '?'):24}] {m['snapshot_id']}  "
-              f"op={m['operation_type']:22} captured={m['captured_at']}  "
+        print(f"  [{m.get('snapshot_status') or '?':24}] {m['snapshot_id']}  "
+              f"op={m['operation_type']:22} captured={m.get('captured_at') or '?'}  "
               f"auto-revert={revert_status}")
     return 0
 
@@ -268,11 +269,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     rt_grant = rt_sub.add_parser("grant", help="mint a TTL bypass token")
     rt_grant.add_argument("--org", required=True, help="target org alias")
-    rt_grant.add_argument("--reason", required=True, help="structured reason: 'JIRA-NNNN: <text>' or 'INC-NNNN: <text>' or 'ad-hoc: <≥20 chars>'")
+    rt_grant.add_argument("--reason", required=True,
+                          help="For manual-bypass, give at least 5 non-whitespace characters after JIRA-NNNN: "
+                               "or INC-NNNN: or at least 20 non-whitespace characters after ad-hoc:")
     rt_grant.add_argument("--operation-type", default="manual-bypass",
                           choices=["revert", "recovery", "manual-bypass"])
     rt_grant.add_argument("--expires-in", type=int, help="TTL in minutes (capped per operation_type)")
-    rt_grant.add_argument("--command", help="optional: bind token to a specific command (else manual-bypass allows any)")
+    rt_grant.add_argument("--command", help="bind the token to a specific command")
     rt_grant.set_defaults(func=cmd_revert_token_grant)
 
     rt_show = rt_sub.add_parser("show", help="print current token")

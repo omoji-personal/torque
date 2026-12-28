@@ -53,25 +53,22 @@ torque browser login --target-org ALIAS --workspace W --client NAME
 3. At that moment the command asks the CLI for the single-use address and answers the tab
    with a redirect to it. The command prints that the tab was sent (event `sent`,
    `session_verified: false`), the org ID, whether the org is a sandbox or production, its
-   edition, the username and the User Id, and exits 0. It cannot see the tab.
-4. Wait until the tab shows the org's page, then check which user it shows before testing. In
-   Lightning, `$A.get('$SObjectType.CurrentUser.Id')` in the tab's JavaScript tool returns the
-   User Id to compare. A login page means the sign-in failed (retry once, then stop and
-   report); "Change Your Password" means the user's password expired, and device verification
-   means the same: the consultant acts.
+   edition, the username and the User Id if known. It exits 0 without seeing the tab.
+4. In Lightning, compare `$A.get('$SObjectType.CurrentUser.Id')` with `user_id` when known.
+   With `--as-user`, confirm the banner and compare with `login_as.user_id`. The main ID
+   belongs to the admin. Retry a login page once, then stop. Password changes and device
+   verification need the consultant.
 
-Options: `--path /lightning/...` lands on a page (the default is the org's own landing page;
-going to a record after the sign-in is the reliable order), `--timeout SECONDS` (default 180),
-`--api-version N` when the CLI's cached API version is wrong after a sandbox refresh,
-`--json` for one JSON object per line, `--any-client` for a browser that sends no fetch
-metadata.
+Use `--path /lightning/...` for a landing page. `--timeout` accepts 1 to 900 seconds
+(default 180). For `--api-version`, use two or three digits and `.0`, as in `62.0`.
+`--json` prints one object per line. Use `--any-client` for missing fetch metadata.
 
-With `--json` the first line is
-`{"event": "waiting", "address": "...", "timeout_seconds": 180, "expires_at": "..."}` and the
-second `{"event": "sent", "session_verified": false, "org_id": "...", "org_kind": "sandbox",
+With `--json`, an early failure can make `failed` the only event. Otherwise expect
+`{"event": "waiting", "address": "...", "timeout_seconds": 180, "expires_at": "..."}` then
+`{"event": "sent", "session_verified": false, "org_id": "...", "org_kind": "sandbox",
 "org_edition": "...", "username": "...", "user_id": "...", "org_check": "...", "check_in_page": "..."}`
 (`check_in_page` is the next step above), or `{"event": "failed", "exit_code": N, "reason": "..."}`.
-The org ID, username, User Id and edition are the CLI's; one that does not look like what it
+A missing User Id is `null`. A returned CLI value that does not look like what it
 should be (an Id of 15 or 18 characters, a username, an edition name) is printed as
 `(unreadable)`, in the JSON and in the text. Everything printed also passes the package's
 redaction; the local address comes through unchanged.
@@ -92,11 +89,9 @@ for that alias:
 - the consent record (`consent.json`), when it lists the alias;
 - the test-user seed (`config/test-users.json`), when it is written for the alias.
 
-A different org ID stops the command (exit 5) and nothing is signed in. When neither record
-names an org ID for the alias, the command goes on and says
-`org not checked against the client record`. No new record is created. The org ID in the CLI's
-answer at the moment of the redirect is compared again, so an alias that was pointed elsewhere
-in between is not signed in.
+Torque compares 15- or 18-character alphanumeric IDs starting with `00D` and ignores malformed
+IDs. A mismatch stops sign-in (exit 5). With no valid ID it continues and says
+`org not checked against the client record`. It checks the alias again at redirect time.
 
 ## As another user
 
@@ -110,8 +105,8 @@ torque browser login --target-org ALIAS --as-alias ALIAS-OF-USER --workspace W -
 
 The command checks that both aliases are the same org (org ID) and reports the username it
 signs in as. This is the user's own session: no banner, no org-wide setting.
-`--as-alias` also takes a role name from the test-user seed that has a `cli_alias`; the
-username is then compared with the seed's before the redirect.
+For `--as-alias ROLE`, Torque uses the role's `cli_alias` and checks the name only when
+the seed gives a username.
 
 **Log in as (fallback).** For a user who cannot be authorized in the CLI:
 
@@ -119,9 +114,9 @@ username is then compared with the seed's before the redirect.
 torque browser login --target-org ALIAS --as-user USERNAME_OR_ID --workspace W --client NAME
 ```
 
-The admin's tab lands on that user's page in Setup and the command prints the next steps:
-click Login, confirm the "Logged in as" banner, and when done do not click "Log out as" (it
-can end the whole session): close the tab or sign in again. This needs the org's
+With `--as-user`, omit `--storage-state`, `--as-alias` and `--path`. On the user's Setup
+page click Login and confirm the "Logged in as" banner. Close the tab when done.
+"Log out as" can end the whole session. This needs the org's
 "Administrators Can Log in as Any User" policy (Setup, Login Access Policies), or login access
 granted by the user, and Modify All Data for the admin. `--direct` sends the tab straight to
 Salesforce's Login As address instead of the Setup page; that route is unproven until a live
@@ -145,10 +140,10 @@ torque browser login --target-org ALIAS --storage-state PATH --workspace W --cli
 torque browser logout --storage-state PATH
 ```
 
-Torque's own headless browser signs in through the same path its browser tests use, the
-page's user is read and compared with the alias's user, and the session is written to `PATH`
-in Playwright's storage-state format. A script then starts with
-`browser.new_context(storage_state=PATH)`.
+Choose an unused path. Torque replaces `PATH` and `PATH.torque-session` without asking.
+Lightning must appear within 30 seconds even with a longer `--timeout`. Torque checks
+the page user against the alias before saving Playwright state.
+Use `browser.new_context(storage_state=PATH)`.
 
 - The file signs a browser in as that user until the session ends. It is created readable by
   its owner only (mode 600; on Windows an access list for the user, SYSTEM and Administrators).
@@ -160,9 +155,8 @@ in Playwright's storage-state format. A script then starts with
 - The command prints the path, the org (with its edition) and the user, never the content.
 - Beside the file the command writes a small marker, `PATH.torque-session`, with the same
   private permissions; it holds no session value, and the session file stays exactly
-  Playwright's format. `logout` deletes the file and its marker, and only a file that has that
-  marker and still has the shape of a session file. Any other file is left alone, with a message
-  to delete it by hand if it is a session file no longer needed.
+  Playwright's format. `logout` removes the local file and marker only if the marked file
+  still looks like session data. The session can last until the org's own timeout.
 - `--as-alias` works here too. `--as-user` does not: use an alias for the test user.
 - Playwright's debug settings `DEBUG`, `DEBUG_FILE` and `PWDEBUG` print the address the browser
   is sent to, or show it in a visible inspector. While any of them is set, this mode and every
@@ -244,8 +238,9 @@ is rejected too. It never prints the matched value.
 
 It is a scan of the script's text for known shapes. It cannot prove that code which builds or
 decodes an address at run time (another encoding, a computed string, a value read from a file)
-holds none, so a CLEAN result is not a full secret audit. A replay signs in at run time instead:
-`torque browser login --storage-state PATH` and `browser.new_context(storage_state=PATH)`.
+holds none, so a CLEAN result is not a full secret audit. Sign in at run time with
+`torque browser login --target-org ALIAS --storage-state PATH --workspace W --client NAME`,
+then use `browser.new_context(storage_state=PATH)`.
 
 ## Test users: the seed file
 
@@ -278,7 +273,7 @@ macOS and Linux the file must be mode 600 and owned by you.
 | `alias` | yes | Must equal `--target-org`; one seed file serves one org alias |
 | `org_id_18` | yes | Compared with the org by `torque browser login` |
 | `users` | yes | Each key is a role name of your choosing |
-| `username` | yes | Compared with the alias's user when `--as-alias ROLE` is used |
+| `username` | yes | `--as-alias ROLE` compares it only if supplied and nonempty |
 | `user_id` | yes | The user `torque browser multiprofile` logs in as and checks in the page |
 | `cli_alias` | no | The alias `torque browser login --as-alias ROLE` signs in with |
 | `expected_profile`, `license`, `expected_permission_sets`, `allowed_in_prod` | yes | Checked for shape only. The live check that reads them (`validate_user_via_soql`) is not called by a run yet |

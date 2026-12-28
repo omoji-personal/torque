@@ -35,6 +35,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ..job_outcomes import package_outcome
 from ..metadata_scope import captured_source_relative
 from .. import bundle, manifest as mf, org_detect, org_sequence, revert_capabilities, tool_launch
 
@@ -421,9 +422,61 @@ def finish_record_capture(ctx, mutation_status: str, *, before_ok: bool, after_o
         return EXIT_UNDERLYING_FAILED
     if not complete:
         print("Mutation succeeded, but capture is incomplete; do not retry the write." if succeeded else
-              "Mutation outcome is unknown; inspect the target before retrying the write.", file=sys.stderr)
+              "Mutation outcome is unknown; inspect the target org before retrying the write.", file=sys.stderr)
         return EXIT_POST_FINALIZE_FAILED if not after_ok or not succeeded else EXIT_PRESNAP_FAILED_SANDBOX
     return EXIT_SUCCESS
+
+
+_CLI_MISSING = "sf CLI not found in PATH"
+
+
+def _interrupted(code: int, stderr: str) -> bool:
+    # Shells report 128 + signal. Windows reports STATUS_CONTROL_C_EXIT.
+    return (code < 0 and not (code == -2 and stderr == _CLI_MISSING)) or code in (130, 137, 143, 3221225786)
+
+
+class RecordReadInterrupted(Exception):
+    """A cancelled lookup must not turn into a sandbox write or a success message."""
+
+
+def check_record_read(code: int, stderr: str) -> None:
+    # The same read helpers also serve standalone inspection and undelete. A lookup that
+    # only timed out (-1) is a missing answer, which each caller handles as before.
+    ctx = _ACTIVE_WRAPPER.get()
+    if ctx and code != -1 and ctx.operation_type in ("data_record_create", "data_record_delete", "data_record_update",
+                                     "data_record_upsert") and _interrupted(code, stderr):
+        raise RecordReadInterrupted(code)
+
+
+def interrupted_record(ctx, code: int | None = None, stderr: str = "", duration: float = 0.0) -> int | None:
+    """A timeout or signal can hide a committed write. A missing executable never ran."""
+    if code is not None and not _interrupted(code, stderr):
+        return None
+    advice = "The command timed out or was interrupted. Inspect the target org before retrying."
+    if ctx.manifest is None:
+        print(advice, file=sys.stderr)
+        return EXIT_POST_FINALIZE_FAILED
+    if code is None and ctx.manifest["phases"]["pre_snapshot"].get("status") == "pending":
+        advice = "Lookup interrupted. No write was submitted. Inspect the target org before retrying."
+        ctx.manifest.update(snapshot_status="partial", mutation_succeeded=False)
+        ctx.update_phase("pre_snapshot", status="partial", error=advice)
+        ctx.save()
+        print(advice, file=sys.stderr)
+        return EXIT_POST_FINALIZE_FAILED
+    ctx.update_phase("post_finalize", status="partial")
+    if code is None and ctx.manifest["phases"]["underlying_command"].get("status") == "complete":
+        # Preserve a confirmed command result when its readback was interrupted.
+        advice = "Readback interrupted. Inspect the target org. Do not retry the write."
+        ctx.manifest.update(snapshot_status="partial", mutation_succeeded=True)
+        ctx.update_phase("post_finalize", error=advice)
+        ctx.save()
+        print(advice, file=sys.stderr)
+        return EXIT_POST_FINALIZE_FAILED
+    result_path = ctx.snap_dir / "underlying-result.json"
+    ctx.update_phase("underlying_command", status="partial", exit_code=code,
+                     duration_seconds=duration, raw_artifact_paths=[str(result_path)] if result_path.is_file() else [],
+                     error=advice)
+    return finish_record_capture(ctx, "partial", before_ok=True, after_ok=False)
 
 
 def run_sf_subprocess(cmd: list[str], timeout_seconds: int = 600,
@@ -453,7 +506,7 @@ def run_sf_subprocess(cmd: list[str], timeout_seconds: int = 600,
     except subprocess.TimeoutExpired as e:
         return -1, _stdout_to_str(e.stdout), _stdout_to_str(e.stderr) + f"\nTIMEOUT after {timeout_seconds}s"
     except FileNotFoundError:
-        return -2, "", "sf CLI not found in PATH"
+        return -2, "", _CLI_MISSING
     except UnicodeDecodeError as exc:
         mutation_succeeded = False
         if active is not None and active.snap_dir is not None:
@@ -537,6 +590,20 @@ def stage_source_project(source_dirs: list[str]) -> tuple[str, list[str]]:
     return str(stage), ["force-app"]
 
 
+def snapshot_bulk_csv(ctx: WrapperContext, source: Path) -> Path | None:
+    """Use the same private bytes to derive the capture and submit the job."""
+    path = ctx.snap_dir / "input.csv"
+    try:
+        bundle.atomic_write_bytes(path, source.read_bytes())
+    except OSError as exc:
+        ctx.manifest["snapshot_status"] = "failed"
+        ctx.update_phase("pre_snapshot", status="failed", error=str(exc))
+        ctx.save()
+        print(f"Could not save the input CSV. No job was submitted. {exc}", file=sys.stderr)
+        return None
+    return path
+
+
 def csv_line_ending(path: Path) -> str:
     """Match the input header's record terminator without rewriting user data.
 
@@ -556,6 +623,44 @@ def parse_sf_json_safely(stdout: str) -> dict | None:
         return json.loads(stdout)
     except json.JSONDecodeError:
         return None
+
+
+def installed_packages(target_org: str) -> list[dict] | None:
+    """An unreadable inventory is different from a verified empty org."""
+    cmd = ["sf", "package", "installed", "list", "--target-org", target_org, "--json"]
+    code, stdout, _ = run_sf_subprocess(cmd, timeout_seconds=60)
+    data = parse_sf_json_safely(stdout)
+    if code or not isinstance(data, dict) or data.get("status", 0) != 0:
+        return None
+    rows = data.get("result")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("SubscriberPackageId") or row.get("Id"), str)
+        and (row.get("SubscriberPackageId") or row.get("Id")) for row in rows
+    ):
+        return None
+    return rows
+
+
+def package_difference(current, previous):
+    if current is None or previous is None:
+        return None
+    ids = {row.get("SubscriberPackageId") or row.get("Id") for row in previous}
+    return [row for row in current if (row.get("SubscriberPackageId") or row.get("Id")) not in ids][:10]
+
+
+def package_request(stdout: str, code: int):
+    data = parse_sf_json_safely(stdout)
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        result = {}
+    status = result.get("Status") or result.get("status")
+    outcome = package_outcome(status, code)
+    if outcome == "partial" and status is None and code > 0 and not _interrupted(code, "") \
+            and isinstance(data, dict) and data.get("message"):
+        outcome = "failed"      # the CLI refused the request and says why
+    if outcome == "partial":
+        print("Package outcome is unknown. Inspect the target org before retrying.", file=sys.stderr)
+    return result.get("Id") or result.get("id"), status, outcome
 
 
 def _outcome_exit(status: str) -> int:

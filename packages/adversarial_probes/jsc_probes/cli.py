@@ -11,6 +11,7 @@ import argparse
 import errno
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -61,7 +62,10 @@ def _api_version(class_path: Path, override: str | None) -> str:
         raw = companion.read_bytes()
         if b"<!DOCTYPE" in raw.upper():
             raise ValueError("Source metadata must not contain a DOCTYPE")
-        metadata = ET.fromstring(raw)
+        try:
+            metadata = ET.fromstring(raw)
+        except LookupError as exc:
+            raise ValueError(f"Unknown XML encoding in {companion.name}") from exc
         ns = "{http://soap.sforce.com/2006/04/metadata}"
         versions = metadata.findall(ns + "apiVersion")
         if metadata.tag != ns + "ApexClass" or len(versions) != 1:
@@ -113,39 +117,55 @@ def _write_pair(files: dict[Path, str], force: bool) -> None:
             raise ValueError(f"Output is not a regular file: {path}")
         if path.exists() and not force:
             raise FileExistsError(f"Preserved existing output: {path}; choose a new output directory or explicitly use --force")
-    staged = []
+    staged = {}
+    backups = {}
     published = []
     try:
         for path, contents in files.items():
             fd, temporary = tempfile.mkstemp(prefix=".probe-", dir=path.parent)
-            temporary = Path(temporary)
-            staged.append(temporary)
+            staged[path] = Path(temporary)
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
                 stream.write(contents)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if force:
+        if force:
+            for path in files:
+                if path.exists():
+                    fd, name = tempfile.mkstemp(prefix=".probe-backup-", dir=path.parent)
+                    os.close(fd)
+                    backups[path] = Path(name)
+                    shutil.copy2(path, name)
+        for path, temporary in staged.items():
+            identity = temporary.stat()
+            if path in backups:
                 os.replace(temporary, path)
             else:
                 _publish_new(temporary, path)
-                published.append((path, path.stat()))
+            published.append((path, identity))
     except Exception:
-        # On no-clobber publication failure, remove only files this call created
-        # and only while they still refer to this call's exact inode.
-        if not force:
-            for path, original in published:
-                if path.exists() and not path.is_symlink():
-                    current = path.stat()
-                    if (current.st_dev, current.st_ino) == (original.st_dev, original.st_ino):
-                        path.unlink()
+        for path, identity in reversed(published):
+            # The path can already name another writer's file when publication returns.
+            backup = backups.pop(path, None)
+            if (not path.is_file() or path.is_symlink() or not os.path.samestat(path.stat(), identity)
+                    or path.read_bytes() != files[path].encode("utf-8")):
+                if backup is not None:
+                    raise OSError(f"Output changed during generation. Previous copy kept at {backup}")
+                continue
+            if backup is None:
+                path.unlink()
+            else:
+                try:
+                    os.replace(backup, path)
+                except OSError as exc:
+                    raise OSError(f"Could not restore {path}. Previous copy kept at {backup}") from exc
         raise
     finally:
-        for temporary in staged:
+        for temporary in (*staged.values(), *backups.values()):
             temporary.unlink(missing_ok=True)
 
 
 def write_test_class(class_path: Path, output_dir: Path | None, *, force: bool = False, api_version: str | None = None) -> Path:
-    source = class_path.read_text(encoding="utf-8")
+    source = class_path.read_text(encoding="utf-8-sig")
     cname = analyze_class(source, class_name_from_path(class_path)).class_name
     test_source = generate_probes_for_class(source, cname)
     version = _api_version(class_path, api_version)
@@ -189,9 +209,9 @@ def main(argv: list[str] | None = None) -> int:
         if not directory.is_dir():
             print(f"error: --target-dir is not a directory: {directory}", file=sys.stderr)
             return 2
-        targets = sorted(directory.glob("*.cls"))
+        targets = sorted(path for path in directory.glob("*.cls") if path.is_file())
         left += [(path.relative_to(directory).with_suffix("").as_posix(), "in a subfolder, give it its own run")
-                 for path in sorted(directory.rglob("*.cls")) if path.parent != directory]
+                 for path in sorted(directory.rglob("*.cls")) if path.parent != directory and path.is_file()]
 
     # R1 Gemini-recursion-risk: filter test classes from BOTH --target-class
     # AND --target-dir to prevent generating AdversarialTest for an AdversarialTest
@@ -200,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
         # as TestimonialService remain eligible.
         selected, tests, methods, no_draft = [], [], 0, []
         for target in targets:
-            analysis = analyze_class(target.read_text(encoding="utf-8"), target.stem)
+            analysis = analyze_class(target.read_text(encoding="utf-8-sig"), target.stem)
             if analysis.is_test:
                 print(f"skipped test class: {target}", file=sys.stderr)
                 tests.append((target.stem, "a test class"))
@@ -210,6 +230,11 @@ def main(argv: list[str] | None = None) -> int:
             no_draft += [(f"{analysis.class_name}.{m.name}({m.params_raw})", m.unsupported_reason)
                          for m in analysis.methods if m.unsupported_reason]
             no_draft += [(f"a declaration in {analysis.class_name}", "could not be read") for _ in analysis.diagnostics]
+        inputs = {str(path.resolve()).casefold() for path in selected}
+        for path in selected:
+            draft = (output_dir or path.parent) / f"{test_class_name(path.stem)}.cls"
+            if str(draft.resolve()).casefold() in inputs:
+                raise ValueError(f"Draft would overwrite an input class: {draft}. Choose a separate --output folder.")
         targets, left = selected, tests + left
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)

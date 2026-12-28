@@ -297,6 +297,63 @@ def test_rollback_refuses_a_record_that_names_a_path_outside_the_workspace(works
         overlay.rollback(root)
 
 
+@pytest.mark.parametrize("damage", ["missing", "blank", "null", "number", "omitted", "extra"])
+def test_rollback_checks_the_whole_snapshot_before_restoring_any_path(workspace, damage):
+    root, package = workspace
+    put(package, "data/rules/standing.md", "rule v2\n")
+    folder = root / overlay.RUNS / overlay.upgrade(root)["run"]
+    record = json.loads(read(folder, "run.json"))
+    problem = "run.json"
+    if damage == "omitted":
+        entry = next(e for e in record["entries"] if e["path"] == RULE)
+        problem = entry["before"]
+        record["entries"].remove(entry)
+    elif damage == "extra":
+        problem = "before/acme/draft.md"
+        put(folder, problem, "local notes")
+    elif damage == "missing":
+        record.pop("id")
+    else:
+        record["id"] = {"blank": "  ", "null": None, "number": 1}[damage]
+    put(folder, "run.json", json.dumps(record))
+    before = tree(root)
+    with pytest.raises(ws.WorkspaceError) as exc:
+        overlay.rollback(root)
+    assert problem in str(exc.value)
+    assert tree(root) == before
+
+
+def test_rollback_leaves_an_unlisted_backup_and_no_new_lock(tmp_path):
+    put(tmp_path, "workspace.json", json.dumps({"schema": "torque.workspace/1", "name": "acme",
+                                                 "profile": "generic"}))
+    folder = tmp_path / overlay.RUNS / "acme"
+    put(folder, "run.json", json.dumps({"schema": overlay._RUN_SCHEMA, "id": "acme", "entries": []}))
+    put(folder, "before/00000", "only copy")
+    before = tree(tmp_path)
+    with pytest.raises(ws.WorkspaceError, match="before/00000"):
+        overlay.rollback(tmp_path)
+    assert tree(tmp_path) == before
+
+
+def test_an_upgrade_that_stopped_while_saving_does_not_block_the_rollback(workspace, monkeypatch):
+    root, package = workspace
+    old = read(root, RULE)
+    put(package, "data/rules/standing.md", "rule v2\n")
+    overlay.upgrade(root)
+    put(package, "data/rules/standing.md", "rule v3\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(overlay.json, "dump", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            overlay.upgrade(root)
+    assert read(root, RULE) == "rule v2\n"        # nothing changed before the copies were complete
+    stopped = max((root / overlay.RUNS).iterdir(), key=lambda p: p.stat().st_mtime_ns)
+    (stopped / "run.json").unlink()               # the process ended before this file existed
+    put(stopped, "before/.DS_Store", "Finder")
+    report = overlay.rollback(root)
+    assert report["conflicts"] == [] and read(root, RULE) == old
+    assert (stopped / "before/00000").is_file()
+
+
 def test_cli_dry_run_then_run_then_rollback(workspace, capsys):
     root, package = workspace
     put(package, "data/rules/standing.md", "# Standing rule\n\nrule v2\n")

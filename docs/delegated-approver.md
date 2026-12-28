@@ -1,11 +1,7 @@
 # Delegated approver
 
-A delegated approver lets a team run connected work unattended. The AI session asks for
-an approval of one exact org write, and an independent approver, running in its own OS
-account, reviews the request and grants or denies it with no one at a terminal. The
-approver can be a person or an automated reviewer (an AI model). Every grant, denial,
-launch and setup step records who decided it and of which kind (`human` or `ai`), so the
-reviewer's sample can tell them apart.
+An approver in a separate OS account grants or denies one exact org write. The record names the approver and their kind (`human` or `ai`).
+A launch at a terminal records human presence without naming the account.
 
 **Tier 1 protects against accidental actions.** Its signing key and consumption records
 are accessible to the agent account; it is not an enforcement boundary against that
@@ -55,8 +51,8 @@ who runs it:
 - no part of an AI session is involved: `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` are not
   set and no ancestor process is a `claude` process (an ancestry that cannot be read
   refuses);
-- an `ai` delegate names its model with `--model-id` (letters, digits and `. _ : / @ + -`);
-  a `human` delegate gives none.
+- an `ai` delegate names its model with `--model-id` (1 to 200 ASCII letters or digits,
+  also `. _ : / @ + -` after the first character). A `human` delegate omits it.
 
 The gate keeps denying `torque approval grant`, `torque approval deny`,
 `torque approval launch-binding`, `torque workspace delegate` and `torque launch` to the
@@ -92,17 +88,17 @@ Run these in order. `W` is the workspace, `AGENT` the account the AI session run
 client with the sandbox alias `acme-dev`.
 
 1. **Accounts (administrator).** Create `APPROVER` (and `SETUP` if it is separate) with no
-   GUI login. Install Torque for each account. Authenticate the Salesforce CLI in the
-   approver account to the client's non-production orgs: the grant resolves each org
-   itself. Set `SF_USE_GENERIC_UNIX_KEYCHAIN=true` for accounts with no login keychain.
+   GUI login. Install Torque for each. Authenticate the Salesforce CLI in the approver
+   and agent accounts. Each alias must match the approved non-production org ID in both.
+   Set `SF_USE_GENERIC_UNIX_KEYCHAIN=true` where there is no login keychain.
 2. **Workspace and client (owner).** `torque workspace init W --name "Firm name"`, then
    `torque client add Acme --workspace W --org acme-dev`.
 3. **Delegates (owner at a terminal, or root).** Name the approver and the setup delegate
    as above.
 4. **Open the workspace to the setup delegate (administrator).**
    - Make `W/workspace.json` owned by `SETUP` (or root), mode 0644.
-   - Let `SETUP` create and replace files in `W`, `W/.claude`, `W/.claude/rules` and
-     `W/clients/acme` without owning `W`, for example with an access list entry
+   - Let `SETUP` create and replace files in `W`, `W/.claude`, `W/.claude/rules`, `W/.agents`
+     and `W/clients/acme` without owning `W`, for example with an access list entry
      (`chmod +a "SETUP allow add_file,add_subdirectory,delete_child" W ...` on macOS,
      `setfacl -m u:SETUP:rwx W ...` on Linux) or a group only `SETUP` belongs to.
 5. **Delegated setup steps (`SETUP`, outside any AI session).**
@@ -124,9 +120,13 @@ client with the sandbox alias `acme-dev`.
    `--unattended` for the interactive profile.
 6. **Lock the controls (administrator).** Remove the setup access from step 4. Make every
    control file owned by root and mode 0644: `workspace.json`, `.claude/settings.json`,
-   `.claude/torque-permissions.json`, `.claude/rules/production-approval.md` and
+   `.claude/settings.local.json` if there is one, `.claude/torque-permissions.json`,
+   `.claude/rules/production-approval.md`, `.agents/hooks.json`,
+   `.agents/rules/production-approval.md`, `clients/acme/client.json` and
    `clients/acme/consent.json`. Make the control folders root-owned and not writable by
-   the approver: `W`, `W/.claude`, `W/.claude/rules`, `W/clients` and `W/clients/acme`.
+   the approver or the agent: `W/.claude`, `W/.claude/rules`, `W/.agents` and
+   `W/.agents/rules`. `W`, `W/clients` and `W/clients/acme` are root-owned too, with the
+   modes in the table below.
    Create the approvals folders now, with the owners and modes in the table below
    (a presence launch creates missing ones as the launching account, which leaves
    `approvals/granted/` wrongly owned). Workspaces made before 2.0.0a16 have 0700 root and
@@ -146,8 +146,9 @@ or through reopening step 4.
 |---|---|---|---|
 | `W`, `W/clients/acme` | root, group of the agent account | 1770 (sticky), or 0755 when the agent creates nothing there | Group or other write needs the sticky bit; never owned by the approver |
 | `W/clients` | root, group of the agent account | 0750 or 0755 | Never owned by or writable by the approver |
-| `W/.claude`, `W/.claude/rules` | root | 0755 | A setup step relaxes these to 0755 only when it created them; an existing folder keeps its mode |
+| `W/.claude`, `W/.claude/rules`, `W/.agents`, `W/.agents/rules` | root | 0755 | A setup step relaxes these to 0755 only when it created them; an existing folder keeps its mode. While they are locked, no one but root can add a file such as `.claude/settings.local.json` |
 | `workspace.json`, `.claude/settings.json`, `.claude/torque-permissions.json`, `.claude/rules/production-approval.md`, `clients/acme/consent.json` | root | 0644 | Regular files, not links; never owned by or writable by the approver |
+| `.claude/settings.local.json` if there is one, `.agents/hooks.json`, `.agents/rules/production-approval.md`, `clients/acme/client.json` | root | 0644 | The hosts' own hook settings, the rule Antigravity reads and the client's name and org alias. Torque does not check their owner, so lock them here |
 | `clients/acme/approvals/` | root, group of the agent account | 1770 (sticky) | The agent writes `activity.jsonl` here; the sticky bit keeps it from renaming the approver's folders |
 | `clients/acme/approvals/granted/` | the approver | 0750, group of the agent account | Grants, launch bindings, decision and idempotency markers; the agent reads through the group |
 | `clients/acme/approvals/denied/` | the approver | 0750, group of the agent account | Delegated denials |
@@ -231,7 +232,7 @@ it uses the approval. An approver program that finds requests with
 | Step | Files | Mode after a delegated step |
 |---|---|---|
 | `ai-access` | `workspace.json`, `.claude/rules/production-approval.md` | 0644 each; `.claude/rules` becomes 0755 only when this step created it |
-| `permissions` | `.claude/settings.json`, `.claude/torque-permissions.json` | 0644 each; `.claude` becomes 0755 only when this step created it |
+| `permissions` | `.claude/settings.json`, `.claude/torque-permissions.json`, `.agents/hooks.json` | 0644 each; `.claude` or `.agents` becomes 0755 only when this step created it. The last one only with `--with-hooks` |
 | `consent-record` | `clients/*/consent.json`, `clients/*/consent-evidence/*` | `consent.json` 0644; the agreement copy stays 0600 (only its hash in `consent.json` is read) |
 | `consent-sign-off` | `clients/*/consent.json` | 0644 |
 
@@ -241,6 +242,9 @@ sidecar, `recorded_by_actor` and `reviewer.signed_off_by` in `consent.json`. The
 own steps are unchanged and record no actor.
 
 ## Reviewing a request
+
+Run `torque approval request --workspace W --client Acme --change ID --org acme-dev --json -- COMMAND`.
+Supply the change ID, org alias and exact command. Use the returned `id` for `REQ`.
 
 The approver reads the request as data with `torque approval show REQ --workspace W
 --client Acme --json`. Everything is derived again from the request's command, and the org
@@ -278,7 +282,7 @@ torque approval grant REQ --workspace W --client Acme --delegated --model-id MOD
   is granted (`request-changed`, `payload-changed`).
 - `--idempotency-key`: see below.
 - `--json`: prints the approval record on stdout; the review screen goes to stderr.
-- `--new-component` is refused: it belongs to production grants.
+- Delegated grants refuse `--new-component` and ignore `--audit-trail`.
 
 The grant also refuses a request older than one hour (`request-expired`), a denied request
 (`request-denied`), unusable consent (`consent-unusable`), and any org that is not
@@ -377,20 +381,21 @@ identity), and sets `TORQUE_CLIENT`, `TORQUE_WORKSPACE` and `TORQUE_LAUNCH`.
 
   It writes `approvals/granted/lnk-*.json` (`torque.launch-binding/1`: `id`, `workspace`,
   `client`, `nonce`, `created_at`, `expires_at`, `approver`, `approver_uid`,
-  `approver_kind`, `approver_model`), mode 0644. The agent account (never the approver),
-  outside any AI session, claims it:
+  `approver_kind`, `approver_model`), mode 0644. Outside an AI session, the agent account
+  claims the returned `id` in place of `lnk-ID`. Options depend on the host.
 
   ```sh
-  torque launch --workspace W --client Acme --delegated --binding lnk-0123456789ab -- \
+  torque launch --workspace W --client Acme --delegated --binding lnk-ID --host claude -- \
     -p --input-format stream-json --output-format stream-json --verbose --permission-mode default
   ```
 
-  Only these `claude` options pass through: `-p`, `--print`, `--include-partial-messages`,
+  Claude accepts prompt text with `-p`, `--print`, `--include-partial-messages`,
   `--replay-user-messages`, `--verbose`, `--no-session-persistence`, and
   `--input-format`, `--output-format`, `--model`, `--fallback-model`, `--effort`,
   `--append-system-prompt`, `--max-budget-usd`, `--json-schema`, `--session-id` and
   `--name` with a value, and `--permission-mode default`. Anything else, or
-  `CLAUDE_CODE_SIMPLE` in the environment, refuses (`launch-flag-refused`).
+  `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE` in the environment, refuses
+  (`launch-flag-refused`).
 - **Doctor probes** write `via: probe` records for their own process and remove them.
 
 The gate binds a call only when the record `TORQUE_LAUNCH` names belongs to the hook's
@@ -402,7 +407,7 @@ was created and no later than 60 seconds after it expired.
 
 ## The unattended profile
 
-`torque approval permissions --write --unattended` writes the rules a `claude -p` session
+`torque approval permissions --workspace W --write --unattended` writes the rules a `claude -p` session
 needs. A matching `ask` rule still prompts after the hook allows a call, and a `claude -p`
 session has no one to answer it, so the unattended profile drops every ask rule on a route
 the gate decides by approval (Salesforce CLI and Torque write routes and browser servers).
@@ -491,8 +496,8 @@ otherwise `torque: refused (CLASS): MESSAGE`.
 | Class | Raised when | What to do |
 |---|---|---|
 | `agent-session` | A delegated step, grant, denial, binding or launch runs inside an AI session | Run it from the delegate's own account, outside the session |
-| `not-delegated` | No delegate for the role, the wrong account, a delegate that owns the workspace folder or is the naming account, `workspace.json` not owned by root or the delegate or writable by others, a missing or unexpected `--model-id`, a control file or folder owned by or writable by the approver, a missing or wrongly owned `approvals/granted/`, or a launch from the approver account | Fix the layout (see "Folders, owners and modes") or the account |
-| `tier-2-required` | Windows, tier 1, not connected, or an approver delegate that is not the `approver_uid` account | Set tier 2 with a named approver delegate |
+| `not-delegated` | No delegate, wrong account, an approver UID differing from `approver_uid`, a delegate that owns the workspace folder or is the naming account, `workspace.json` not owned by root or the delegate or writable by others, a missing or unexpected `--model-id`, a control file or folder owned by or writable by the approver, a missing or wrongly owned `approvals/granted/`, or a launch from the approver account | Fix the layout (see "Folders, owners and modes") or the account |
+| `tier-2-required` | Windows, tier 1 or a disconnected workspace | Set tier 2 with a named approver delegate |
 | `org-production-or-unknown` | The org is production or unknown live, in the consent or in the request | The consultant grants it |
 | `request-changed` | The request file differs from `--request-sha256`, the review hashes are missing, or the request or its change cannot be read, is dated in the future or cannot be derived (including a payload file that cannot be read or a payload path outside the working folder) | Review the request again |
 | `payload-changed` | The files the call uses differ from `--payload-digest` | Review the request again |
@@ -503,9 +508,10 @@ otherwise `torque: refused (CLASS): MESSAGE`.
 | `already-granted` | A denial for a request that already has a grant | Nothing: the grant stands |
 | `denial-unreadable` | `approvals/denied/` or a file in it cannot be read, a denial is malformed, was not recorded by the delegated approver (its account and uid, `delegated` true, a model that matches its kind), or does not carry its request file's current `request_sha256` | Remove it (see "Runbook"); every grant for the client is refused until then |
 | `human-grant-needs-human-approver` | A consultant grant in a workspace whose approver delegate is `ai` (the gate refuses such a record too) | Use a workspace whose approver is a person for production work |
-| `launch-flag-refused` | A delegated launch passes a `claude` option off the allowlist, or `CLAUDE_CODE_SIMPLE` is set | Remove it |
+| `launch-flag-refused` | A delegated launch passes a `claude` option off the allowlist, or `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE` is set | Remove it |
+| `hook-not-working` | The host's gate hook is missing, changed or did not answer two made-up calls as it should. Nothing was started and the launch binding is unused | Run the command the message names (after the lock, through the administrator) |
 | `binding-missing` | No launch binding with that ID for the client | Ask the approver for one |
-| `binding-invalid` | The binding is malformed, a link, not approver-owned, for another workspace, client or approver, dated in the future or longer than 15 minutes | Ask the approver for a new one |
+| `binding-invalid` | The binding is malformed, a link, not approver-owned, for another workspace, client or approver, future-dated or over 15 minutes (60 seconds of clock tolerance) | Ask the approver for a new one |
 | `binding-expired` | The binding's window ended | Ask the approver for a new one |
 | `binding-used` | The binding was already claimed | Ask the approver for a new one |
 
@@ -543,15 +549,15 @@ which a daemon cannot open. A daemon pointed at a tier 1 workspace is refused wi
 - **`denial-unreadable`.** One unreadable or malformed file in `approvals/denied/` refuses
   every grant for that client until an administrator or the approver account inspects and
   removes it.
-- **Doctor reports drift after an edit to `.claude/settings.json`.** Rewrite the rules with
-  the exact command doctor prints.
-- **After upgrading from 2.0.0a15.** Rerun `torque approval permissions --write` (with
+- **Doctor reports drift.** For a setup delegate, repeat step 4. Add `--delegated` to
+  the printed command and `--model-id MODEL` for an AI. Restore step 6 protections.
+- **After upgrading from 2.0.0a15.** Rerun `torque approval permissions --workspace W --write` (with
   `--unattended` and `--with-hooks` as before): the new deny and ask rules put existing
   workspaces in drift. Approvals granted by 2.0.0a15 are refused; grant again.
 - **A session no longer binds.** A launch record whose process start time cannot be
   read, or no longer matches, binds nothing (fail closed). Relaunch the session.
 - **A launch binding was used by another process.** Ask the approver for a new binding;
-  the other process is still gated for every write.
+  the gate still holds the other process to an approval for each write it recognizes.
 
 ## What it stops and what it cannot stop
 
@@ -583,7 +589,7 @@ What it cannot stop:
   is in `approvals/consumed/`, so deleting it allows another claim within the binding's
   window. The agent account can also claim an unused binding first by starting a fresh
   `claude` process after the binding is issued; the real launch then fails `binding-used`,
-  and the other session is still gated for every write.
+  and the gate still holds the other session to an approval for each write it recognizes.
 - **Execution records are agent-written evidence.** The consume marker, `activity.jsonl`
   and the change record are written by the agent account, so direct writes can forge an
   execution record (requiring both the marker and the matching consume event makes it
@@ -612,10 +618,8 @@ What it cannot stop:
 - **A change-record read error in a narrow window.** An error reading the change record
   during a delegated grant, after the denial check, can surface as a plain workspace error
   (exit 2) rather than `request-changed`. Either way nothing is granted.
-- **Clock edges.** Process start times come from `ps` with one-second precision in local
-  time. In a daylight-saving fall-back hour a start time can be read an hour off; the
-  launch is then refused, and never bound more than 60 seconds plus one hour outside its
-  binding. Log rows written within the same second may sort in either order.
+- **Time.** Torque reads process start times from `ps` in UTC to the second. Log rows
+  within the same second may sort in either order.
 - **Windows.** There is no tier 2, so there are no delegated steps and no launch bindings.
   The process checks on launch records are skipped: naming any existing presence or probe
   record binds.

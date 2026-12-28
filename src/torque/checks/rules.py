@@ -11,10 +11,10 @@ RULES = {
     "access.field-without-grant": ("error", "a new custom field that takes field-level security, with no "
                                             "fieldPermissions entry in any permission set in the change"),
     "access.grant-only-in-profile": ("warning", "a new custom field granted only by a profile in the change"),
-    "access.formula-field-editable": ("error", "an editable fieldPermissions entry for a formula or roll-up field"),
+    "access.formula-field-editable": ("error", "edit without read, or edit on a formula, roll-up or auto-number field"),
     "access.profile-in-change": ("warning", "a profile file in the change"),
-    "access.permission-set-removes-grants": ("warning", "a changed permission set whose file lists fewer grants than "
-                                                        "its baseline (error past half; a note with --changed-from "
+    "access.permission-set-removes-grants": ("warning", "a permission set that removes a baseline grant "
+                                                        "(error past half, a note with --changed-from "
                                                         "and no baseline)"),
     "access.powerful-permission": ("warning", "Modify All Data, View All Data, Manage Users, View All, Modify All or "
                                               "View All Fields in a permission set"),
@@ -83,13 +83,20 @@ def component_findings(comp: Component, ctx: Context) -> list[Finding]:
     return out
 
 
-def run(in_scope: list[Component], ctx: Context) -> list[Finding]:
+def run(in_scope: list[Component], ctx: Context, baseline: list[Component] | None = None) -> list[Finding]:
     findings: list[Finding] = []
+    previous = ctx
+    if baseline is not None:
+        grants = [c for c in baseline if c.type in rules_access.GRANT_TYPES]
+        previous = build_context(ctx.project, baseline, baseline, grants, None)
+        previous.scope_mode = ctx.scope_mode
     for comp in in_scope:
         found = component_findings(comp, ctx)
         base = comp.baseline
         if base is not None:
-            before = {(f.rule, f.subject) for f in component_findings(base, ctx)}
+            if previous is not ctx:
+                previous.said.clear()
+            before = {(f.rule, f.subject) for f in component_findings(base, previous)}
             for f in found:
                 if f.inherited is None:
                     f.inherited = (f.rule, f.subject) in before

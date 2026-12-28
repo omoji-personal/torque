@@ -66,9 +66,13 @@ def _validate(data: dict) -> None:
     if not isinstance(data["change_types"], list):
         raise RouterValidationError("change_types must be a list")
     valid_surfaces = set(data["surfaces"].keys())
+    seen = set()
     for ct in data["change_types"]:
-        if "id" not in ct:
+        if not isinstance(ct, dict) or not isinstance(ct.get("id"), str) or not ct["id"].strip():
             raise RouterValidationError(f"change_type missing id: {ct}")
+        if ct["id"] in seen:
+            raise RouterValidationError(f"duplicate change_type id: {ct['id']}")
+        seen.add(ct["id"])
         if "category" not in ct:
             raise RouterValidationError(f"change_type {ct['id']} missing category")
         if "name" not in ct:

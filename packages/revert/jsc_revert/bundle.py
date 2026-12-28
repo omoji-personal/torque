@@ -39,6 +39,15 @@ def org_dir(org_id_short: str, org_alias: str) -> Path:
     safe_short = "".join(c if c.isalnum() else "_" for c in org_id_short)
     d = revert_dir() / f"{safe_short}-{safe_alias}"
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # A case-insensitive volume can resolve that spelling to another org's
+    # directory. Keep ordinary paths unchanged and disambiguate only collisions.
+    if len(safe_short) == 15 and not any(
+        name.startswith(safe_short + "-") and name.casefold() == d.name.casefold()
+        for name in os.listdir(d.parent)
+    ):
+        from .org_detect import _pad_to_18
+        d = d.with_name(d.name + "." + _pad_to_18(safe_short)[15:])
+        d.mkdir(exist_ok=True, mode=0o700)
     return d
 
 
@@ -46,7 +55,10 @@ def org_dirs(org_id_short: str) -> list[Path]:
     """Every folder of this org that exists: the alias in the name is the one the org had when the snapshot was
     taken, and an org can be renamed."""
     safe_short = "".join(c if c.isalnum() else "_" for c in org_id_short)
-    return sorted(d for d in revert_dir().iterdir() if d.name.startswith(f"{safe_short}-") and d.is_dir())
+    # Older stores can contain two histories under one spelling. The manifest
+    # reader checks the exact ID before including any candidate.
+    prefix = safe_short.casefold() + "-"
+    return sorted(d for d in revert_dir().iterdir() if d.name.casefold().startswith(prefix) and d.is_dir())
 
 
 def new_snapshot_dir(org_id_short: str, org_alias: str, snapshot_id: str | None = None) -> tuple[Path, str]:

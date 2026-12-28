@@ -396,16 +396,43 @@ check("F-WC-3 identical buffers with crop → 0.0",
 
 # ─── --analyze CLI flag acceptance test ───
 
-import argparse as _argparse
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-_test_parser = _argparse.ArgumentParser()
-_test_parser.add_argument("--video", required=True)
-_test_parser.add_argument("--analyze", action="store_true", default=False)
-_test_args = _test_parser.parse_args(["--video", "test.mp4", "--analyze"])
-check("F-AN-1 --analyze flag accepted by argparse", _test_args.analyze is True)
+from meeting_processor import cli
 
-_test_args_no = _test_parser.parse_args(["--video", "test.mp4"])
-check("F-AN-2 --analyze defaults to False", _test_args_no.analyze is False)
+
+def run_meeting(*options):
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        video = root / "acme.mp4"
+        video.touch()
+        frame = Frame("0001", 0, "00m00s", "frames/0001.jpg")
+        sample = ExtractionResult(frames=[frame], total_sampled=1)
+        with (
+            patch.object(cli, "external_ai_disabled", return_value=False),
+            patch.object(cli.shutil, "which", side_effect=lambda name: name),
+            patch.object(cli, "extract_frames", return_value=sample) as extract,
+            patch.object(cli.subprocess, "run", return_value=CompletedProcess([], 0, "ffmpeg version fake")),
+            patch.object(cli, "run_tool", return_value=CompletedProcess([], 0, "Acme slide")) as analyze,
+        ):
+            code = cli.main(["--video", str(video), "--output", str(root), *options])
+        extract.assert_called_once()
+        meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
+        timeline = json.loads((root / "timeline.json").read_text(encoding="utf-8"))
+        return code, analyze.call_count, meta, timeline["frames"][0]
+
+
+code, calls, meta, picture = run_meeting("--analyze")
+check("F-AN-1 --analyze describes the extracted frame",
+      code == 0 and calls == 1 and picture.get("visual_description") == "Acme slide"
+      and meta.get("analysis") == {"requested": True, "completed": 1, "missing": 0})
+
+code, calls, meta, picture = run_meeting()
+check("F-AN-2 --analyze defaults to False",
+      code == 0 and calls == 0 and "analysis" not in meta and "visual_description" not in picture)
 
 # ─── extract_frames signature check (P1-02: no dead parameters) ───
 

@@ -71,12 +71,12 @@ def is_structured_reason(reason: str) -> bool:
 
     m = _JIRA_INC_PATTERN.match(stripped)
     if m:
-        body = m.group(1).strip()
+        body = "".join(m.group(1).split())
         return len(body) >= 5
 
     m = _AD_HOC_PATTERN.match(stripped)
     if m:
-        body = m.group(1).strip()
+        body = "".join(m.group(1).split())
         return len(body) >= 20
 
     return False

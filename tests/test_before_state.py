@@ -138,17 +138,15 @@ def test_failed_capture_records_nothing(change):
 # Record:Object:external:Field normalization added in approval.view_components).
 
 
-def test_write_components_upsert_matches_a15_both_spellings():
+def test_write_components_upsert_names_no_record_in_either_spelling():
     long = ["sf", "data", "upsert", "record", "--sobject", "Contact", "--external-id", "Email_Ext_Id__c",
             "--values", "Email_Ext_Id__c=steward@acme.example Title=Steward", "--target-org", "acme-dev"]
     assert bs.write_components(long, None) == []
-    # a15's pre-existing quirk (unchanged here): the short -i flag collides with
-    # --record-id's short spelling, so a short-flag upsert is read as a (bogus)
-    # record ID rather than empty. Recorded here so a future change to that
-    # quirk is a deliberate, tested decision, not an accidental side effect.
+    # Up to 2.0.0a28 the short -i, which is --record-id's short spelling elsewhere, was
+    # read as a record ID here. It names the external-ID field, so no record is known.
     short = ["sf", "data", "upsert", "record", "-s", "Contact", "-i", "Email_Ext_Id__c",
              "-v", "Email_Ext_Id__c=steward@acme.example Title=Steward", "-o", "acme-dev"]
-    assert bs.write_components(short, None) == ["Record:Contact:Email_Ext_Id__c"]
+    assert bs.write_components(short, None) == []
 
 
 def test_a_tree_past_the_windows_path_limit_is_refused_before_anything_is_copied(change, tmp_path, monkeypatch):

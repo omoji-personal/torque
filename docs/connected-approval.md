@@ -157,7 +157,9 @@ Each "present" step also prints a six-character code the owner types back.
 5. Record the second reviewer's sign-off (present):
    `torque client consent sign-off --workspace W --client Acme --reviewer "Reviewer name"`.
    Until then the consent is pending and the gate refuses org access for the client.
-   `torque client consent suspend` stops connected work for the client at once.
+   `torque client consent show --workspace W --client Acme` lists what is wrong with a stored
+   consent, for example a date that does not exist; `--json` has the same list as `problems`.
+   `torque client consent suspend --workspace W --client Acme` stops connected work for Acme.
 6. Check readiness: `torque doctor --workspace W --client Acme --live`. It checks the hook
    (fail-closed form, `-I`, matcher, timeout, and that its interpreter exists and can run:
    a hook that cannot start fails open), the effective permission rules across the user
@@ -169,8 +171,16 @@ Each "present" step also prints a six-character code the owner types back.
    approver kind. The hook only decides; nothing it allows is run. It exits 3 when
    anything is not ready.
 7. Start the session (present): `torque launch --workspace W --client Acme [-- claude options]`.
-   It writes a launch record for the process it becomes and starts `claude` in the
-   workspace with `TORQUE_CLIENT` and `TORQUE_LAUNCH` naming that record. The gate binds a
+   It first runs the host's gate hook on two made-up calls, as the host would run it and with
+   the time limit its entry gives. If the hook is missing, does not cover every call or gives no
+   right answer, nothing starts, and the message names the command that repairs it, or the file
+   to change by hand when the entry is one you wrote. Options that turn Claude Code's hooks off
+   (`--bare`, `--safe-mode`, `--restricted`, `--setting-sources` without the source that holds
+   the hook, `--settings` with `disableAllHooks`, and `CLAUDE_CODE_SIMPLE` or
+   `CLAUDE_CODE_SAFE_MODE` in the environment) stop the start too; the message says what to
+   leave out.
+   It records its process and starts the assistant in the workspace with `TORQUE_CLIENT`
+   and `TORQUE_LAUNCH`. On Windows, Torque stays as the parent process. The gate binds a
    call to the client only through that record, and only when it belongs to the hook's own
    process or one of its nearest ancestors with the same start time; `TORQUE_CLIENT` set by
    hand binds nothing. Use one session per client. An unattended session starts from a
@@ -234,32 +244,25 @@ torque approval request --workspace . --client Acme --change chg-0123456789ab --
   -- sf project deploy start -m Flow:Case_Escalation -o acme-prod
 ```
 
-The request retrieves the current Flow as an independent before-state, records a request
-in the change and prints the request ID and the exact command. The session stops. The
-consultant runs, in their own terminal:
+Use the real change and validation IDs. Torque saves the current Flow and records the request.
+The session stops. Run the printed `torque approval grant` command in your own terminal.
 
-```sh
-torque approval grant req-8a1b2c3d4e5f --workspace W --client Acme
-```
+The grant re-derives the command details. Check the client, live org ID and kind,
+command, folder, components, package namespaces, file digest and before-state.
+It reads the validation job live with `sf project deploy report`. A failed or unreadable
+validation does not prevent a grant. Read the result before deciding.
 
-The grant re-derives everything from the request's command (the request file is not
-trusted), shows the client, the org alias with its live 18-character ID and kind, the
-exact command, the working folder, the components, the check-only job with its result read
-live (`sf project deploy report`), the before-state with how and when it was captured and
-from which org, managed-package namespaces the command names, and a digest of the files it
-deploys. With `--audit-trail FILE` (Setup Audit Trail rows from `sf data query --json`), it
-warns about any Setup change to a listed component after the capture. The consultant types back a six-character code. The approval is valid for
+`--audit-trail FILE` searches later Setup Audit Trail rows from `sf data query --json`
+for component names. A label without the API name can be missed. The consultant types back a six-character code. The approval is valid for
 15 minutes. The session then runs exactly the printed command, from the same folder. The
 gate matches it, checks the approval's signature or owner, recomputes the file digest,
 claims the approval once, logs `approval_consume` with the hook's `session_id` and
 `tool_use_id`, and lets it run. Running it again is refused ("approval already used").
 
-`torque approval log --workspace W --client Acme` lists every request, grant, denial and
-use for the reviewer's sample, with the deploy observations recorded later on the same org:
-an observation whose job ID is the approval's validated job is marked linked, any other is
-listed as unlinked. It also lists each approved call's execution record (how it ended), a
-delegated approver's grants and denials, launches and the recorded setup steps; every row
-names the approver's kind (`human` or `ai`) and where it came from.
+Use `torque approval log --workspace W --client Acme --json` to see recorded outcomes.
+The short log omits them. Review requests, grants, denials, uses, launches and setup by
+approver kind. An unused tier 2 human grant can be missing if the change log could not
+be written. Only a deploy observation with the validated job ID is marked linked.
 
 What an approval binds: the exact command text (`command_sha256`); the org alias and the
 org ID resolved at grant, which the client's consent must still record for that alias, with
@@ -291,12 +294,14 @@ not a regular file (a pipe or a device), or a named component
 with no file in the project's package folders is refused rather than hashed as empty; a linked
 `.forceignore` binds the file it leads to. Also refused: a plan, a request file or an
 `sfdx-project.json` that cannot be read as JSON, a file name that no file can have, a command written with colons
-(`sf project:deploy:start`), and `--use-most-recent`, whose job can be another by then. A 15-minute window (30 for a browser
-window) with 60 seconds of clock skew; single use. The gate decides every other part of a
+(`sf project:deploy:start`), and `--use-most-recent`, whose job can be another by then. Command and MCP approvals last 15 minutes for one use. Browser windows
+allow multiple actions for up to 30 minutes. Both allow 60 seconds of clock skew. The gate decides every other part of a
 call first and uses the approval only when the whole call is allowed, so a call refused for
 another reason leaves its approval unused.
 
-Above 2,000 files or 20 MB the gate cannot check the files in its time budget. A raw `sf`
+Above 2,000 files or 20 MB the gate cannot check the files in its time budget. It also looks at
+no more than 20,000 files and folders to find them, so a small deploy named by a folder of a very
+large project can pass that limit too; name a narrower folder then. A raw `sf`
 command that large is refused at request; the same deploy through `torque deploy` (or
 `data`, `org`) is accepted, and its wrapper checks the full file digest itself before it
 runs, with no time limit. For `sf package version create`, which has no Torque route, the
@@ -336,10 +341,9 @@ first (exit 0 uses a matching approval, exit 3 refuses).
 
 ## Before-state for production
 
-A production (or unknown) org needs an independent before-state or a written recovery
-path before a grant, for every kind of approval. A browser window cannot have a
-before-state (its actions are not known in advance), so a production browser window needs
-`--manual-recovery`. For a command or MCP call, any of:
+For a production or unknown org, use a workspace whose approver is a person.
+Browser windows and MCP writes require `--manual-recovery`. For a command,
+provide an independent before-state or a written recovery plan.
 
 - `--before-state PATH`: an earlier retrieve (a folder) or a record export, copied into the
   change's evidence with a hash per file. Each exported record is also stored as
@@ -361,9 +365,8 @@ fields; both files the recovery restores for Apex, its source and its `-meta.xml
 Lightning component's JavaScript and `-meta.xml`; an Aura bundle's definition; a static
 resource's body and `-meta.xml`), or be declared new at grant
 (`--new-component Type:Name`). A write whose changes Torque cannot list (anonymous Apex,
-bulk loads, a deploy with no selector) needs a manual recovery path instead. A before-state
-captured from another org, captured after the request, or changed since capture blocks the
-grant. The snapshot a Torque wrapper takes inside the approved write never counts.
+bulk loads, a deploy with no selector) needs a manual recovery path instead. Capture before requesting. The check allows 60 seconds of clock skew.
+A different org or a changed copy blocks the grant. The snapshot a Torque wrapper takes inside the approved write never counts.
 
 ## Browser windows
 
@@ -375,9 +378,8 @@ nor a URL supplied in tool arguments verifies its current context. Use Torque's 
 Playwright session for browser work.
 
 `torque approval request --workspace . --client Acme --change chg-0123456789ab --org acme-sbx --browser --minutes 20 --purpose "Add Tier to the Case layout"`
-asks for a window of up to 30 minutes for one org. Clicks cannot be listed in advance, so
-the window is per org and time, not per action. In a production org the request needs
-`--manual-recovery TEXT`.
+asks for one org and 1 to 30 minutes. Give a purpose of at least 10 characters after
+trimming spaces. Production needs `--manual-recovery TEXT`.
 
 When Torque's browser starts in a connected workspace, it resolves the org live and
 requires consent for both `metadata` and `records`, the ID the consent records, a granted
@@ -542,6 +544,9 @@ and the org, and it is not a sandbox. Known forms that are not refused:
   account's uid and not writable by others, which the session's account cannot create. No
   key is involved. The gate also requires `approvals/granted/` to be owned by the approver
   and writable only by it, and refuses an `approver_uid` that is the session's own account.
+  `workspace.json` and the client's `consent.json` must be ordinary files that the approver does not own
+  and that only their owner can write; the workspace, `clients/` and the client's folder must not
+  belong to the approver either, and need the sticky bit when others can write to them.
   Tier 2 is not available on Windows (no numeric account IDs); use tier 1 there. Setup:
   create the approver account; set the mode with
   `--verify owner-uid --approver-uid $(id -u APPROVER)`; install Torque and authenticate the

@@ -70,7 +70,7 @@ CLAUDE = Host(
     allowed_value_options=("--input-format", "--output-format", "--model", "--fallback-model", "--effort",
                            "--append-system-prompt", "--max-budget-usd", "--json-schema", "--session-id", "--name"),
     pinned_options=(("--permission-mode", "default"),),
-    refused_env=("CLAUDE_CODE_SIMPLE",),
+    refused_env=("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"),
     tool_hint="Use Bash, Read, Edit, Write, Grep or Glob",
     # Claude Code's command reference (code.claude.com/docs/en/commands, 2026-10-28). A
     # project skill replaces a built-in of its name in a terminal session, but not an

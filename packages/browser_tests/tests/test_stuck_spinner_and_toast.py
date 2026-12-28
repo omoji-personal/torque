@@ -43,12 +43,27 @@ class Page:
         return self.element
 
 
-def ready(element, **options):
-    return asyncio.run(LightningRecordForm(Page(element)).wait_until_ready(**options))
+class Form(Element):
+    """A record form on the page, with its spinner inside."""
+
+    def __init__(self, spinner, appears=True):
+        super().__init__(appears=appears)
+        self.spinner = spinner
+
+    def locator(self, selector):
+        return self.spinner
+
+
+def ready(spinner, form=True, **options):
+    return asyncio.run(LightningRecordForm(Page(Form(spinner, form))).wait_until_ready(**options))
 
 
 def test_no_spinner_means_the_form_was_ready():
     assert ready(Element(appears=False)).status == "PASS"
+
+
+def test_a_page_without_a_form_is_a_failed_step():
+    assert ready(Element(appears=False), form=False).status == "FAIL"
 
 
 def test_a_spinner_that_appears_and_hides_is_ready():

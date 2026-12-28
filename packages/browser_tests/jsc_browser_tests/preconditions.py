@@ -102,10 +102,12 @@ def evaluate(token: str, sf) -> tuple[bool, str]:
         return _PREDICATES[token](sf)
     if token in _COMPOSITES:
         op, parts = _COMPOSITES[token]
-        results = [_PREDICATES[p](sf) for p in parts]
-        if op == "OR":
-            ok = any(r[0] for r in results)
-        else:  # AND
-            ok = all(r[0] for r in results)
-        return ok, f"{op}({', '.join(f'{p}={r[0]}' for p, r in zip(parts, results))})"
+        results = []
+        ok = op == "AND"
+        for part in parts:
+            ok, _ = _PREDICATES[part](sf)
+            results.append(f"{part}={ok}")
+            if (op == "OR" and ok) or (op == "AND" and not ok):
+                break
+        return ok, f"{op}({', '.join(results)})"
     raise UnknownToken(f"unknown precondition token: {token!r}")

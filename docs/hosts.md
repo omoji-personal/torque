@@ -90,13 +90,11 @@ Do not use Codex for a build-only or connected workspace.
 
 ## Choosing the host
 
-- `workspace.json` may name the host: `"host": "claude"` or `"host": "antigravity"` (`agy` and
-  `gemini` are read as Antigravity). Without the key the host is Claude Code. The owner edits
-  the file. No command sets the key yet. Any other value is an error in `torque launch` and
-  `torque doctor`.
-- `torque launch --host claude|antigravity` picks the host for one launch. Without it the
-  workspace's host is started.
-- `torque doctor` judges readiness by the host the workspace names.
+- The owner edits `host` in `workspace.json`. Use `claude` (default) or `antigravity`
+  (also `agy` or `gemini`). Other names fail in `torque launch` and `torque doctor`.
+- `torque launch --workspace W --client Acme --host claude` selects Claude for one run.
+  Use `--host antigravity` for Antigravity. Omit `--host` to use the workspace choice.
+- `torque doctor` checks the workspace choice.
 
 ## What works today
 
@@ -104,8 +102,8 @@ Do not use Codex for a build-only or connected workspace.
 |---|---|---|
 | Workspace files | `init` and `upgrade` write rules, recipes, worker roles and skills under `.claude/`. `/help`, `/context`, `/status`, `/security-review` and `/undo` are `/torque-help`, `/torque-context`, `/torque-status`, `/torque-security-review` and `/torque-undo`, because Claude Code answers those names itself; text that mentions them names the new ones. | The same content under `.agents/` in Antigravity's format. A recipe is a skill. `/help`, `/context` and `/undo` are `/torque-help`, `/torque-context` and `/torque-undo`, and text that mentions them names the new ones. |
 | Mode rule | `build-only.md` in a build-only workspace and `production-approval.md` in a connected one, in `.claude/rules/`. | The same two in `.agents/rules/`, with the `trigger: always_on` header. |
-| Gate hook | In `.claude/settings.json`, wired by `init`, `ai-access full` and `ai-access build-only`. In full mode it only keeps tools from changing consent, approval and control records. | In `.agents/hooks.json` (`torque.gate_antigravity`), wired by `init`, `ai-access full` and `ai-access build-only`. The same gate decides. The answer format differs, see below. |
-| Connected mode and launch | `torque launch` starts `claude`, bound to one client. | `torque launch --host antigravity` starts `agy`, bound to one client. Written and tested offline. Not run in a live session. |
+| Gate hook | In `.claude/settings.json`, wired by `init`, `ai-access full` and `ai-access build-only`, and for connected mode by `torque approval permissions --write --with-hooks`. In full mode it only keeps tools from changing consent, approval and control records. | In `.agents/hooks.json` (`torque.gate_antigravity`), wired by the same commands. The same gate decides. The answer format differs, see below. |
+| Connected mode and launch | `torque launch` tests the hook with two made-up calls, then starts `claude`, bound to one client. A hook that is missing, does not cover every call or does not answer as it should stops the start, and the message says how to repair it. | `torque launch --host antigravity` does the same with Antigravity's hook and starts `agy`. Written and tested offline. Not run in a live session. |
 | Approvals | Request, grant, single use. A record of how the approved call ended, when the after-call hooks are wired. | Request, grant and single use run through the same code. No record of how the call ended. |
 | Delegated launch | Passes only the listed `claude` options. | Passes only `-p`, `--print`, `--model`, `--add-dir`, `--output-format` and `--print-timeout`. Not run in a live session. |
 | Permission rules | `torque approval permissions` writes them to `.claude/settings.json`. | None. Torque writes no permission rules for Antigravity. |
@@ -179,8 +177,10 @@ Recorded earlier as seen with Antigravity CLI 1.3.1 on Windows (see `ai-access.m
 `workspace-upgrades.md`). This page adds nothing to those observations:
 
 - The format of rules, skills and worker roles in `.agents/`.
-- The hook input, the answer format, and that a hook that crashes, times out or prints nothing
-  blocks the call.
+- The hook input and the answer format. In that version a hook that crashed, timed out or printed
+  nothing blocked the call. Later versions run it: documented in the `hooks.md` that comes with
+  1.5.29, and seen with 1.6.4 on Linux on 2026-12-28 with made-up hooks (see
+  [ai-access.md](ai-access.md#wiring-the-antigravity-hook)).
 - The tool names and arguments the hook rewrites.
 
 Checked only in tests, with no Antigravity session:
@@ -192,9 +192,14 @@ Checked only in tests, with no Antigravity session:
 - The three hook fixes in this version (typed input without text, an MCP call without a
   server or tool name, and the scan of `browser_subagent`, `schedule` and `read_url_content`).
 - Antigravity 1.4.9's `edit_file` with `Path`, and a connector tool sent as
-  `mcp_SERVER_TOOL`. They were seen with another hook on 2026-10-28 and replayed into Torque's
+  `mcp_SERVER_TOOL` (build-only and connected mode block such a call when more underscores in the
+  name leave open where the server's name ends). They were seen with another hook on 2026-10-28 and replayed into Torque's
   hook (1.4.9's `read_file`, `write_file` and `run_command` were then seen live in 1.5.9).
 - Doctor's readiness by host.
+- With Antigravity CLI 1.6.4 on Linux, `read_file`, `write_file`, `edit_file` and `run_command` were
+  seen to keep the names and arguments Torque knows. Its names for listing a folder, searching, finding
+  files, several edits in one call and connector calls were not seen. If one of them is new, build-only and
+  connected mode block it.
 - That an `agy` or `antigravity` process counts as an AI session on macOS and Linux. It is not
   known that a running session shows under either name.
 
@@ -218,7 +223,10 @@ only there.
   refused. It is not known what `agy -p` does with `ask`. A session launched with a launch
   binding gets the same `deny`, and its reason says the session is unattended.
 - **No rules file for permissions.** Under Claude Code the generated permission rules are a
-  second layer. Under Antigravity the hook is the only layer.
+  second layer. Under Antigravity the hook is the only layer of Torque's.
+- **A failed hook.** Claude Code blocks the call when a hook with `"onFailure": "block"` fails
+  (2.1.295 and later). Antigravity runs it, so Torque's hook command there answers `deny` itself
+  when the gate cannot start.
 - **The process check is skipped on Windows, for both hosts.** On macOS and Linux a launch
   record binds only when the launched process is the hook's own process or one of its nearest
   ancestors, with the same start time. On Windows that check does not run.
@@ -235,7 +243,8 @@ only there.
   proof: whoever starts a hook process chooses its environment.
 - **The binding needs the right folder.** Under Antigravity a session stays bound only while
   its first workspace folder is the workspace the launch record names.
-- **A launch binding names no host.** The account that claims it chooses the host.
+- **A launch binding names no host.** With tier 2, a separate agent account chooses
+  the host. Each binding works once and lasts up to 15 minutes.
 - **Browser tools.** In build-only and connected mode Antigravity's own browser tools are
   refused, as a browser MCP server is under Claude Code. Its web fetch (`read_url_content`)
   is refused for an address on a Salesforce org host and passes for any other.

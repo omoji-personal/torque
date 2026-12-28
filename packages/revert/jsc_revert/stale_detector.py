@@ -142,6 +142,9 @@ def record_changes(manifest: dict, target_org: str) -> tuple[bool, str]:
     if not isinstance(now, dict):
         return False, "the record could not be read now, so a later edit cannot be ruled out"
     left, current = ({str(k).lower(): v for k, v in row.items()} for row in (after, now))
+    missing = [f for f in fields if f.lower() not in current]
+    if missing:
+        return False, f"Could not verify current fields: {', '.join(missing)}"
     # A field that holds its old value again (put back by hand, or by an undo whose answer was lost) is not in the way.
     changed = [f for f in fields if current.get(f.lower()) not in (left.get(f.lower()), selected[f])]
     if changed:

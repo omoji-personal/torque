@@ -100,7 +100,7 @@ def _words(client: Path) -> list[str]:
 
 def _copy(args) -> int:
     from . import models, tokens
-    from .finder import FinderProblem, find
+    from .finder import FinderProblem, find_many
     client, _, _ = ws.load_client(args.workspace, args.client)
     ws.require_engagement_writable(client)
     out = None
@@ -112,7 +112,7 @@ def _copy(args) -> int:
     words = _words(client)
     try:
         ready = models.detectors()
-        found = [find(text, ready, words) for text in texts]
+        found = find_many(texts, ready, words)
     except FinderProblem as exc:
         raise _problem(f"nothing was written: {exc}. See what is missing with: torque mask status; "
                        f"load it with: {SETUP}") from None

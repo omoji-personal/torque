@@ -1,8 +1,7 @@
 # Skills
 
-Torque packages portable skills for the assistant. `torque workspace init` copies them to
-`.claude/skills/` and `.agents/skills/` in the private workspace, and `torque workspace
-upgrade` updates them while keeping local edits. Skills are guidance, not workflows: they are
+`torque workspace init acme --name Acme` installs skills in `.claude/skills/` and `.agents/skills/`.
+`torque workspace upgrade acme` preserves local edits. Skills guide the assistant. They are
 not in the recipe catalogue (`torque workflows list --json`); `torque workflows list` shows them
 after the recipes, one line each.
 
@@ -37,9 +36,8 @@ after the recipes, one line each.
 
 ## How to read them
 
-- A rule tagged with a rule id, such as `[check: access.field-without-grant]`, is tested by
-  that rule of `torque check metadata` (`docs/checks.md`); a test keeps every tag pointing at
-  a rule that exists. "Code Analyzer: RULE" names an analyzer rule instead, and "by hand"
+- `[check: access.field-without-grant]` names a `torque check metadata` rule (`docs/checks.md`).
+  Findings alone leave exit 0. Use `--fail-on error` to fail on new errors. "Code Analyzer: RULE" names an analyzer rule instead, and "by hand"
   says what to read where no tool checks it.
 - Every file ends with its sources. A statement marked "verify" was not confirmed in a
   fetched primary source: check it in the org or the current documentation before relying

@@ -44,26 +44,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-# Windows has no fcntl; msvcrt.locking() is the closest advisory-lock analog.
-if os.name == "nt":
-    import msvcrt
-
-    def _lock_exclusive(fd: int) -> None:
-        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-
-    def _unlock(fd: int) -> None:
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-else:
-    import fcntl
-
-    def _lock_exclusive(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-
-    def _unlock(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-
+from .org_sequence import _lock_exclusive, _unlock
 from . import bundle, manifest as mf
-from .job_outcomes import bulk_outcome, deploy_outcome
+from .job_outcomes import bulk_outcome, deploy_outcome, package_outcome
 
 # ── Defaults (operator override via env) ─────────────────────────────────────
 DEFAULT_QUEUE_DIR = None
@@ -157,6 +140,13 @@ def poll_once(queue_dir: Path | None = None, target_org: str | None = None) -> d
         entries = _load_entries(queue_file)
         now = _iso_now()
         for e in entries:
+            # Leave incomplete rows intact for review. They cannot be polled or finalized.
+            if (not isinstance(e, dict) or not {"alias", "operation_type", "job_id", "status"} <= e.keys()
+                    or any(not isinstance(e.get(k), str) or not e[k]
+                           for k in ("queue_entry_id", "org_id_short", "snapshot_id", "next_poll_at"))
+                    or not isinstance(e.get("observation_paths", []), list)
+                    or type(e.get("retry_count")) is not int or e["retry_count"] < 0):
+                continue
             if e.get("status") in _TOMBSTONE_STATUSES or (target_org is not None and e.get("alias") != target_org):
                 continue
             stats["polled"] += 1
@@ -176,6 +166,8 @@ def poll_once(queue_dir: Path | None = None, target_org: str | None = None) -> d
                 e["status"] = "failed"
                 stats["failed"] += 1
                 _update_snapshot_manifest(e, "failed")
+            elif outcome == "deferred":
+                stats["deferred"] += 1
             elif outcome == "pending":
                 e["retry_count"] += 1
                 if e["retry_count"] >= DEFAULT_MAX_RETRIES:
@@ -273,6 +265,29 @@ def _rewrite_queue(queue_file: Path, entries: list[dict]):
     tmp.replace(queue_file)
 
 
+def _same_job(left, right) -> bool:
+    """Use the same case-sensitive 15 characters as the deploy and bulk reports."""
+    return (all(isinstance(value, str) and _JOB_ID.fullmatch(value) for value in (left, right))
+            and left[:15] == right[:15])
+
+
+def _check_job(entry: dict, saved: dict) -> None:
+    """Check the operation and its submitted ID on each read of the manifest."""
+    if "operation_type" in saved:
+        kind = saved["operation_type"]
+        if kind != entry.get("operation_type", kind):
+            raise ValueError("Queued operation differs from the snapshot")
+        if kind.startswith("data_bulk_"):
+            key = "bulk_job_id"
+        elif kind in ("package_install", "package_uninstall"):
+            key = "install_request_id" if kind == "package_install" else "uninstall_request_id"
+        else:
+            key = "deploy_id"
+        payload = saved.get("payload")
+        if not isinstance(payload, dict) or not _same_job(payload.get(key), entry.get("job_id")):
+            raise ValueError("Queued job differs from the snapshot")
+
+
 def _poll_one(entry: dict) -> str:
     """Observe one exact job. Missing evidence remains pending; never resubmit.
 
@@ -286,6 +301,7 @@ def _poll_one(entry: dict) -> str:
         return "pending"  # Nothing to ask an org about.
     try:
         snap_dir, saved = mf.load_by_id(entry["org_id_short"], entry["alias"], entry["snapshot_id"])
+        _check_job(entry, saved)
     except (FileNotFoundError, ValueError, KeyError):
         return "pending"  # No private evidence destination: do not launch a report.
 
@@ -294,7 +310,7 @@ def _poll_one(entry: dict) -> str:
         from . import org_sequence
         lock_path = org_sequence.org_lock_path(entry['org_id_short'])
         if not org_sequence._is_stale(lock_path, org_sequence._try_read_lock(lock_path)):
-            return 'pending'  # The wrapper still owns its report/capture and stage.
+            return 'deferred'  # The wrapper still owns its report/capture and stage.
         status = saved.get('snapshot_status')
         if status in ('complete', 'failed', 'applied_partial'):
             return status  # The wrapper already finished and may have removed its stage.
@@ -351,10 +367,9 @@ def _poll_one(entry: dict) -> str:
         result = data.get("result")
         if not isinstance(result, dict):
             return "pending"
-        state = result.get("Status") or result.get("status")
-        if state in ("SUCCESS", "Success", "Succeeded") and code == 0:
-            return "complete"
-        return "failed" if state in ("Failed", "ERROR", "Canceled") else "pending"
+        if any(key in result and not _same_job(result[key], entry["job_id"]) for key in ("Id", "id")):
+            return "pending"
+        status = package_outcome(result.get("Status") or result.get("status"), code)
     else:
         status, _ = deploy_outcome(data, code, entry.get("job_id"))
     if status in ("complete", "applied_partial", "failed"):
@@ -376,6 +391,7 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
     try:
         snap_dir, m = mf.load_by_id(entry["org_id_short"], entry["alias"],
                                      entry["snapshot_id"])
+        _check_job(entry, m)
     except (FileNotFoundError, ValueError):
         return
     m.setdefault("post_deploy_polling", {})
@@ -400,6 +416,10 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
         # Only overwrite if the wrapper left it as pending_finalize_required
         if m.get("snapshot_status") == "pending_finalize_required":
             m["snapshot_status"] = new_snapshot_status
+            if (new_snapshot_status == "complete" and m.get("operation_type") == "data_bulk_upsert"
+                    and m["payload"].get("pre_query_status") == "error"):
+                # A finished job cannot supply the missing before-state.
+                m["snapshot_status"] = "partial"
             if m.get('operation_type') == 'deploy_metadata' and not m.get('payload', {}).get('after_state'):
                 # The wrapper's org lease ended before this observation. A fresh
                 # retrieve cannot establish that no intervening write occurred.

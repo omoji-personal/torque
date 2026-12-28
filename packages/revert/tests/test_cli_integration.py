@@ -186,7 +186,8 @@ def main() -> int:
         check("F-CLI-8e empty metadata-before yields NO revert plan",
               build_revert_command({
                   "operation_type": "deploy_metadata", "snapshot_id": "emptyDEP",
-                  "org": {"alias": "sf-test"}, "payload": {},
+                  "org": {"alias": "sf-test"}, "payload": {"selectors": {"metadata_args": ["ApexClass:Foo"]},
+                      "files": [dict(f, filePath="classes/" + Path(f["filePath"]).name) for f in captured]},
               }, snap_dir) is None)
 
     # B4: soft data_record_delete revert → `jsc data undelete` command must

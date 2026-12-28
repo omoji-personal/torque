@@ -70,7 +70,7 @@ def _workspace(project_root: str | None, targets: list[str]) -> str:
 
 
 def run(mode: str, in_scope: list[Component], project_root: str | None, findings: list[Finding],
-        ignored_rules: set[str], runner=None) -> tuple[AnalyzerRun, list[Finding]]:
+        ignored_rules: set[str], runner=None, *, rule_ignored=None, dropped=None) -> tuple[AnalyzerRun, list[Finding]]:
     """(the run's summary, analyzer findings not already reported). `runner` replaces the adapter in tests."""
     result = AnalyzerRun(mode)
     if mode == "off":
@@ -81,7 +81,11 @@ def run(mode: str, in_scope: list[Component], project_root: str | None, findings
         return result, []
     targets = sorted({c.path for c in comps})
     result.targets = len(targets)
-    workspace = _workspace(project_root, targets)
+    try:
+        workspace = _workspace(project_root, targets)
+    except (ValueError, OSError) as exc:
+        result.status, result.detail = "failed", f"No common folder for analyzer targets. {exc}"
+        return result, []
     try:
         from jsc_loganalyzer import code_analyzer as adapter
     except ImportError as exc:
@@ -125,7 +129,10 @@ def run(mode: str, in_scope: list[Component], project_root: str | None, findings
         own = SAME_AS.get((engine, rule), ())
         if comp.type != "Flow":      # Torque's flow rules say nothing about Apex: an ignored one must not drop it
             own = tuple(r for r in own if not r.startswith("flow."))
-        if any(r in ignored_rules for r in own):
+        reported = f"code-analyzer:{engine}:{rule}"
+        if any(r in ignored_rules or (rule_ignored and rule_ignored(r, path)) for r in (reported, *own)):
+            if dropped is not None:
+                dropped[reported] += 1
             continue
         severity = v.get("severity") if isinstance(v.get("severity"), int) else 5
         level = "error" if severity <= 2 else "warning" if severity == 3 else "note"
@@ -141,7 +148,7 @@ def run(mode: str, in_scope: list[Component], project_root: str | None, findings
             result.merged += 1
             continue
         resources = [r for r in v.get("resources") or [] if isinstance(r, str)]
-        out.append(Finding(f"code-analyzer:{engine}:{rule}", level, comp,
+        out.append(Finding(reported, level, comp,
                            " ".join(str(v.get("message") or rule).split()),
                            "Fix it as the analyzer's rule describes" + (f" ({resources[0]})." if resources else "."),
                            line=line, file=path, source="code-analyzer", docs=resources[0] if resources else ""))

@@ -13,7 +13,7 @@ class Segment:
 
 
 def detect_format(content: str) -> str:
-    lines = content.strip().splitlines()
+    lines = content.removeprefix("\ufeff").strip().splitlines()
     if not lines:
         return "unknown"
     first = lines[0].strip()
@@ -144,12 +144,13 @@ def _parse_zoom_plaintext(content: str, fallback_duration: float = 0.0) -> list[
         end = entries[i + 1][0] if i + 1 < len(entries) else (fallback_duration or ts + 30)
         text = " ".join(text_lines)
         if text:
-            segments.append(Segment(ts, end, speaker, text))
+            segments.append(Segment(ts, max(ts, end), speaker, text))
 
     return segments
 
 
 def parse_transcript(content: str, fallback_duration: float = 0.0) -> tuple[str, list[Segment]]:
+    content = content.removeprefix("\ufeff")
     fmt = detect_format(content)
     if fmt == "vtt":
         return fmt, _parse_vtt(content)

@@ -44,7 +44,7 @@ VALID_SNAPSHOT_STATUS = (
 )
 
 
-class ManifestValidationError(Exception):
+class ManifestValidationError(ValueError):
     """Raised when manifest fails schema validation."""
 
 
@@ -122,6 +122,8 @@ def build_envelope(
 
 def validate_envelope(manifest: dict) -> None:
     """Validate envelope schema. Raises ManifestValidationError on failure."""
+    if not isinstance(manifest, dict):
+        raise ManifestValidationError("expected a snapshot manifest object")
     if manifest.get("schema_version") != SCHEMA_VERSION:
         raise ManifestValidationError(f"schema_version {manifest.get('schema_version')} != {SCHEMA_VERSION}")
     required = ("snapshot_id", "operation_type", "wrapper_command", "org",
@@ -135,8 +137,12 @@ def validate_envelope(manifest: dict) -> None:
     if status is not None and status not in VALID_SNAPSHOT_STATUS:
         raise ManifestValidationError(f"unsupported snapshot_status: {status}")
     org = manifest["org"]
-    if "org_id_18" not in org or len(org.get("org_id_18", "")) != 18:
-        raise ManifestValidationError(f"org.org_id_18 missing or wrong length: {org.get('org_id_18')!r}")
+    org_id = org.get("org_id_18") if isinstance(org, dict) else None
+    if not isinstance(org_id, str) or len(org_id) != 18:
+        raise ManifestValidationError("org.org_id_18 missing or wrong length")
+    for key in ("payload", "phases", "revert_capabilities", "revert", "post_deploy_polling"):
+        if key in manifest and not isinstance(manifest[key], dict):
+            raise ManifestValidationError(f"expected a snapshot object for {key}")
 
 
 def save(snapshot_dir: Path, manifest: dict) -> Path:
@@ -155,6 +161,13 @@ def load(snapshot_dir: Path) -> dict:
     return manifest
 
 
+def _load_for_org(snapshot_dir: Path, org_id_short: str) -> dict:
+    saved = load(snapshot_dir)
+    if saved["org"]["org_id_18"][:15] != org_id_short[:15]:
+        raise ValueError("Snapshot belongs to another org")
+    return saved
+
+
 def load_by_id(org_id_short: str, alias: str, snapshot_id: str) -> tuple[Path, dict]:
     """Locate and load a snapshot by id, under any alias the org has had. Returns (snapshot_dir, manifest)."""
     short_hash = snapshot_id[:8]
@@ -166,10 +179,12 @@ def load_by_id(org_id_short: str, alias: str, snapshot_id: str) -> tuple[Path, d
     found, damaged = [], None
     for snap_dir in candidates:
         try:
-            found.append((snap_dir, load(snap_dir)))
-        except (FileNotFoundError, ValueError, ManifestValidationError) as exc:
+            found.append((snap_dir, _load_for_org(snap_dir, org_id_short)))
+        except (OSError, ValueError) as exc:
             damaged = damaged or exc                # another folder can begin alike: it must not hide a good one
     if not found:
+        if isinstance(damaged, OSError) and not isinstance(damaged, FileNotFoundError):
+            raise ManifestValidationError(f"cannot read snapshot manifest: {damaged}") from damaged
         raise damaged
     match = next((pair for pair in found if pair[1]["snapshot_id"] == snapshot_id), None)
     if match is None:
@@ -179,6 +194,8 @@ def load_by_id(org_id_short: str, alias: str, snapshot_id: str) -> tuple[Path, d
 
 def list_snapshots(org_id_short: str, alias: str, limit: int = 50) -> list[tuple[Path, dict]]:
     """List recent snapshots for an org, under any alias it has had. Returns [(dir, manifest), ...] newest first."""
+    if limit <= 0:
+        return []
     out = []
     # Sort by directory name (which starts with iso-ts) reverse
     for d in sorted((d for org_d in bundle.org_dirs(org_id_short) for d in org_d.iterdir()),
@@ -188,9 +205,9 @@ def list_snapshots(org_id_short: str, alias: str, limit: int = 50) -> list[tuple
         if d.name.startswith("."):
             continue
         try:
-            manifest = load(d)
+            manifest = _load_for_org(d, org_id_short)
             out.append((d, manifest))
-        except (FileNotFoundError, json.JSONDecodeError, ManifestValidationError):
+        except (OSError, ValueError):
             continue
         if len(out) >= limit:
             break

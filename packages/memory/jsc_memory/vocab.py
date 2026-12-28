@@ -115,7 +115,7 @@ FOLDERS = {
 TYPES = {name.lower(): name for name in
          [*SUFFIXES.values(), *FOLDERS.values(), *(t for _, _, types in VOCABULARY for t in types)]}
 _KEYWORD = re.compile(r"(?<![\w.])(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+(?:\.[A-Za-z_]+)?"
-                      r"|[A-Za-z]\w*__(?:c|r|mdt|e|x|b))(?!\w)")
+                      r"|(?:[A-Za-z]\w*\.)?[A-Za-z]\w*__(?:c|r|mdt|e|x|b))(?!\w)")
 # An error code as Salesforce prints it: capitals joined by underscores.
 _ERROR_CODE = re.compile(r"(?<![\w.])[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+(?!\w)")
 # Error messages worth recognising in a lesson's text, as (how the text may spell it, the matcher to store).
@@ -123,7 +123,7 @@ ERROR_PHRASES = tuple((re.compile(spelling, re.I), matcher) for spelling, matche
     (r"no such column", "No such column"),
     (r"didn'?t understand relationship", "Didn't understand relationship"),
     (r"sobject type .{0,80}? is not supported", "sObject type * is not supported"),
-    (r"disjunctions? (?:are )?not supported", "Disjunctions not supported"),
+    (r"disjunctions? (?:are )?not supported", "Disjunction*not supported"),
     (r"can ?not be grouped", "can*not be grouped"),
     (r"can ?not be filtered", "can*not be filtered"),
     (r"invalid operator on id field", "invalid operator on id field"),
@@ -155,7 +155,7 @@ def infer(text: str) -> tuple[list[str], list[str]]:
         if pattern.search(text or ""):
             tasks += row_tasks
             types += row_types
-    types += [word for word in re.findall(r"[A-Z][a-z]+(?:[A-Z][a-z]+)+", text or "") if TYPES.get(word.lower()) == word]
+    types += [word for word in re.findall(r"\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b", text or "") if TYPES.get(word.lower()) == word]
     return _unique(tasks), _unique(types)
 
 
@@ -207,7 +207,7 @@ def error_wording(text: str) -> list[str]:
 
 def shares_wording(error: str, other: str, run: int = 4) -> bool:
     """Two error texts name the same error code, or share `run` consecutive words."""
-    if any(code in other for code in error_codes(error)):
+    if set(error_codes(error)).intersection(error_codes(other)):
         return True
     first, second = error_wording(error), error_wording(other)
     grams = {tuple(second[index:index + run]) for index in range(len(second) - run + 1)}
@@ -242,7 +242,7 @@ def types_for_path(path: str) -> list[str]:
 
 # The value is one shell word: any run of plain characters and quoted stretches (`Name='A B'`).
 _ORG_VALUE = re.compile(r"(?<!\S)(--target-org|--target-dev-hub|-o|--where|--values)(?:=|\s+)"
-                        r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+")
+                        r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'\\])+""")
 
 
 def without_org_names(command: str) -> str:
@@ -260,16 +260,36 @@ def for_command(command: str) -> tuple[list[str], list[str]]:
     return tasks, _unique(types + command_members(command))
 
 
+_SOURCE_COMMAND = re.compile(r"(?:.*[\\/])?(?:sf|sfdx|torque)(?:\.(?:cmd|bat|exe))?", re.I)
+
+
 def command_members(command: str) -> list[str]:
     """The metadata types a command names as such: `Type:Name` members, a bare type name
     (`--metadata Layout`) and source files and folders. Not the words of the command."""
     types: list[str] = []
-    for token in re.split(r"[\s,]+", command or ""):
+    source_command = None
+    folder = False
+    for token in re.findall(r"""[;&|\n]+|"[^",]*"|'[^',]*'|[^\s,;&|]+""", command or ""):
+        if token[0] in ";&|\n":
+            source_command = None
+            folder = False
+            continue
         token = token.strip("\"'")
+        if source_command is None:
+            source_command = bool(_SOURCE_COMMAND.fullmatch(token))
+        if token.startswith("-"):
+            if not token.startswith("--"):
+                folder = source_command and token[:2] in ("-d", "-p")
+                token = token[2:].removeprefix("=")
+            else:
+                option, _, token = token.partition("=")
+                folder = option in ("--source-dir", "--source-path")
+            token = token.strip("\"'")
         head = token.split(":", 1)[0]
         if head.lower() in TYPES and (":" in token or head[:1].isupper()):
             types.append(TYPES[head.lower()])
-        elif "/" in token or "\\" in token or token.lower().endswith(tuple(SUFFIXES)):
+        elif "/" in token or "\\" in token or token.lower().endswith(tuple(SUFFIXES)) or (
+                folder and token.lower() in FOLDERS):
             types += types_for_path(token)
     return _unique(types)
 
@@ -313,7 +333,8 @@ def topic_terms(topic) -> tuple[list[str], list[str], list[str]]:
     token = re.compile(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*")
     task_of = lambda word: next((task for task in TASKS if task in word_forms(tag(word))), None)  # noqa: E731
     # A task written as Torque writes it (sandbox-refresh, data-load) first, then the phrases.
-    words = token.findall(" ".join(str(word) for word in topic or ()))
+    # Keep the manifest phrase intact. Other dots separate a task name from its extension.
+    words = re.findall(r"\bpackage\.xml\b|" + token.pattern, " ".join(str(word) for word in topic or ()), re.I)
     tasks = [task_of(word) for word in words if "-" in word and task_of(word)]
     text = " ".join(word for word in words if not ("-" in word and task_of(word)))
     more, types = infer(text)

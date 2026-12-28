@@ -64,7 +64,7 @@ def test_claude_codes_delegated_launch_lists_moved_unchanged():
         "--input-format", "--output-format", "--model", "--fallback-model", "--effort", "--append-system-prompt",
         "--max-budget-usd", "--json-schema", "--session-id", "--name")
     assert hosts.CLAUDE.pinned_options == (("--permission-mode", "default"),)
-    assert hosts.CLAUDE.refused_env == ("CLAUDE_CODE_SIMPLE",)
+    assert hosts.CLAUDE.refused_env == ("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE")
 
 
 def test_antigravitys_delegated_launch_list_is_the_minimum():

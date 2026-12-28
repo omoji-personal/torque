@@ -98,8 +98,8 @@ def test_a_difference_is_found_in_whichever_request_it_comes(many, position):
     tree, org = many(130)
     name = f"F{position:03}__c"
     org.fields[name] = "Another label"
-    different = [key for key, r in report(tree).items() if r["comparison"] != "same"]
-    assert different == [("CustomField", "Shift__c." + name)]
+    different = [(key, r["comparison"]) for key, r in report(tree).items() if r["comparison"] != "same"]
+    assert different == [(("CustomField", "Shift__c." + name), "different")]
 
 
 def deploy(tmp_path, files):

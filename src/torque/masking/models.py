@@ -179,10 +179,18 @@ def installed_packages() -> dict[str, str]:
 
 
 def missing_files(model: Model) -> list[str]:
-    """Files that are not there or not whole. `download` compares their fingerprints."""
+    """Files that are absent, unreadable or different from the expected model."""
     place = _place(model)
-    return [name for name, (size, _) in model.files.items()
-            if not (place / name).is_file() or (place / name).stat().st_size != size]
+    missing = []
+    for name, (size, digest) in model.files.items():
+        path = place / name
+        try:
+            if path.is_file() and path.stat().st_size == size and _fingerprint(path) == digest:
+                continue
+        except OSError:
+            pass
+        missing.append(name)
+    return missing
 
 
 # ---------------------------------------------------------------- asking them

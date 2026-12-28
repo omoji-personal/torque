@@ -66,7 +66,8 @@ def _add_evidence_args(parser: argparse.ArgumentParser, *, field_required: bool)
     parser.add_argument("--browser-evidence")
     parser.add_argument("--automation-evidence")
     parser.add_argument("--uat-evidence")
-    parser.add_argument("--na", action="append", default=[], metavar="LAYER:REASON")
+    parser.add_argument("--na", action="append", default=[], metavar="LAYER:REASON",
+                        help="records a note for a layer and settles nothing")
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -145,6 +145,7 @@ class DeployResult:
         out = {s.lower(): 0 for s in STATES}
         for e in self.components:
             out[e.state.lower()] = out.get(e.state.lower(), 0) + 1
+        out["failed"] = max(out["failed"], self.declared.get("failed") or 0)
         return out
 
 
@@ -275,6 +276,12 @@ def read(path: str) -> DeployResult:
                           "command again with --json and write its output to the file.")
     if leading:
         notes.append("text before the JSON (a CLI warning merged into the file)")
+    if isinstance(obj.get("stdout"), str) and isinstance(obj.get("command"), list) and not _is_deploy(obj):
+        # deploy-report.json, as `torque deploy` saves it: the CLI's answer is the text in `stdout`.
+        obj, leading = _first_object(obj["stdout"], issues=issues)
+        if obj is None:
+            raise ResultError(f"{path} holds no answer from the CLI: the command that asked for the report may "
+                              "have stopped. Ask again with `sf project deploy report --json`.")
     result = obj
     cli_error = ""
     if isinstance(obj.get("result"), dict):
@@ -378,14 +385,18 @@ def _normalise(r: dict, path: str, notes: list[str], cli_error: str) -> DeployRe
                       column=_int(s.get("columnNumber")))
         out.failures.append(entry)
         add(Entry(entry.type, entry.name, "Failed", file_path=entry.file_path), from_server=True)
-    if not out.failures:
-        for e in _as_list(r.get("files")):
-            if isinstance(e, dict) and e.get("state") == "Failed":
-                out.failures.append(Entry(str(e.get("type") or ""), str(e.get("fullName") or ""), "Failed",
-                                          file_path=str(e.get("filePath") or ""),
-                                          problem=" ".join(str(e.get("error") or "").split()),
-                                          problem_type=str(e.get("problemType") or ""),
-                                          line=_int(e.get("lineNumber")), column=_int(e.get("columnNumber"))))
+    # Keep every server diagnostic, supplementing it with components named only in files.
+    reported = {(_component_type(e.type, e.name), plain_name(e.name)) for e in out.failures if e.type and e.name}
+    for e in _as_list(r.get("files")):
+        if not isinstance(e, dict) or e.get("state") != "Failed":
+            continue
+        kind, name = str(e.get("type") or ""), str(e.get("fullName") or "")
+        if (_component_type(kind, name), plain_name(name)) in reported:
+            continue
+        out.failures.append(Entry(kind, name, "Failed", file_path=str(e.get("filePath") or ""),
+                                  problem=" ".join(str(e.get("error") or "").split()),
+                                  problem_type=str(e.get("problemType") or ""),
+                                  line=_int(e.get("lineNumber")), column=_int(e.get("columnNumber"))))
     out.detail = bool(out.components)
     out.server_count = len(server)
     # An unchanged parent can be extra. An unconfirmed local change cannot.
