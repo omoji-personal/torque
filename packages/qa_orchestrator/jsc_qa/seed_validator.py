@@ -298,9 +298,7 @@ def validate_user_via_soql(
                 f"refusing (defeats multi-profile UAT purpose)"
             )
 
-        # Check for dangerous permissions via PermissionSetAssignment + PermissionSet
-        # We check via the PermissionsModifyAllData etc. fields on user-effective perms
-        # (simpler: just check the PS names assigned vs forbidden list)
+    if user_role != "admin" or expected_permission_sets:
         cmd2 = ["sf", "data", "query", "--target-org", target_org,
                 "--query",
                 f"SELECT PermissionSet.Name FROM PermissionSetAssignment "
@@ -321,6 +319,7 @@ def validate_user_via_soql(
                 f"user {user_role!r} missing expected permission sets: {missing}"
             )
 
+    if user_role != "admin":
         # Check for dangerous permissions via aggregate user-effective query.
         # SEED-PROFILE-PERMS (full-repo TAA 2026-05-31): the PermissionSetAssignment
         # subquery INCLUDES the user's profile-owned PermissionSet (every Profile

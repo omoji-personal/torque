@@ -52,7 +52,7 @@ def test_build_only_writes_its_hook_for_both_hosts(firm):
     assert items[0]["command"] == sys.executable.replace("\\", "/")
     assert items[0]["args"] == ["-I", "-c", gate.HOOK_SHIM_CODE]
     agy = json.loads((firm / ".agents" / "hooks.json").read_text(encoding="utf-8"))
-    assert agy["torque-gate"]["PreToolUse"][0]["hooks"][0]["command"].endswith("-I -m torque.gate_antigravity")
+    assert " -I -m torque.gate_antigravity || " in agy["torque-gate"]["PreToolUse"][0]["hooks"][0]["command"]
     assert "build-only" in output and ".claude/settings.json" in output
     # Running it again adds nothing.
     assert invoke("workspace", "ai-access", "build-only", "--path", str(firm))[0] == 0
@@ -216,8 +216,10 @@ def test_doctor_reports_the_antigravity_hook_in_force_in_full_mode(firm):
 
 
 @pytest.mark.parametrize("host", ["claude", "antigravity"])
-def test_a_registered_antigravity_hook_that_cannot_run_makes_full_mode_doctor_unready(firm, tmp_path, host):
+def test_a_registered_antigravity_hook_that_cannot_run_makes_full_mode_doctor_unready(firm, tmp_path, monkeypatch, host):
     from torque import gate_antigravity as agy
+    from test_connected_start_check import with_windows_powershell
+    with_windows_powershell(monkeypatch)
     set_host(firm, host)
     missing = str(tmp_path / "moved-venv" / "python")
     (firm / ".agents" / "hooks.json").write_text(json.dumps(agy.hook_entry(missing)), encoding="utf-8")

@@ -76,6 +76,7 @@ def test_starter_and_evidence_connect_to_requirements_without_live_claims(tmp_pa
     assert all(item["status"] == "OBSERVED_LOCAL" for item in evidence["observations"])
     assert evidence["observations"][0]["xml_file_count"] == 4
     assert evidence["observations"][1]["sample_count"] == 2
+    assert {Path(result["client_root"]) / ref["path"] for ref in evidence["files"]} == set(project.rglob("*.xml"))
     for reference in evidence["files"]:
         assert hashlib.sha256((Path(result["client_root"]) / reference["path"]).read_bytes()).hexdigest() == reference["sha256"]
     prepared = next(entry for entry in ws.list_sessions(result["workspace"], result["client"]) if entry["status"] == "prepared")
@@ -257,6 +258,7 @@ def test_demo_ships_breadth_scenarios(tmp_path, offline):
     for name in SCENARIOS:
         folder = client / "examples" / name
         assert (folder / "input.md").is_file() and (folder / "walkthrough.md").is_file()
+        assert (folder / "walkthrough.md").read_text(encoding="utf-8").strip()
         text = (folder / "input.md").read_text(encoding="utf-8")
         assert "SYNTHETIC" in text
     assert sorted(Path(p).name for p in result["examples"]) == sorted(SCENARIOS)

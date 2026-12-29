@@ -333,8 +333,8 @@ def _parse_response(raw: str) -> tuple[str, list[VisionFinding], str]:
             discarded += 1
             continue
         cat = str(f.get("category", "other")).strip() or "other"
-        desc = str(f.get("description", "")).strip()
-        evid = str(f.get("evidence", "")).strip()
+        desc = f["description"].strip() if isinstance(f.get("description"), str) else ""
+        evid = f["evidence"].strip() if isinstance(f.get("evidence"), str) else ""
         if not desc or not evid:
             # Anti-hallucination: drop findings without description AND evidence
             discarded += 1
@@ -411,7 +411,7 @@ def _analyze_staged(src, staged, flow_name, profile, step_name, models, timeout_
     used_model = ""
     raw_stdout = ""
     last_err_class = ""
-    for model in models:
+    for attempt, model in enumerate(models):
         rc, stdout, _stderr, err_class = _invoke_gemini(prompt, model=model, timeout_s=timeout_s)
         used_model = model
         raw_stdout = stdout
@@ -434,7 +434,7 @@ def _analyze_staged(src, staged, flow_name, profile, step_name, models, timeout_
                 model=model,
                 duration_seconds=duration,
                 raw_response=stdout[:8192],
-                detail=" ".join(filter(None, (parse_detail, after_others(model, models)))),
+                detail=" ".join(filter(None, (parse_detail, after_others(attempt, models)))),
             )
         if err_class == "NOT_FOUND":
             # gemini disappeared between availability check and invocation
@@ -505,7 +505,11 @@ def analyze_run_screenshots(
     if not rd.exists() or not rd.is_dir():
         return []
     results: list[VisionAnalysisResult] = []
-    for png in sorted(rd.glob("*.png")):
+    shots = list(rd.glob("*.png"))
+    for cell in rd.iterdir():
+        if re.fullmatch(r"c[0-9]+", cell.name) and cell.is_dir() and not cell.is_symlink():
+            shots.extend(cell.glob("*.png"))
+    for png in sorted(path for path in shots if path.is_file()):
         step = png.stem
         per_shot_profile = _profile_from_filename(step, default=profile)
         results.append(

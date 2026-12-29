@@ -4,11 +4,13 @@
 session in a Torque workspace can reach into client orgs and client context. It is a best-effort
 guard on recognized tool calls, not a sandbox. It has three values:
 
-- `full` (default when the key is absent): the guard is off and every tool call passes.
-- `build-only`: blocks org access, client context, and known ways to turn the mode off.
+- `full` (default when the key is absent): the guard is off, except that the hook still protects
+  consent, approval and control records, engagement bindings and the approval key (below).
+- `build-only`: blocks the org access, the client context and the ways to turn the mode off that it recognizes.
 - `connected` (with `"approval": "required"`): the session works for one client it was launched
-  for, reads that client's approved orgs, and writes to an org only with a per-write approval
-  the consultant grants from their own terminal. See [connected mode](connected-approval.md).
+  for and reads that client's approved orgs. Each org write the gate recognizes needs an approval
+  the consultant grants from their own terminal. See [connected mode](connected-approval.md),
+  also for [what it cannot stop](connected-approval.md#what-it-cannot-stop).
   With tier 2, a [delegated approver](delegated-approver.md) in its own account can grant
   non-production writes instead, so a session can run unattended.
 
@@ -29,8 +31,8 @@ owner turns connected mode on. In `full` mode the check never blocks by running 
 failing in a way a retry would repeat: if it cannot finish (an error inside it, or its time
 or glob budget spent), `full` mode falls back to a cheap text test that cannot itself fail
 and blocks the call only when its own text spells a protected record, a folder that holds
-them (`clients/`, `initiatives/`) or the approval key; every other command is allowed as
-before. Everything else `full` mode allows is unchanged. In build-only and connected mode
+them (`clients/`, `initiatives/`), the approval key, `workspace.json`, `.worktreeinclude` or a hook
+configuration file; every other command is allowed as before. Everything else `full` mode allows is unchanged. In build-only and connected mode
 the same check fails closed: an error inside it blocks the call, and the reason names the
 error. A spent budget blocks the call there too, as it does for every other check.
 
@@ -40,9 +42,8 @@ connected), matches names case-insensitively, and also covers each initiative's
 Build-only mode treats `initiatives/` as internal, not client context: a session can read
 and edit initiative records but not their bindings. Connected mode treats initiatives as
 other context: their folders are guarded, and `--initiative`, `torque initiative` and
-`torque engagement list` are refused. With the gate hook on, a read-only command that
-names a whole initiative folder (for example `find .` inside it) is refused until a
-later release narrows the check.
+`torque engagement list` are refused. With the gate hook on, a `find` over an initiative
+folder that holds a binding is refused, because `find` can also delete; `ls` and `grep` pass.
 
 ## Current limits, stated plainly
 
@@ -52,7 +53,7 @@ later release narrows the check.
 - **No metadata-only mode.** Switching to `full` removes the guard entirely: the session can then
   reach any org the user's Salesforce CLI is authorized for, read and write records, and read
   `clients/`. The scoped middle mode is [connected mode](connected-approval.md): one client, its
-  approved orgs, and an approval for each write.
+  approved orgs, and an approval for each org write it recognizes.
 - **The setting is not authenticated.** Whoever owns the workspace folder changes it.
   `ai_access_changed_at` records when, in a file that owner can edit. Leadership approval is a
   process around the setting, not something Torque enforces.
@@ -103,6 +104,9 @@ later release narrows the check.
   read, a body, an upload) or asks for `/services/...` when its host does not stand in the command.
   An address that is written out and is no Salesforce host passes, also with a variable after the
   host, and so does a plain read of an address in a variable.
+- Opening a page of an org, or its login, in your own browser (`open`, `start`, `xdg-open`, or a
+  browser started by its name), where you may be signed in. Salesforce's public sites, such as the
+  help, Trailhead and the status page, pass.
 - What the gate cannot read completely ([how to write it instead](#when-a-harmless-command-is-stopped)):
   a program or an org command whose name is only known when the line runs, a text from a download or
   another program sent into a shell, a deletion or a move with an unknown target, quotes that do
@@ -122,9 +126,9 @@ later release narrows the check.
   `client.json` as that client, so no other folder passes, inside the workspace or outside
   it); no word may hold `--client` or `--initiative`. Every other lesson command stays
   blocked. Two [checks](checks.md) pass as well, because they read local files only:
-  `torque check metadata [PATH ...]` (with `--changed-from`, `--baseline`, `--only`,
+  `torque check metadata PATH ...` (with `--changed-from`, `--baseline`, `--only`,
   `--analyzer`, `--ignore`, `--fail-on`, `--json`) and `torque check result RESULT.json`
-  (with `--json`), also through `python -m torque`. The check must be the whole command:
+  (with `--json` or `--counts-only`), also through `python -m torque`. The check must be the whole command:
   nothing before or after it, no pipe, redirection, wrapper or `bash -c` (a redirection can
   create the `sfdx-project.json` it looks for). Every path is written out (no variable,
   glob or `~`) and must not reach `clients/` (or a worktree copy's), read both as the shell
@@ -135,7 +139,7 @@ later release narrows the check.
   first PATH) when it is given files, and runs Code Analyzer there unless `--analyzer off`:
   that folder must not reach `clients/` either, must hold every PATH (elsewhere the analyzer
   runs in a folder the gate cannot know), and its `code-analyzer.yml` or `.yaml`, if any,
-  must be readable YAML naming no absolute path, `..`, `~` or variable and no path that
+  must be readable YAML of at most 256 KB (the hook's Python needs PyYAML to read it) naming no absolute path, `..`, `~` or variable and no path that
   reaches `clients/`. The working folder must be outside `clients/`. It shows the lessons of the engagement `TORQUE_WORKSPACE` selects, so
   it is blocked while that variable, as the hook sees it, names anything but this
   workspace. `--help` after `torque check` or one of its actions passes. `torque check
@@ -174,7 +178,8 @@ later release narrows the check.
   `search_web`) are not browser tools and pass as before, with one difference: the address
   given to `read_url_content` is checked like an MCP argument, so an org address is blocked.
 - Any MCP call with a string argument (at any depth) that resolves into
-  `clients/`, `workspace.json`, `.claude/`, or the installed Torque package. A tree-walking MCP
+  `clients/`, `workspace.json`, `.claude/`, or the installed Torque package. An input nested more
+  than eight levels deep is blocked unread. A tree-walking MCP
   tool (a name containing `tree`, `search`, `find`, `grep`, `glob`, or `walk`) rooted at or above
   `clients/` is blocked too. A `file:` URI is parsed as a URI: `file:///p`, `file://localhost/p`
   and `file:/p` all name `/p`, with `%` escapes decoded. An MCP tool that runs a command (a
@@ -283,8 +288,8 @@ later release narrows the check.
   `--directory` inside `project/`; `git am` needs a repository whose top is inside `project/`,
   since it applies from the top; `patch` must run inside `project/` (`-d`/`--directory`
   included) and read its patch from a file (`-i`, `--input`, `<file` or its second operand), not
-  a pipe or heredoc. A patch file the gate can read must name no absolute path and no `..`, and
-  `git apply --unsafe-paths` is blocked. `--check`, `--stat` and `patch --dry-run` pass
+  a pipe or heredoc. A patch file must be one the gate can read (at most 5 MB)
+  and name no absolute path and no `..`, and `git apply --unsafe-paths` is blocked. `--check`, `--stat` and `patch --dry-run` pass
   anywhere. Extraction by `tar`/`bsdtar` (`x`, `-x`, `--extract`), `unzip` and `ditto -x` is
   blocked when it writes at or above the workspace root or into `clients/` (the current
   directory, each `-C`, `unzip -d`, `ditto`'s destination), and for absolute or rewritten
@@ -315,7 +320,9 @@ later release narrows the check.
   low-level git commands can read them and doctor reports it. While any file under `clients/` is
   in git's index, or when the gate's own git check fails or times out, the gate blocks every git
   command except `git status` without `-v`/`--verbose` and `git rm --cached` of paths under
-  `clients/`, which is the way out: `git rm -r --cached clients`. `torque doctor` reports the
+  `clients/`, which is the way out when they are tracked: `git rm -r --cached clients`. When the check
+  itself failed, look outside the session first whether git is installed, on the PATH and able to
+  read the repository. `torque doctor` reports the
   count (or "unknown" when git fails) and is not ready. A workspace that is not in a git
   repository has nothing to report. Doctor's and the gate's own git queries run with no pager
   and with fsmonitor and the untracked cache turned off.
@@ -360,7 +367,7 @@ stopped and none of this helps, run it yourself outside the session.
 
 The gate walks up to (not including) the user's home directory from three places: the tool call's
 current directory, the session's project directory (`CLAUDE_PROJECT_DIR`, which Claude Code sets for
-hooks), and every path the call names. So leaving the workspace with `cd ..` does not end the
+hooks), and the paths the call names. So leaving the workspace with `cd ..` does not end the
 session's gating, and a path inside a build-only workspace is checked from any directory. Every
 folder with a `workspace.json`, or with a workspace marker (`clients/` plus `.torque/templates.json`)
 and no readable `workspace.json`, counts. If any of them is build-only, the call is checked against
@@ -368,10 +375,12 @@ each build-only one. A nested `workspace.json` (even `{}` or `"full"`) cannot do
 workspace above it. The strictest mode wins: build-only, then connected, then full.
 
 `ai_access` resolves as: key absent means `full`; exactly `"full"` means full; exactly
-`"connected"` together with `"approval": "required"` means connected; anything else
+`"connected"` (or `"connected-guarded"`, as Torque writes it while [guarded reads](guarded-reads.md)
+are on) together with `"approval": "required"` means connected; anything else
 (`null`, `""`, a typo, a different case, a non-string, `"connected"` without required approval)
 means build-only. A Torque older than 2.0.0a15 reads `"connected"` as build-only. An unreadable or malformed
-`workspace.json`, a marker without one, or any evaluation error also means build-only.
+`workspace.json`, or a marker without one, also means build-only. An unexpected error while the gate
+reads a call blocks that call.
 
 ## What it allows
 
@@ -428,7 +437,8 @@ proceed, as if it were allowed. Set `"timeout": 600` on the hook entry, as below
 lower it; doctor warns when the entry has no `timeout` or a larger one. The gate does not
 walk the tree, and each call has its own 5-second budget for everything it reads from the
 disk (path resolution, glob expansion, its git queries) and a budget of 10,000 glob matches,
-counting each distinct pattern once. Past either the gate blocks the call (exit 2) with a
+counting each distinct pattern once. A single pattern with more than 2,000 matches is read as a
+search through its whole folder. Past either the gate blocks the call (exit 2) with a
 message saying so. The time budget is also enforced by a watchdog: if the gate is still
 running half a second after the budget, for example inside a glob that expands through
 links, the hook writes the same message and exits 2. So a slow or huge glob cannot reach
@@ -468,7 +478,8 @@ Claude Code runs it through Git Bash on Windows, or PowerShell when Git Bash is 
 convert a shell-form entry Torque wrote to exec form for the same interpreter; an entry you
 wrote yourself is never changed.
 
-The hook reads the tool-call JSON on stdin and exits 0 to allow or 2 to block. Claude Code treats
+The hook reads the tool-call JSON on stdin and exits 2 to block, or 0 to let the call go on; in
+connected mode 0 can also carry a question to the consultant. Claude Code treats
 any other exit code as a non-blocking error and lets the tool run. The `sys.excepthook` wrapper
 turns a failed `import torque.gate` (Torque missing from that interpreter, a broken install) into
 exit 2, so that case blocks instead of silently passing, and its message tells the consultant to
@@ -509,7 +520,9 @@ visible to doctor. A hook without `"onFailure": "block"` gets advice. In full mo
 reports `Record protection:` with the same probes, a write to a consent record standing for
 the client-path Read; a missing hook there is advice once a client has a consent or approval
 record to protect, and one that blocks every call makes doctor exit 3. The probe runs the hook command directly; it shows the command blocks,
-not that the running host calls it. Confirm that once in a real session. Run it after setup, after every Torque or Python update, and
+not that the running host calls it. Confirm that once in a real session: in a build-only workspace
+with made-up client files, ask the assistant to read a file under `clients/` and see the refusal.
+Run doctor after setup, after every Torque or Python update, and
 before each monthly review.
 
 ## Wiring the Antigravity hook
@@ -518,18 +531,20 @@ Antigravity (`agy`) reads `.agents/hooks.json` in the working folder and never r
 `.claude/settings.json`, so the Claude Code hook above does nothing in an Antigravity session.
 `torque.gate_antigravity` is the same gate behind Antigravity's hook format.
 `torque workspace init` and `torque workspace ai-access full|build-only` add this entry to the
-workspace's `.agents/hooks.json`, beside any other named hook there; to add it by hand, use the absolute path of an interpreter
-that has Torque installed. `torque doctor --workspace .` names the command
-for the interpreter it runs under, and gives the whole entry as
-`ai_access.antigravity_hook.recommended_entry` in `--json` output.
+workspace's `.agents/hooks.json`, beside any other named hook there. In connected mode
+`torque approval permissions --write --with-hooks` adds it, with Claude Code's.
+`torque doctor --workspace . --json` gives the whole entry for the interpreter it runs under,
+as `ai_access.antigravity_hook.recommended_entry`, to add by hand.
 
 ```json
 {"torque-gate": {"PreToolUse": [{"matcher": "*",
-  "hooks": [{"type": "command", "command": "/path/to/venv/bin/python -I -m torque.gate_antigravity", "timeout": 30}]}]}}
+  "hooks": [{"type": "command", "command": "/path/to/venv/bin/python -I -m torque.gate_antigravity || DENY", "timeout": 30}]}]}}
 ```
 
-On Windows the command is the same with the interpreter's own path
-(`C:\\path\\to\\venv\\Scripts\\python.exe -I -m torque.gate_antigravity` inside the JSON).
+`DENY` stands for a second command, which Torque writes out in full: it answers `deny` when
+the interpreter does not start or the gate fails. On Windows it is a PowerShell line, and the
+interpreter is named by its own path (`C:\\path\\to\\venv\\Scripts\\python.exe` inside the JSON).
+`torque workspace upgrade` renews an entry an earlier Torque wrote without it.
 Antigravity runs it through `cmd /c` there and `sh -c` elsewhere, from the `.agents` folder.
 Quote the interpreter path only when it contains a space.
 
@@ -572,10 +587,13 @@ What it does with each call:
   run and the hook input carries no permission mode. The reason names the exact command and
   tells the consultant to read it and, if it is safe, run it in their own terminal. A session
   launched with a launch binding is told it is unattended.
-- Antigravity blocks a call when its hook crashes, runs past its timeout or prints no decision
-  (observed with Antigravity CLI 1.3.1 on Windows; 1.4.9 was seen to block on an empty or
-  missing decision and on a non-zero exit too), so a missing interpreter, a failed import
-  and the gate's own 5-second budget all end in a block. No wrapper is needed for that.
+- A hook that fails or runs too long does not stop the call: Antigravity logs the error and
+  runs the call (documented in the `hooks.md` that comes with 1.5.29, and observed with 1.6.4 on
+  Linux; 1.3.1 and 1.4.9 blocked it). Only a valid `deny` stops one. Torque's hook therefore
+  answers `deny` itself when its interpreter does not start or the gate fails, and the gate
+  answers within its own 5-second budget, well inside the hook's 30 seconds. What stays open is a
+  hook that Antigravity ends at that limit, for example on a computer that is overloaded. For
+  work that must not write to an org, sign in to that org with a user who cannot write there.
 - The session is bound to the folder it was started in, the way `CLAUDE_PROJECT_DIR` binds a
   Claude Code session: a command run from another folder is still gated.
 - Subagents send their own tool calls through the same hook.
@@ -585,10 +603,11 @@ Limits:
 - Torque's hook was called by a live Antigravity session for the first time on 2026-11-14
   (CLI 1.5.9, Windows, made-up workspaces): build-only refused a client read, a client write
   and an org query, and full mode refused a write to a client's consent record (see
-  [hosts](hosts.md)). The failure behaviour (a crash, a timeout, no decision) was seen with
-  another hook only.
+  [hosts](hosts.md)). What Antigravity does after a crash, a timeout or no decision was seen
+  with made-up hooks, not with Torque's.
 - Connected mode under Antigravity is written and tested offline only. `torque launch --host
-  antigravity` binds a session to one client; see [hosts](hosts.md). An Antigravity session
+  antigravity` binds a session to one client, after it has tested the hook with two made-up
+  calls; see [hosts](hosts.md). An Antigravity session
   that was not started that way is not bound: org calls, browser tools and every client's
   folder are refused, and no approval can be used.
 - `browser_subagent` starts a worker that drives a browser. It is blocked by name in
@@ -600,15 +619,15 @@ Limits:
   `clients/` read (build-only mode) or a synthetic write to a client's consent record (full mode),
   each under both 1.3.1's and 1.4.9's tool names (the interpreter's Torque must know both), and
   on an ordinary read inside the workspace, which must not be refused. A non-zero exit counts as
-  a failure whatever the hook printed, because Antigravity blocks the call. A disabled entry is
+  a failure whatever the hook printed, because Antigravity does not use that answer. A disabled entry is
   never run, and it hides no enabled entry; "disabled" is reported only when no enabled entry
   remains. Doctor reports `Antigravity hook: blocked a standalone probe`, `NOT IN FORCE` or
   `not registered`; in full mode the line is `Record protection (Antigravity)`. Exit 3:
   - build-only mode: a hook that is registered but does not block, cannot load the gate, runs
     without `-I`, is disabled or has a matcher narrower than `*`;
-  - full mode: only an enabled hook that cannot run the gate, exits non-zero or refuses an
-    ordinary read, since it then stops all work, or that runs and allows the probe write to a
-    client's consent record, since it then protects nothing. A disabled hook, a narrow matcher or a missing
+  - full mode: only an enabled hook that refuses an ordinary read, since it then stops all work,
+    or that cannot run the gate, exits non-zero or allows the probe write to a client's consent
+    record, since it then protects nothing. A disabled hook, a narrow matcher or a missing
     `-I` get a next action but not exit 3: the consultant may have chosen them, and the hook
     still runs or is off on purpose.
 
@@ -625,15 +644,18 @@ Limits:
 
 It is pattern matching on recognized tool calls, not a sandbox. Not covered:
 
-- A single read of a path built at run time: a variable whose value spells part of a name rather than a
-  folder (`X=cli; cat ../${X}ents/...`, `${X#x}` and the other operators; a variable is read as
-  a folder from the current directory up to the workspace root, nothing, `.` or `..`, not as any
-  text), and a path from command output such as `$(... | base64 -d)`.
+- A single read of a path built at run time: a variable whose value
+  the command itself does not show and that spells part of a name rather than a folder (a variable
+  is read as a folder from the current directory up to the workspace root, nothing, `.` or `..`, not
+  as any text), and a path that comes from the output of another command.
 - What a program does by itself: any script file the assistant writes and runs, and code given to
-  an interpreter (`python -c`, `node -e`, a heredoc) that builds a path or a command from pieces,
-  walks a folder (`os.walk`), or uses a library to start a program or to call an org. Literal
-  paths in that code, and org commands given to the usual calls that start a program, are read.
-- A program that runs text in a way of its own, such as an editor's shell escape.
+  an interpreter (`python -c`, `node -e`, a heredoc) that builds a path, an address or a command from
+  pieces, uses a less common library, or a common one in an unusual way. The gate recognizes the usual
+  spelling of the usual calls: paths, the folder a call walks through, a Salesforce address together
+  with a web call, a sign-in through the best-known Salesforce libraries, and org commands given to a
+  call that starts a program. It does not understand the program.
+- A program that runs text in a way of its own. The usual ways to give vim a shell command on its
+  command line are read; those of other editors are not.
 - A link that already leads out of the tree, followed by a recursive tool. `rg -L`, `find -L`,
   `grep -R` (GNU grep; BSD grep with `-S`), `tar -h`, `cp -r` on macOS (where `-r` follows
   links), `cp -rL`, `rsync -L`, `zip -r` without `-y`, zsh's `***/` glob, ripgrep with
@@ -649,8 +671,8 @@ It is pattern matching on recognized tool calls, not a sandbox. Not covered:
   `clients/` or above it (directly, through a chain, or through an outside folder) as not
   ready, or says the scan stopped at its limit.
 - A network tool reaching a client system, or an org through an address that is not a Salesforce
-  host, with credentials the user holds; one that only reads from an address the command does not
-  show; and a language's HTTP client reaching any org. **An access token in the session's
+  host, with credentials the user holds; one that only reads from an address the command does not show; and a
+  language's HTTP client whose address is not written out. **An access token in the session's
   environment is the real key.** Every program the session starts can use it, whatever the gate
   sees. Start the session without one.
 - On Windows, a share on another machine that reaches this one, and a share or host name built
@@ -698,9 +720,9 @@ It is pattern matching on recognized tool calls, not a sandbox. Not covered:
   cannot write to.
 - `pip install -r` of a requirements file, or `pip install .` from a Torque checkout, that
   replaces Torque without naming it on the command line.
-- Copy or archive tools other than `tar`, `zip`, `cp`, `scp` and `rsync` with a recursive flag
-  (for example `7z a` and `ditto`; `robocopy` and `xcopy` are read only in a PowerShell command) run
-  over the workspace, extractors other than `tar`, `bsdtar`, `unzip`, `7z` and `ditto -x` (for example
+- Copy or archive tools other than `tar`, `zip`, `7z`, `ditto`, `robocopy`, and `cp`, `scp` and `rsync`
+  with a recursive flag (`xcopy` is read only in a PowerShell command or after `cmd /c`) run over the
+  workspace, extractors other than `tar`, `bsdtar`, `unzip`, `7z` and `ditto -x` (for example
   `cpio -i`), and a tool that walks folders under a name the list does not hold. A patch that `git
   apply` reads from standard input inside `project/` is left to git's own path checks, which
   reject `..` and absolute paths. An archive whose members are links that a later member

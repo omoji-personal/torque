@@ -97,6 +97,8 @@ def test_set_state_records_history_and_rules(root):
     with pytest.raises(ws.WorkspaceError, match="outcome"):
         eng.set_state(root, "Plan", "closed")
     assert eng.set_state(root, "Plan", "closed", outcome="done")["state"] == "closed"
+    history = eng.load_initiative(root, "Plan")[2]["history"]
+    assert history[-2].get("review_date") == "2026-11-01" and history[-1].get("outcome") == "done"
 
 
 def test_capabilities(root):

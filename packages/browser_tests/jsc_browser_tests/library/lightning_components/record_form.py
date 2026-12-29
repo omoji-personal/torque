@@ -48,10 +48,11 @@ class LightningRecordForm:
     async def wait_until_ready(
         self, *, timeout: int = DEFAULT_TIMEOUT_MS
     ) -> StepResult:
-        """Wait for spinner to disappear (form done loading initial data)."""
+        """Wait for the form to appear and its loading spinner to disappear."""
         t0 = time.monotonic()
         step = "record_form.wait_until_ready"
         try:
+            await self._root.wait_for(state="visible", timeout=timeout)
             spinner = self._root.locator("lightning-spinner").first
             # A spinner that never appears is fine: the form was ready already.
             try:

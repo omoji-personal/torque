@@ -12,6 +12,7 @@ def test_the_default_applies_without_the_variable():
 def test_the_variable_replaces_the_default_in_its_order():
     env = {models.GEMINI_MODELS_ENV: " gemini-x-pro , gemini-y-flash,,"}
     assert models.gemini_models(env) == ("gemini-x-pro", "gemini-y-flash")
+    assert models.gemini_models({models.GEMINI_MODELS_ENV: "bad name,acme"}) == ("acme",)
 
 
 @pytest.mark.parametrize("value", ["", " , ", "-p", "--yolo,", "a b", "x;rm"])
@@ -50,8 +51,8 @@ def test_a_result_from_a_later_model_says_which_ones_gave_no_answer(monkeypatch,
     # A retired first model went unnoticed: the next one answered and nothing said so.
     from jsc_ai_prompt_regression import harness
     from jsc_browser_tests import vision
-    assert models.after_others("m2", ("m1", "m2", "m3")) == "Answered by m2; no answer from m1."
-    assert models.after_others("m1", ("m1", "m2")) == ""
+    assert models.after_others(1, ("m1", "m2", "m3")) == "Answered by m2; no answer from m1."
+    assert models.after_others(0, ("m1", "m2")) == ""
     replies = {"m1": (1, "", "", "CAPACITY"), "m2": (0, '{"findings": []}', "", "")}
     for module in (vision, harness):
         monkeypatch.setattr(module, "_invoke_gemini", lambda prompt, *, model, timeout_s: replies[model])
@@ -65,3 +66,34 @@ def test_a_result_from_a_later_model_says_which_ones_gave_no_answer(monkeypatch,
     fixture = harness.Fixture(name="x", fixture_dir=tmp_path, specs=[], prompt_template="p {{INPUT}}", input_text="i")
     result = harness.replay_fixture(fixture, models=("m1", "m2"))
     assert result.model == "m2" and "no answer from m1" in result.detail, result
+
+
+@pytest.mark.parametrize("tool", ["vision", "replay"])
+@pytest.mark.parametrize("reply", ['{"findings": []}', "invalid JSON"])
+def test_repeated_model_reports_every_earlier_attempt(monkeypatch, tmp_path, tool, reply):
+    from jsc_ai_prompt_regression import harness
+    from jsc_browser_tests import vision
+
+    names = ("acme", "beta", "acme")
+    asked = []
+
+    def invoke(prompt, *, model, timeout_s):
+        asked.append(model)
+        if len(asked) < len(names):
+            return 1, "", "", "CAPACITY"
+        return 0, reply, "", ""
+
+    if tool == "vision":
+        monkeypatch.setattr(vision, "_invoke_gemini", invoke)
+        monkeypatch.setattr(vision, "workspace_root", lambda: tmp_path)
+        shot = tmp_path / "acme.png"
+        result = vision._analyze_staged(shot, shot, "flow", "admin", "step", names, 5, 0.0)
+    else:
+        monkeypatch.setattr(harness, "_invoke_gemini", invoke)
+        monkeypatch.setattr(harness, "external_ai_disabled", lambda: False)
+        monkeypatch.setattr(harness, "gemini_available", lambda: True)
+        fixture = harness.Fixture("acme", tmp_path, [], "p {{INPUT}}", "input")
+        result = harness.replay_fixture(fixture, models=names)
+    assert tuple(asked) == names
+    assert result.model == "acme"
+    assert "Answered by acme; no answer from acme, beta" in result.detail

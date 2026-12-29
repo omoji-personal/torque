@@ -484,3 +484,18 @@ def test_approved_parent_for_revert_children(setup, tmp_path, monkeypatch):
     import time
     assert approval.approved_parent(root, "Acme", item["id"], "acme-sbx", child, now=time.time() + 3600, cwd=project) is None
     assert approval.approved_parent(root, "Acme", item["id"], "acme-sbx", child, cwd=project)["id"] == item["id"]
+
+
+def test_an_mcp_call_names_its_files_under_plural_keys_too():
+    from torque import approval
+    for key in ("sourceDir", "sourceDirs", "directories", "manifests", "folders", "sources", "paths", "files"):
+        assert approval._mcp_paths({key: ["force-app"], "usernameOrAlias": "acme-sbx"}) == ["force-app"], key
+    assert approval._mcp_paths({"usernameOrAlias": "acme-sbx", "query": "SELECT Id FROM Account"}) == []
+
+
+@pytest.mark.parametrize("key", ["resource", "resources", "Resource", "RESOURCES"])
+def test_resource_names_are_not_mcp_files(key):
+    assert not approval.MCP_PATH_KEY.search(key)
+    inputs = {key: ["Account"], "options": [{"source": "a", "sources": ["b"], "resource_path": "c"}]}
+    assert approval._mcp_paths(inputs) == ["a", "b", "c"]
+    assert approval._mcp_keyed_paths(inputs) == [("source", "a"), ("sources", "b"), ("resource_path", "c")]

@@ -168,6 +168,22 @@ def test_diff_compares_the_local_file_with_the_packaged_text(firm):
     assert code == 0 and "no difference" in output.lower()
 
 
+@pytest.mark.parametrize("other", [("--accept", QA), ("--check",), ("--json",), ("--move-hook",),
+                                   ("--no-hook",), ("--dry-run",), ("--overlay",), ("--overlay-rollback",)])
+def test_diff_refuses_options_it_would_ignore(tmp_path, monkeypatch, other):
+    monkeypatch.setattr(updates, "template_diff", lambda *args: "unexpected diff")
+    monkeypatch.setattr(updates, "accept_templates", lambda *args: pytest.fail("unexpected acceptance"))
+    code, output, error = invoke("workspace", "upgrade", str(tmp_path), "--diff", QA, *other)
+    assert code == 2 and "unexpected diff" not in output
+    if other == ("--json",):
+        report = json.loads(output)
+        assert report["exit_code"] == code and not report["ok"]
+        assert report["message"] in error
+    else:
+        assert not output
+    assert "--diff" in error and other[0] in error
+
+
 def test_default_output_is_a_summary_and_json_stays_complete(firm, monkeypatch):
     code, text, error = invoke("workspace", "upgrade", str(firm), "--check")
     assert code == 0 and error == ""

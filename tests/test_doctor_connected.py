@@ -70,6 +70,7 @@ def test_real_hook_probes(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     root = make(tmp_path, {"permissions": permissions.generate()})
     report = dc.report(root, None)
+    assert [p["route"] for p in report["probes"]] == [route for route, *_ in dc.PROBES]
     assert {p["route"]: p["got"] for p in report["probes"]} == {p["route"]: p["expected"] for p in report["probes"]}
 
 
@@ -121,3 +122,42 @@ def test_real_hook_bound_probes(tmp_path, monkeypatch):
     report = dc.report(root, "Acme")
     got = {p["route"]: (p["expected"], p["got"]) for p in report["probes"]}
     assert "bound_read" in got and all(expected == seen for expected, seen in got.values()), got
+
+
+@pytest.mark.parametrize("hooks", [True, 5, "x", {"command": "torque.gate"}, None])
+def test_a_malformed_hook_entry_is_reported_not_a_crash(tmp_path, monkeypatch, hooks):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = make(tmp_path, {"permissions": permissions.generate(),
+                           "hooks": {"PreToolUse": [{"matcher": ".*", "hooks": hooks}]}}, hook=False)
+    assert dc.report(root, None)["problems"]
+
+
+def test_a_relative_interpreter_begins_in_the_workspace(tmp_path, monkeypatch):
+    python = tmp_path / "w" / "env" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    python.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    assert dc._interpreter_problem('"env/python" -I -c torque.gate', "fix", tmp_path / "w") == ""
+    assert "missing" in dc._interpreter_problem('"env/python" -I -c torque.gate', "fix", tmp_path)
+
+
+@pytest.mark.parametrize("bad", [True, 5, "x", {"a": 1}, [3], [{"hooks": 5}], [{"matcher": 1, "hooks": [7]}]])
+def test_every_reader_of_the_hook_files_gets_past_a_malformed_one(tmp_path, monkeypatch, bad):
+    from torque import cli
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = make(tmp_path, {"permissions": permissions.generate(), "hooks": {"PreToolUse": bad}}, hook=False)
+    (root / ".agents").mkdir(exist_ok=True)
+    (root / ".agents" / "hooks.json").write_text(json.dumps({"other": {"PreToolUse": bad}, "x": bad}), encoding="utf-8")
+    assert not cli._antigravity_hook_report(root, "build-only")["configured"]
+    assert dc.report(root, None)["problems"]
+    assert permissions.other_gates(root) == [] and permissions.move_gate_hooks(root) == []
+    permissions.wire_gate_hooks(root, antigravity=True, check=True)
+
+
+def test_hooks_in_an_unknown_form_are_not_overwritten(tmp_path):
+    root = make(tmp_path, {"hooks": ["mine"]}, hook=False)
+    before = (root / ".claude" / "settings.json").read_text(encoding="utf-8")
+    with pytest.raises(ws.WorkspaceError, match="hooks in a form"):
+        permissions.write_settings(root, presence=YES, confirm=lambda *a: True, with_hooks=True)
+    assert (root / ".claude" / "settings.json").read_text(encoding="utf-8") == before

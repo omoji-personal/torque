@@ -15,6 +15,8 @@ import shlex
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from torque import cli
 from torque.checks import deployed
 
@@ -153,6 +155,57 @@ def test_the_page_works_from_an_empty_folder(tmp_path, monkeypatch):
     landed = next(text for name, text in said.items() if name.startswith("torque check deployed"))
     assert ": 2 same, 0 submitted" in landed.replace("as submitted", "submitted") and " 0 different, " in landed, landed
     assert "Membership_Staff" in landed, landed
+
+
+@pytest.mark.parametrize("immediate", [False, True])
+def test_recovery_deploy_example_feeds_the_same_check(tmp_path, monkeypatch, capsys, immediate):
+    from jsc_revert import org_detect, snapshot_pre, stale_detector
+    from jsc_revert.wrappers import _common as common
+
+    start = tmp_path / "acme project"
+    start.mkdir()
+    setup, section = PAGE.read_text(encoding="utf-8").split("## 5.", 1)
+    assert walk(setup, start, monkeypatch)[-1][1] == 0
+    commands = [shlex.split(value) for kind, value in steps(section.split("## 6.", 1)[0]) if kind == "run"]
+    check = next(cmd for cmd in commands if cmd[:3] == ["torque", "check", "deployed"])
+    deploy = next(cmd for cmd in commands if cmd[:2] == ["torque", "deploy"])
+    sf = StandInSf()
+    sf.source = Path("force-app").resolve()
+    final = json.loads(Path("dry-run.json").read_bytes())
+    final["result"]["checkOnly"] = False
+    job = final["result"]["id"]
+
+    def respond(command, **kwargs):
+        assert command[command.index("--target-org") + 1] == "sample-sandbox"
+        if command[1:4] == ["project", "deploy", "start"]:
+            assert "--async" in command
+            assert {"CustomField:Account.Tier__c", "PermissionSet:Membership_Staff"} <= set(command)
+            if not immediate:
+                return 0, json.dumps({"result": {"id": job, "status": "Pending"}}), ""
+        else:
+            assert command[1:4] == ["project", "deploy", "report"] and job in command
+        return 0, json.dumps(final), ""
+
+    org = org_detect.OrgInfo("sample-sandbox", "00D000000000001EAA", "00D000000000001", False,
+                             "https://example.com", "https://example.com", "sandbox")
+    monkeypatch.setenv("TORQUE_ORG_LOCK_DIR", str(tmp_path / "locks"))
+    monkeypatch.setattr(org_detect, "resolve_org", lambda *a, **kw: org)
+    monkeypatch.setattr(common.mf, "get_sf_cli_version", lambda: "offline")
+    monkeypatch.setattr(common, "auto_enqueue_if_pending", lambda *a: None)
+    monkeypatch.setattr(common, "run_sf_subprocess", respond)
+    monkeypatch.setattr(snapshot_pre, "run_pre_snapshot_retrieve",
+                        lambda *a, **kw: snapshot_pre.RetrieveResult("Succeeded", [], tmp_path / "before"))
+    monkeypatch.setattr(stale_detector, "capture_deployment_state", lambda *a, **kw: None)
+    monkeypatch.setattr(deployed, "run_tool", sf)
+    assert cli.main(deploy[1:]) == 0
+    folder = Path(re.search(r"captured at (.+)", capsys.readouterr().err)[1])
+    assert (folder / "deploy-report.json").exists() == (not immediate)
+    assert commands[-1] == deploy        # nothing else to run: the check reads the file Torque saved
+    saved = folder / ("underlying-result.json" if immediate else "deploy-report.json")
+    assert saved.name in section
+    check = [str(saved) if word == "deploy.json" else word for word in check]
+    assert cli.main(check[1:]) == 0
+    assert "2 same" in capsys.readouterr().out
 
 
 def test_a_missing_step_stops_the_walk(tmp_path, monkeypatch):

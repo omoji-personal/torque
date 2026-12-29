@@ -3,6 +3,7 @@ consultant at a real terminal. In a connected workspace the gate refuses org
 access for a client without an active, signed-off record."""
 from __future__ import annotations
 
+from datetime import date
 import hashlib
 import json
 import os
@@ -112,6 +113,17 @@ def _save(path: Path, item: dict, *, delegated: bool = False) -> None:
         path.chmod(0o644 if delegated else 0o600)
 
 
+def _valid_day(day: object) -> bool:
+    if not isinstance(day, str) or not _DATE.fullmatch(day):
+        return False
+    # Earlier writers allowed all decimal digits. Check the calendar without rewriting the record.
+    try:
+        date(*map(int, day.split("-")))
+    except ValueError:
+        return False
+    return True
+
+
 def record_consent(workspace, client, agreed_on: str, evidence, data_allowed: list[str], orgs: list[str],
                    suspend_contacts: list[str], presence=None, resolve=None, *, delegated: bool = False,
                    model_id: str | None = None, env=None, ancestors=None, getuid=None, root_owner=None,
@@ -126,8 +138,8 @@ def record_consent(workspace, client, agreed_on: str, evidence, data_allowed: li
     if model_id is not None and not delegated:
         raise ws.WorkspaceError("--model-id applies only to a delegated call (pass --delegated too)")
     actor = _actor(workspace, presence, None, delegated, model_id, env, ancestors, getuid, root_owner)
-    if not isinstance(agreed_on, str) or not _DATE.fullmatch(agreed_on):
-        raise ws.WorkspaceError("agreed_on must be YYYY-MM-DD")
+    if not _valid_day(agreed_on) or not agreed_on.isascii():
+        raise ws.WorkspaceError("agreed_on must be a real date, YYYY-MM-DD")
     unknown = [c for c in data_allowed if c not in DATA_CLASSES]
     if unknown or not data_allowed:
         raise ws.WorkspaceError(f"unknown data class: {', '.join(unknown) or 'none given'} "
@@ -275,6 +287,8 @@ def consent_problems(consent: dict | None, client: str | None = None) -> list[st
         problems.append("the consent record has an unknown schema")
     if client is not None and consent.get("client") != client:
         problems.append("the consent record belongs to another client")
+    if not _valid_day(consent.get("agreed_on")):
+        problems.append("agreed_on must be a real date, YYYY-MM-DD")
     status = consent.get("status")
     if status == "suspended":
         problems.append("consent is suspended")
@@ -283,13 +297,25 @@ def consent_problems(consent: dict | None, client: str | None = None) -> list[st
     elif status != "active" and status != "suspended":
         problems.append(f"consent status is {status!r}")
     orgs = consent.get("approved_orgs")
-    if not isinstance(orgs, list) or not orgs or len(_orgs(consent)) != len(orgs):
+    entries = _orgs(consent)
+    if not isinstance(orgs, list) or not orgs or len(entries) != len(orgs):
         problems.append("no approved orgs" if not orgs else "the approved org list is malformed")
+    ids = {}
+    for org in entries:
+        alias, org_id = org["alias"], org["org_id_18"]
+        if not alias.strip() or not org["kind"].strip():
+            problems.append("an approved org has a blank alias or kind")
+        if not re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", org_id):
+            problems.append(f"the org ID for {alias!r} must be 15 or 18 letters and digits")
+        if ids.setdefault(alias, org_id) != org_id:
+            problems.append(f"alias {alias!r} has different org IDs")
     data = consent.get("data_allowed")
     extras = [o["extra_data"] for o in orgs if isinstance(o, dict) and "extra_data" in o] if isinstance(orgs, list) else []
     if not isinstance(data, list) or any(c not in DATA_CLASSES for c in data) \
             or any(not isinstance(e, list) or any(c not in ORG_DATA_CLASSES for c in e) for e in extras):
         problems.append("the data classes are malformed")
+    elif not data and not any(extras):
+        problems.append("no data class was agreed for the client or any org")
     else:
         guarded = [e for e in extras if set(e) & set(GUARDED_CLASSES)]
         if guarded and consent.get("schema") == SCHEMA:

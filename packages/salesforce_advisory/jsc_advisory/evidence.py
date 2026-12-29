@@ -136,7 +136,7 @@ def _assignment(client: SfClient, target_org: str, permset: str | None, user_id:
 
 
 def _asserted_layer(key: str, title: str, evidence: str | None, flag: str) -> Layer:
-    if evidence:
+    if evidence and evidence.strip():
         return Layer(key, title, ASSERTED, evidence, "operator-supplied evidence")
     return Layer(key, title, NOT_CHECKED, f"no {flag} evidence was supplied",
                  "not queried")
@@ -157,7 +157,7 @@ def build_evidence(client: SfClient, *, target_org: str, field_name: str,
     if permset:
         require_api_name(permset, "permission set API name")
 
-    if user_id and not re.fullmatch(r"005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?", user_id):
+    if user_id is not None and not re.fullmatch(r"005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?", user_id):
         raise ValueError("--user-id must be a 15- or 18-character Salesforce User Id")
 
     layers = [

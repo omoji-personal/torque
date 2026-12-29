@@ -7,6 +7,7 @@ import importlib
 from importlib import resources
 import importlib.util
 import inspect
+import io
 import json
 import os
 import re
@@ -816,8 +817,14 @@ def _read_input(source: str) -> dict:
     try:
         if source == "-":
             stream = getattr(sys.stdin, "buffer", None)
-            raw = stream.read(INPUT_LIMIT + 1) if stream is not None else sys.stdin.read(INPUT_LIMIT + 1)
-            text = raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw
+            if stream is None:
+                text = sys.stdin.read(INPUT_LIMIT + 1)
+            else:
+                reader = io.TextIOWrapper(stream, encoding="utf-8-sig")
+                try:
+                    text = reader.read(INPUT_LIMIT + 1)
+                finally:
+                    reader.detach()  # stdin still owns the buffer
         else:
             with open(source, encoding="utf-8-sig") as handle:
                 text = handle.read(INPUT_LIMIT + 1)
@@ -984,13 +991,18 @@ def _upgrade(args: argparse.Namespace) -> int:
     """`torque workspace upgrade`: a short summary by default, the whole report with --json."""
     from . import permissions
     from . import template_updates as updates
+    if args.diff is not None and not args.diff.strip():
+        raise ws.WorkspaceError("--diff needs a file name")
+    if args.diff:
+        for option in ("accept", "check", "json", "no_hook", "move_hook", "overlay", "overlay_rollback", "dry_run"):
+            if getattr(args, option):
+                raise ws.WorkspaceError(f"--diff cannot be used with --{option.replace('_', '-')}")
+        print(updates.template_diff(Path(args.path), args.diff), end="")
+        return 0
     if args.overlay or args.overlay_rollback:
         return _overlay_upgrade(args)
     if args.dry_run:
         raise ws.WorkspaceError("--dry-run goes with --overlay; today's upgrade previews with --check")
-    if args.diff:
-        print(updates.template_diff(Path(args.path), args.diff), end="")
-        return 0
     if args.accept:
         if args.check:
             raise ws.WorkspaceError("--accept records your choice in the workspace manifest; run it without --check")
@@ -1020,6 +1032,13 @@ def _upgrade(args: argparse.Namespace) -> int:
         # In full mode the hook is the owner's choice (init and `ai-access full` add it): a missing one is
         # reported, and Torque's own shell-form entry is converted to exec form.
         report["hooks"] = permissions.wire_gate_hooks(root, check=args.check, add=False)
+    if mode != "build-only" and not args.no_hook:
+        # Torque's own older entry is renewed in every mode; a missing one stays as reported elsewhere.
+        renewed = [row for row in permissions.wire_gate_hooks(root, claude=False, antigravity=True, check=args.check,
+                                                              add=False)
+                   if row["status"] in ("converted", "to_convert")]
+        if renewed:
+            report["hooks"] = [*report.get("hooks", []), *renewed]
     if args.move_hook and not args.check and mode != "connected":
         report["hooks_moved"] = permissions.move_gate_hooks(root)
     report["other_gates"] = permissions.other_gates(root)
@@ -1045,6 +1064,8 @@ def _overlay_upgrade(args: argparse.Namespace) -> int:
         raise ws.WorkspaceError("--diff and --accept belong to today's upgrade; with --overlay, compare "
                                 "overlay/PATH with .torque/build/PATH")
     if args.overlay_rollback:
+        if args.check or args.dry_run:
+            raise ws.WorkspaceError("--overlay-rollback cannot preview changes. Omit --check and --dry-run to roll back.")
         report = overlay.rollback(Path(args.path))
         if args.json:
             _print_json(report)
@@ -1186,10 +1207,14 @@ def _hook_lines(rows: list[dict], mode: str, path: str = ".") -> list[str]:
         if row["status"] == "added":
             lines.append(f"Gate hook for {host}: added to {where}.")
         elif row["status"] == "converted":
-            lines.append(f"Gate hook for {host}: Torque's entry in {where} now runs in exec form, with no shell.")
+            lines.append(f"Gate hook for {host}: Torque's entry in {where} now "
+                         + ("refuses the call itself when the gate cannot start." if host == hosts.ANTIGRAVITY.name
+                            else "runs in exec form, with no shell."))
         elif row["status"] == "to_convert":
-            lines.append(f"Gate hook for {host}: Torque's entry in {where} is in shell form; without --check it "
-                         "is converted to exec form, which needs no shell.")
+            lines.append(f"Gate hook for {host}: Torque's entry in {where} "
+                         + ("does not answer when the gate cannot start; without --check it is renewed so that it "
+                            "refuses the call then." if host == hosts.ANTIGRAVITY.name else
+                            "is in shell form; without --check it is converted to exec form, which needs no shell."))
         elif row["status"] == "missing" and mode == "full":
             lines.append(f"Record protection: NOT IN FORCE; no gate hook for {host} in {where}. Wire it with "
                          + ws.command_text(["torque", "workspace", "ai-access", "full", "--path", str(path)]) + ".")
@@ -1360,7 +1385,8 @@ def _managed_settings_report(root: Path) -> dict:
     return {"files_read": read, "ignored": [str(legacy)] if legacy is not None and legacy.is_file() else [],
             "not_checked": "server-managed settings and macOS configuration profiles"}
 # The interpreter path, then an option group containing I (isolated mode).
-_HOOK_ISOLATED_RE = re.compile(r'^\s*(?:"[^"]*"|\S+)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*I[A-Za-z]*\s')
+_HOOK_ISOLATED_RE = re.compile(
+    r"""^\s*(?:(?:"[^"]*"|'[^']*'|[^\s"'])+|\S+)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*I[A-Za-z]*\s""")
 
 
 def _hook_shell() -> str | None:
@@ -1382,24 +1408,28 @@ def _hook_shell() -> str | None:
     return next((str(c) for c in candidates if c.is_file()), None)
 
 
-def _run_hook_probe(command, root: Path, event: str) -> tuple[int | None, str]:
+def _probe_seconds(limit) -> float:
+    """How long a test call may take: the entry's own limit, as the host applies it, and a minute at most."""
+    return limit if isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 < limit < 60 else 60
+
+
+def _run_hook_probe(command, root: Path, event: str, limit=None) -> tuple[int | None, str]:
     """Run one hook the way Claude Code runs it: an exec-form argument vector (a tuple)
     directly, with no shell; a shell-form command line through Git Bash on Windows and
-    the default shell elsewhere. (exit code or None, stderr)."""
+    the default shell elsewhere. The project's folder is in CLAUDE_PROJECT_DIR, and stands
+    for ${CLAUDE_PROJECT_DIR} in an argument vector. (exit code or None, stderr)."""
+    seconds = _probe_seconds(limit)
+    how = {"cwd": root, "input": event, "capture_output": True, "text": True, "timeout": seconds,
+           "env": {**os.environ, "CLAUDE_PROJECT_DIR": str(root)}}
     try:
         if isinstance(command, tuple):
-            run = subprocess.run(list(command), cwd=root, input=event, capture_output=True, text=True, timeout=60)
+            run = subprocess.run([word.replace("${CLAUDE_PROJECT_DIR}", str(root)) for word in command], **how)
             return run.returncode, run.stderr
         shell = _hook_shell()
-        if shell:
-            run = subprocess.run([shell, "-c", command], cwd=root, input=event, capture_output=True,
-                                 text=True, timeout=60)
-        else:
-            run = subprocess.run(command, shell=True, cwd=root, input=event, capture_output=True,
-                                 text=True, timeout=60)
+        run = subprocess.run([shell, "-c", command], **how) if shell else subprocess.run(command, shell=True, **how)
         return run.returncode, run.stderr
     except subprocess.TimeoutExpired:
-        return None, "the hook did not finish within 60 seconds"
+        return None, f"the hook did not finish within {seconds:g} seconds"
     except OSError as exc:
         return None, f"the hook could not start: {exc}"
 
@@ -1507,12 +1537,44 @@ def _has_client_records(root: Path) -> bool:
     return False
 
 
-def _gate_hook_report(root: Path) -> dict:
+def _gate_hook_rows(settings: dict) -> list[tuple[str, object, str, dict]]:
+    """(file, call, matcher, item) for each entry that runs the gate before a call, from
+    Claude Code's settings by file name."""
+    from . import permissions
+    rows = []
+    for name, data in settings.items():
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        entries = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            for item in permissions.hook_calls(entry):
+                # Exec form (an argument vector) or shell form (a command line); both run the gate.
+                call = permissions.gate_hook_call(item)
+                if call is not None:
+                    rows.append((name, call, str(entry.get("matcher") or ""), item))
+    return rows
+
+
+def _antigravity_hook_rows(data) -> list[tuple[str, str, dict, bool]]:
+    """(command, matcher, item, switched on) for each entry of Antigravity's hook file that runs the gate."""
+    from . import gate_antigravity as agy, permissions
+    rows = []
+    for spec in (data.values() if isinstance(data, dict) else []):
+        entries = spec.get("PreToolUse") if isinstance(spec, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            for item in permissions.hook_calls(entry):
+                command = str(item.get("command") or "") if isinstance(item, dict) else ""
+                if agy.HOOK_MODULE in command:
+                    rows.append((command, str(entry.get("matcher") or ""), item, spec.get("enabled") is not False))
+    return rows
+
+
+def _gate_hook_report(root: Path, launching: bool = False) -> dict:
     """Inspect the workspace's own Claude Code hook and, in full and build-only mode,
     run it on two synthetic calls: one it must block (a client-path Read in build-only
     mode, a write to a client's consent record in full mode) and an ordinary Read it
     must allow, so a hook that cannot start or blocks everything is told apart from
-    one in force. Makes no org call and reads no client file."""
+    one in force. Makes no org call and reads no client file. `launching`: hook_check asks
+    before a connected session starts, with full mode's two calls and for Claude Code only."""
     from . import gate, permissions
     mode_root, mode, known = gate._workspace_mode(root)
     python = sys.executable.replace("\\", "/")
@@ -1523,32 +1585,20 @@ def _gate_hook_report(root: Path) -> dict:
                   "timeouts": [], "probe_error": "", "recommended_command": gate.hook_command(python),
                   "recommended_entry": {"hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [
                       permissions.gate_hook_item(python)]}]}}}
-    matchers: list[str] = []
-    on_failure: list = []
+    settings = {}
     for name in ("settings.json", "settings.local.json"):
-        path = root / ".claude" / name
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            settings[name] = json.loads((root / ".claude" / name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        hooks = data.get("hooks") if isinstance(data, dict) else None
-        entries = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
-        for entry in entries if isinstance(entries, list) else []:
-            if not isinstance(entry, dict):
-                continue
-            matcher = str(entry.get("matcher") or "")
-            for item in entry.get("hooks") or []:
-                # Exec form (an argument vector) or shell form (a command line); both run the gate.
-                call = permissions.gate_hook_call(item)
-                if call is not None:
-                    hook["commands"].append(call)
-                    hook["timeouts"].append(item.get("timeout"))
-                    on_failure.append(item.get("onFailure"))
-                    hook["configured"] = True
-                    matchers.append(matcher)
-                    if isinstance(call, str) and permissions.torque_hook_python(item) is not None:
-                        hook["convertible"] = True
-    hook["matcher_covers_tools"] = _matcher_covers(matchers)
+    rows = _gate_hook_rows(settings)
+    hook["configured"] = bool(rows)
+    hook["commands"] = [call for _, call, _, _ in rows]
+    hook["timeouts"] = [item.get("timeout") for *_, item in rows]
+    hook["convertible"] = any(isinstance(call, str) and permissions.torque_hook_python(item) is not None
+                              for _, call, _, item in rows)
+    hook["matcher_covers_tools"] = _matcher_covers([matcher for _, _, matcher, _ in rows])
+    on_failure = [item.get("onFailure") for *_, item in rows]
     hook["disabled_by"] = _hooks_disabled_by(root)
     hook["managed_settings"] = _managed_settings_report(root)
     hook["fail_closed_shim"] = bool(hook["commands"]) and all(
@@ -1559,14 +1609,18 @@ def _gate_hook_report(root: Path) -> dict:
     hook["exec_form"] = bool(hook["commands"]) and all(isinstance(c, tuple) for c in hook["commands"])
     if mode == "build-only":
         hook["verified"] = False
-    if mode in ("build-only", "full") and hook["commands"]:
+    if (mode in ("build-only", "full") or launching) and hook["commands"]:
         target = {"file_path": "clients/.torque-doctor-probe/probe.md"} if mode == "build-only" else {
             "file_path": "clients/.torque-doctor-probe/consent.json", "content": "{}"}
         blocked = json.dumps({"tool_name": "Read" if mode == "build-only" else "Write", "cwd": str(root),
                               "tool_input": target})
         ordinary = json.dumps({"tool_name": "Read", "cwd": str(root), "tool_input": {"file_path": "AGENTS.md"}})
-        results = [_run_hook_probe(command, root, blocked) for command in hook["commands"]]
-        allowed = [_run_hook_probe(command, root, ordinary) for command in hook["commands"]]
+        # The entry's own time limit, where it is shorter than the probe's.
+        limits = [(limit,) if _probe_seconds(limit) < 60 else () for limit in hook["timeouts"]]
+        results = [_run_hook_probe(command, root, blocked, *limit) for command, limit in zip(hook["commands"], limits)]
+        allowed = [_run_hook_probe(command, root, ordinary, *limit) for command, limit in zip(hook["commands"], limits)]
+        hook["failed_commands"] = [command for command, (code, err), (free, _) in zip(hook["commands"], results, allowed)
+                                   if code != 2 or "could not" in err or free != 0]
         hook["probe_exit"], hook["allow_probe_exit"] = results[0][0], allowed[0][0]
         hook["verified"] = (all(code == 2 and "could not" not in err for code, err in results)
                             and all(code == 0 for code, _ in allowed))
@@ -1575,45 +1629,51 @@ def _gate_hook_report(root: Path) -> dict:
                                         for code, _ in allowed)
         failed = ([err for code, err in results if code == 2 and "could not" in err]
                   + [err for code, err in allowed if code != 0])
+        failed += [err for code, err in results if code is None]
         if failed:
             hook["probe_error"] = (failed[0].strip().splitlines() or [""])[-1][:300]
     return {"mode": mode, "mode_known": known, "governing_workspace": str(mode_root), "hook": hook,
-            "antigravity_hook": _antigravity_hook_report(root, mode)}
+            "antigravity_hook": None if launching else _antigravity_hook_report(root, mode)}
 
 
-def _antigravity_hook_report(root: Path, mode: str) -> dict:
+def _agy_failure(hook: dict) -> str:
+    """What a hook that does not work means in an Antigravity session."""
+    if hook["blocks_every_call"]:
+        return "it blocks every tool call, ordinary work included"
+    return "its calls are not checked: Antigravity runs a call whose hook gives no valid answer"
+
+
+def _antigravity_hook_report(root: Path, mode: str, launching: bool = False) -> dict:
     """The same for Antigravity, which reads `.agents/hooks.json` and never
     `.claude/`: whether the gate is registered there for every tool and, in
     build-only mode, whether it blocks a synthetic client-path read when run
-    the way Antigravity runs a hook (through the shell, from `.agents/`)."""
-    from . import gate_antigravity as agy
+    the way Antigravity runs a hook (through the shell, from `.agents/`).
+    `launching`: hook_check asks before a connected session starts, with full mode's
+    two probes, which connected mode answers the same way."""
+    from . import gate_antigravity as agy, permissions
     hook: dict = {"configured": False, "commands": [], "matcher_covers_tools": False, "isolated": False,
-                  "disabled": False, "verified": None, "probe_decision": None, "probe_error": "",
+                  "convertible": False, "disabled": False, "verified": None, "probe_decision": None, "probe_error": "",
                   "blocks_every_call": False, "recommended_command": agy.hook_command(sys.executable),
                   "recommended_entry": agy.hook_entry(sys.executable)}
-    matchers: list[str] = []
     try:
         data = json.loads((root / hosts.ANTIGRAVITY.hook_file).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = None
-    for spec in (data.values() if isinstance(data, dict) else []):
-        entries = spec.get("PreToolUse") if isinstance(spec, dict) else None
-        for entry in entries if isinstance(entries, list) else []:
-            for item in (entry.get("hooks") or []) if isinstance(entry, dict) else []:
-                command = str(item.get("command") or "") if isinstance(item, dict) else ""
-                if agy.HOOK_MODULE in command:
-                    hook["configured"] = True
-                    # Entries are judged one by one: a disabled one is not run, here or by Antigravity,
-                    # and hides no enabled one. Commands, coverage and isolation are the enabled entries'.
-                    if spec.get("enabled") is not False:
-                        hook["commands"].append(command)
-                        matchers.append(str(entry.get("matcher") or ""))
-    hook["matcher_covers_tools"] = _matcher_covers(matchers, _AGY_COVERAGE_PROBES)
+    rows = _antigravity_hook_rows(data)
+    hook["configured"] = bool(rows)
+    # Entries are judged one by one: a disabled one is not run, here or by Antigravity,
+    # and hides no enabled one. Commands, coverage and isolation are the enabled entries'.
+    rows = [row for row in rows if row[3]]
+    hook["commands"] = [command for command, *_ in rows]
+    limits = {command: _probe_seconds(item.get("timeout")) for command, _, item, _ in rows}
+    hook["matcher_covers_tools"] = _matcher_covers([matcher for _, matcher, _, _ in rows], _AGY_COVERAGE_PROBES)
     hook["isolated"] = bool(hook["commands"]) and all(_HOOK_ISOLATED_RE.match(c) for c in hook["commands"])
     # Disabled: registered, and no enabled entry remains.
     hook["disabled"] = hook["configured"] and not hook["commands"]
+    # Torque's own command from before 2.0.0a29, which gives no answer when the gate cannot start.
+    hook["convertible"] = any((agy.torque_hook(command) or ("", True))[1] is False for command in hook["commands"])
     active = hook["commands"]
-    if mode in ("build-only", "full") and active:
+    if (mode in ("build-only", "full") or launching) and active:
         # The same two probes as Claude Code's: a client-path read in build-only mode, a write to a
         # client's consent record in full mode, each under the tool names of 1.3.1 and of 1.4.9, and an
         # ordinary read inside the session that must not be refused (a hook that blocks it blocks all work).
@@ -1631,27 +1691,39 @@ def _antigravity_hook_report(root: Path, mode: str) -> dict:
         def ask(call):
             probe = json.dumps({"toolCall": call, "workspacePaths": [str(root)], "conversationId": "torque-doctor"})
             rows = []
+            nonlocal late
             for command in active:
                 try:
                     run = subprocess.run(command, shell=True, cwd=root / ".agents", input=probe, capture_output=True,
-                                         text=True, timeout=60)
+                                         text=True, timeout=limits[command])
                     answer = json.loads(run.stdout)
                     answer = answer if isinstance(answer, dict) else {}
-                    # Antigravity blocks a call whose hook exits non-zero, whatever it printed.
+                    # Antigravity does not use the answer of a hook that exits non-zero.
                     rows.append((answer.get("decision") if run.returncode == 0 else None,
                                  str(answer.get("reason") or "")))
-                except (OSError, ValueError, subprocess.TimeoutExpired):
+                except subprocess.TimeoutExpired:
+                    late = late or f"the hook did not finish within {limits[command]:g} seconds"
+                    rows.append((None, ""))
+                except (OSError, ValueError):
                     rows.append((None, ""))
             return rows
+        late = ""
         stopped = [row for call in blocked for row in ask(call)]
         let_through = [row for call in ordinary for row in ask(call)]
+        hook["failed_commands"] = [
+            command for at, command in enumerate(active)
+            if any(d != "deny" or "could not" in r for d, r in stopped[at::len(active)])
+            or any(d not in ("allow", "ask") for d, _ in let_through[at::len(active)])]
         hook["probe_decision"] = stopped[0][0]
         hook["verified"] = (all(d == "deny" and "could not" not in r for d, r in stopped)
                             and all(d in ("allow", "ask") for d, _ in let_through))
-        hook["blocks_every_call"] = any(d != "allow" and d != "ask" for d, _ in let_through)
+        # No usable answer (None) blocks nothing: Antigravity then runs the call.
+        hook["blocks_every_call"] = any(d == "deny" for d, _ in let_through)
         failed = [r for d, r in stopped + let_through if d == "deny" and "could not" in r]
         if failed:
-            hook["probe_error"] = failed[0][:300]
+            hook["probe_error"] = ("the gate did not start there" if failed[0] == agy.CANNOT_START else failed[0][:300])
+        elif late:
+            hook["probe_error"] = late
     return hook
 
 
@@ -1739,7 +1811,17 @@ def _playwright_browser() -> str | None:
                        if entry.is_dir() and entry.name.startswith(("chromium-", "chromium_headless_shell-")))
     except OSError:
         return None
-    return str(found[-1]) if found else None
+    names = {"chrome", "chrome.exe", "chrome-headless-shell", "chrome-headless-shell.exe",
+             "headless_shell", "headless_shell.exe", "Chromium", "Google Chrome for Testing"}
+    for build in reversed(found):
+        try:
+            for pattern in ("*/*", "*/*.app/Contents/MacOS/*"):
+                if any(path.name in names and path.is_file() and os.access(path, os.X_OK)
+                       for path in build.glob(pattern)):
+                    return str(build)
+        except OSError:
+            continue
+    return None
 
 
 def _lessons_doctor(folder: Path | None) -> dict:
@@ -1924,9 +2006,8 @@ def _doctor(args: argparse.Namespace) -> int:
             if agy["probe_error"] or agy["probe_decision"] is None or agy["blocks_every_call"]:
                 report["next_actions"].append(
                     "The Antigravity hook could not run the gate ("
-                    + (agy["probe_error"] or "it printed no decision") + "), so Antigravity blocks every tool "
-                    "call, ordinary work included. Point it at an interpreter with this Torque version "
-                    "installed. Use " + entry)
+                    + (agy["probe_error"] or "it printed no decision") + "), so " + _agy_failure(agy)
+                    + ". Point it at an interpreter with this Torque version installed. Use " + entry)
             else:
                 report["next_actions"].append(
                     f"The Antigravity hook did not block a client-path probe (decision {agy['probe_decision']}), "
@@ -2012,15 +2093,15 @@ def _doctor(args: argparse.Namespace) -> int:
                 "Record protection under Antigravity: NOT IN FORCE. The torque.gate_antigravity hook in "
                 ".agents/hooks.json is disabled. Enable it, or leave it off if that is intended.")
         elif not agy["verified"]:
-            # An active hook that cannot run the gate, or refuses ordinary work, blocks every Antigravity tool call.
+            # An active hook that cannot run the gate protects nothing, or refuses ordinary work.
             report["ready"] = False
             startup = agy["probe_error"] or agy["probe_decision"] is None or agy["blocks_every_call"]
             report["next_actions"].append(
                 "Record protection under Antigravity: NOT IN FORCE. The torque.gate_antigravity hook in "
                 ".agents/hooks.json did not block a probe write to a client's consent record"
                 + (" (the hook could not run the gate, exited non-zero or refused an ordinary read"
-                   + (": " + agy["probe_error"] if agy["probe_error"] else "") + "), so Antigravity blocks every "
-                   "tool call, ordinary work included" if startup else "")
+                   + (": " + agy["probe_error"] if agy["probe_error"] else "") + "), so " + _agy_failure(agy)
+                   if startup else "")
                 + ". Point it at an interpreter with this Torque version installed. Use the torque-gate entry "
                 "docs/ai-access.md shows, with this command: " + agy["recommended_command"])
         elif not agy["matcher_covers_tools"] or not agy["isolated"]:
@@ -2215,7 +2296,8 @@ def _doctor(args: argparse.Namespace) -> int:
             print(line)
         for line in host_checks.lines(report["host"]):
             print("Host: " + line)
-        print(f"{selected}: {'local dependencies ready' if report['ready'] else 'missing local dependencies'}")
+        problem = "missing local dependencies" if report["capabilities"][selected]["missing"] else "needs attention"
+        print(f"{selected}: {'local dependencies ready' if report['ready'] else problem}")
         for action in report["next_actions"]:
             print(f"Next: {action}")
         print("Local inspection only. No org authentication, API calls or runtime tests were performed.")
@@ -2294,13 +2376,14 @@ def main(argv: list[str] | None = None) -> int:
         if args and args[0] in PUBLIC_ROUTES:
             delegate, prefix = PUBLIC_ROUTES[args[0]]
             rest = args[1:]
-            if args[0] == "recover" and rest[:1] == ["run"]:
-                rest = ["exec", *rest[1:]]
             # The delegate's own subcommand name becomes the next argparse prog
             # token automatically; only rename the prog here when the public
             # route name differs from that underlying subcommand (e.g. recover/revert).
             display = "torque" if prefix[:1] == [args[0]] else f"torque {args[0]}"
             if args[0] == "recover":
+                native, scope = _scope_options(rest)
+                if native[:1] == ["run"]:
+                    rest = ["exec", *(f"{k}={v}" for k, v in scope.items()), *native[1:]]
                 with _recover_grammar():
                     return _dispatch(delegate, [*prefix, *rest], display=display)
             return _dispatch(delegate, [*prefix, *rest], display=display)
@@ -2340,7 +2423,8 @@ def main(argv: list[str] | None = None) -> int:
                 from . import permissions
                 hooks, verified = [], []
                 if parsed.mode != "connected" and not parsed.no_hook:
-                    # Connected mode wires its hooks with `torque approval permissions --write --with-hooks`.
+                    # Connected mode wires both hosts' hooks with `torque approval permissions --write --with-hooks`,
+                    # and `torque launch` tests the one it needs.
                     wired = permissions.wire_gate_hooks(root, antigravity=True)
                     hooks += wired
                     verified = _hook_verification(root, wired)
@@ -2528,15 +2612,15 @@ def main(argv: list[str] | None = None) -> int:
             name, kind = _scope(parsed)
             data = ws.handoff_data(parsed.workspace, name, kind=kind, change=parsed.change,
                                    everything=parsed.everything, **_window(parsed))
-            as_json = parsed.format == "json" or (parsed.json and not parsed.output)
-            body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n" if as_json
+            json_body = parsed.format == "json" or (parsed.json and not parsed.output)
+            body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n" if json_body
                     else ws.render_handoff_markdown(data, parsed.workspace, name, kind=kind))
             if parsed.output:
                 output = ws.client_output_path(parsed.workspace, name, parsed.output, kind=kind)
                 engagement = ws.load_engagement(parsed.workspace, name, kind)[0]
                 result = ws.replace_output(output, body, engagement, force=parsed.force)
                 if parsed.json:
-                    _print_json({**ws.output_report(result), "format": "json" if as_json else "markdown"})
+                    _print_json({**ws.output_report(result), "format": "json" if json_body else "markdown"})
                 else:
                     print("\n".join(ws.output_lines(result)))
             else:

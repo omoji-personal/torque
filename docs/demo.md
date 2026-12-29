@@ -93,11 +93,9 @@ Keep this demo's synthetic evidence separate from live observations. All generat
 files are private by default and the workspace ignores its contents in Git.
 If generation fails, Torque removes the new directory it created.
 
-Developer interface: `torque.demo.create_demo(destination: Path) -> dict` returns
+`torque.demo.create_demo(destination: Path, command: str = "torque") -> dict` returns
 workspace, client, client_root, start_here, project, evidence and handoff paths,
-plus `synthetic: true`, `status: prepared` and `org_calls: false`. It uses the
-existing workspace API and standard library; no additional package data or
-runtime dependencies are required.
+plus `synthetic: true`, `status: prepared` and `org_calls: false`. Set `command` to change the command shown.
 
 The demo also creates an optional engagement change. `--json` returns its
 `change_id`; use `torque change show ID --workspace . --client synthetic-community-center`

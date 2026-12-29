@@ -103,7 +103,7 @@ def _extract_inserted_ids(stdout: str) -> tuple[list[str], dict[str, list[str]]]
         if not isinstance(entry, dict):
             continue
         rid = entry.get("id")
-        sobj = entry.get("refId") or entry.get("type") or "unknown"
+        sobj = entry.get("type") or "unknown"
         if rid:
             all_ids.append(rid)
             by_sobject.setdefault(sobj, []).append(rid)

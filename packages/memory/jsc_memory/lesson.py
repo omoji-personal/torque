@@ -153,7 +153,8 @@ def words(text: str) -> set[str]:
 def content_key(lesson: Lesson) -> str:
     """The lesson's text, normalized, to recognise the same lesson saved again."""
     text = " ".join((lesson.when, lesson.do, lesson.because, lesson.body)).strip() or lesson.title
-    return " ".join(re.findall(r"[a-z0-9_]+", text.lower()))
+    # Keep unary negation in formulas without treating a final "!" as an operator.
+    return " ".join(re.findall(r"\w+|!=|(?<!\w)!(?=\s*[\w(])|[<>=+\-*/%&|≤≥≠]+", text.casefold()))
 
 
 def overlap(one: Lesson, other: Lesson) -> float:
@@ -304,7 +305,7 @@ def render(lesson: Lesson) -> str:
         elif key in ("created", "last_verified", "review_by"):
             lines.append(f"{key}: {_yaml(_dated(value)) if value else ''}".rstrip())
         else:
-            lines.append(f"{key}: {_yaml(value)}")
+            lines.append(f"{_yaml(key)}: {_yaml(value)}")
     lines.append("---")
     return "\n".join(lines) + "\n" + (lesson.body.strip("\n") + "\n" if lesson.body.strip() else "")
 

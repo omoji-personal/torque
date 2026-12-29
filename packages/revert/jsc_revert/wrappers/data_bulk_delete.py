@@ -39,13 +39,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
-        input_path = Path(args.file)
-        if not input_path.exists():
-            ctx.manifest["snapshot_status"] = "failed"
-            ctx.update_phase("pre_snapshot", status="failed",
-                duration_seconds=round(time.monotonic() - t0, 2),
-                error="input file not found")
-            ctx.save()
+        input_path = c.snapshot_bulk_csv(ctx, Path(args.file))
+        if input_path is None:
             return c.EXIT_PRESNAP_FAILED_PROD if ctx.org.is_production else c.EXIT_PRESNAP_FAILED_SANDBOX
 
         # Extract record IDs from CSV
@@ -56,7 +51,7 @@ def run(args: argparse.Namespace) -> int:
         before_count = _query_all_fields(args.target_org, args.sobject, ids, before_csv, capture=capture)
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject,
-            "input_file": str(input_path),
+            "input_file": str(Path(args.file)),
             "record_ids": ids,
             "before_csv": str(before_csv) if before_count else None,
             "before_record_count": before_count,
@@ -123,7 +118,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _ids_from_csv(path: Path) -> list[str]:
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
     ids: list[str] = []
     for row in reader:

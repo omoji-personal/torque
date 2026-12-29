@@ -150,7 +150,7 @@ def run_code_analyzer(workspace: str | None, output_file: str, *, targets=(), ru
         cmd += ["--target", target]
     # R4-4: remove any pre-existing report at this path BEFORE the run, so a STALE
     # file from a prior run can never be parsed as if it were this run's output.
-    out_path = Path(output_file)
+    out_path = Path(cwd or ".") / output_file
     try:
         out_path.unlink()
     except FileNotFoundError:
@@ -184,14 +184,26 @@ def run_code_analyzer(workspace: str | None, output_file: str, *, targets=(), ru
             f"(exit {proc.returncode}). stderr: {(proc.stderr or '').strip()[-400:]}"
         )
     try:
-        return json.loads(out_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        return load_report(str(out_path))
+    except (OSError, ValueError) as exc:
         raise RuntimeError(f"could not parse Code Analyzer JSON at {output_file}: {exc}")
 
 
 def load_report(json_input: str) -> dict:
     """Load a captured v5 Code Analyzer JSON report from a file (offline path)."""
-    return json.loads(Path(json_input).read_text(encoding="utf-8"))
+    report = json.loads(Path(json_input).read_text(encoding="utf-8"))
+    if not isinstance(report, dict) or not isinstance(report.get("violations"), list):
+        raise ValueError("expected a Code Analyzer report with a violations list")
+    violations = report["violations"]
+    if any(not isinstance(row, dict) or type(row.get("severity")) is not int for row in violations):
+        raise ValueError("a violation is missing its severity")
+    counts = report.get("violationCounts", {})
+    actual = {"total": len(violations)}
+    for severity in range(1, 6):
+        actual[f"sev{severity}"] = sum(row["severity"] == severity for row in violations)
+    if not isinstance(counts, dict) or any(key in counts and counts[key] != value for key, value in actual.items()):
+        raise ValueError("the reported violation counts do not match the listed violations")
+    return report
 
 
 def render_report(findings: list[Finding], report: dict) -> str:
@@ -280,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json_input:
         try:
             report = load_report(args.json_input)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             print(f"ERROR: could not read --json-input: {exc}", file=sys.stderr)
             return 2
     else:

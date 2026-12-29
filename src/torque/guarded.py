@@ -65,10 +65,10 @@ def _approvals(folder: Path, name: str, create: bool = False) -> Path:
     return ws._inside(folder, base / name)
 
 
-def _read(path: Path):
-    """The file's JSON, or None when there is no file. Unreadable is an error."""
+def _read(path: Path, *, missing=None):
+    """The file's JSON, or the given default when absent. Unreadable is an error."""
     if not path.exists() and not path.is_symlink():
-        return None
+        return missing
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -98,9 +98,11 @@ def load_policy(folder: Path) -> core.Policy:
 
 def load_registry(folder: Path) -> list[dict]:
     """The registered test records. Anything malformed stops the test-record lane."""
-    payload = _read(_approvals(folder, REGISTRY_FILE))
-    if payload is None:
-        return []
+    return _registry_payload(folder)["records"]
+
+
+def _registry_payload(folder: Path) -> dict:
+    payload = _read(_approvals(folder, REGISTRY_FILE), missing={"schema": REGISTRY_SCHEMA, "records": []})
     bad = Error("the test-record registry is malformed; the consultant repairs it with `torque guarded test-records`")
     if not isinstance(payload, dict) or payload.get("schema") != REGISTRY_SCHEMA \
             or not isinstance(payload.get("records"), list) or len(payload["records"]) > MAX_REGISTERED:
@@ -114,7 +116,7 @@ def load_registry(folder: Path) -> list[dict]:
             ok = False
         if not ok:
             raise bad
-    return payload["records"]
+    return payload
 
 
 def registered_ids(registry: list[dict], org_id: str, sobject: str | None = None) -> set[str]:
@@ -417,7 +419,7 @@ def related(workspace, client, alias, parent, child, fields=(), every=False, lim
     shown = [i for i in ids if i in mine][:limit]
     answered = _rows(run, alias, infos, lambda group: core.build_children_query(describe, group, shown),
                      "children") if shown else []
-    if any(_row_id(row) not in shown for row in answered):
+    if sorted(_row_id(row) for row in answered) != sorted(shown):
         raise Error("the Salesforce CLI did not answer the children; nothing is shown")
     rows = _test_rows(ctx, describe, facts, infos, answered)
     more = len(ids) - len(shown)
@@ -427,7 +429,7 @@ def related(workspace, client, alias, parent, child, fields=(), every=False, lim
     capped = len(ids) > core.MAX_GROUPS       # the id answer itself was cut: the two counts below are not known
     registered = sum(1 for i in ids if i in mine)
     return {"lane": "related", "org": alias, "object": describe.name, "parent": parent, "rows": rows,
-            "not_shown": f"more than {core.MAX_GROUPS}" if capped else more, "limit": limit,
+            "not_shown": f"at least {more}" if capped else more, "limit": limit,
             "unregistered": None if capped else len(ids) - registered,
             "past_limit": None if capped else registered - len(shown)}
 
@@ -620,32 +622,44 @@ def test_records_add(workspace, client, alias, sobject, rid, with_children=(), n
                   f"{len(ids)} {child.name} records point at this record now. Each becomes a test record: "
                   "they hold made-up data too.", out)
         new += [(child.name, i) for i in ids]
-    payload = _read(_approvals(folder, REGISTRY_FILE)) or {"schema": REGISTRY_SCHEMA, "records": []}
-    have = registered_ids(ctx.registry, ctx.org_id)
-    who = consent._user()
-    added = []
-    for name, one in new:
-        if one not in have:
-            have.add(one)
-            added.append(one)
-            payload["records"].append({"alias": alias, "org_id_18": ctx.org_id, "object": name, "id": one,
-                                       "note": str(note or "")[:200], "by": who, "at": ws._now()})
-    if len(payload["records"]) > MAX_REGISTERED:
-        raise Error(f"at most {MAX_REGISTERED} test records per client")
-    _approvals(folder, REGISTRY_FILE, create=True)
-    _write(_approvals(folder, REGISTRY_FILE), payload)
+    with ws._file_lock(_approvals(folder, REGISTRY_FILE + ".lock", create=True)):
+        payload = _registry_payload(folder)
+        have = registered_ids(payload["records"], ctx.org_id)
+        who = consent._user()
+        added = []
+        for name, one in new:
+            if one not in have:
+                have.add(one)
+                added.append(one)
+                payload["records"].append({"alias": alias, "org_id_18": ctx.org_id, "object": name, "id": one,
+                                           "note": str(note or "")[:200], "by": who, "at": ws._now()})
+        if len(payload["records"]) > MAX_REGISTERED:
+            raise Error(f"at most {MAX_REGISTERED} test records per client")
+        _write(_approvals(folder, REGISTRY_FILE), payload)
     return {"registered": added, "already": len(new) - len(added)}
 
 
-def test_records_remove(workspace, client, rid, *, presence=None, confirm=None) -> dict:
+def test_records_remove(workspace, client, rid, alias=None, *, presence=None, confirm=None) -> dict:
+    """Take one id off the list. `alias` can be the saved alias or org ID when several orgs share a record ID
+    (a sandbox copy keeps the ids of its source). No org is called."""
     _, _, _, folder = _admin(workspace, client)
     _operator(presence, confirm, "a test record is removed by the consultant")
     rid = core.record_id(rid)
-    records = load_registry(folder)
-    kept = [e for e in records if e["id"] != rid]
-    if len(kept) == len(records):
-        raise Error("that id is not registered")
-    _write(_approvals(folder, REGISTRY_FILE), {"schema": REGISTRY_SCHEMA, "records": kept})
+    with ws._file_lock(_approvals(folder, REGISTRY_FILE + ".lock", create=True)):
+        payload = _registry_payload(folder)
+        records = payload["records"]
+        found = [e for e in records if e["id"] == rid and alias in (None, e["alias"], e["org_id_18"])]
+        if not found:
+            raise Error("that id is not registered" + (f" for {alias}" if alias else ""))
+        org_ids = {e["org_id_18"] for e in found}
+        if len(org_ids) > 1:
+            aliases = {e["alias"] for e in found}
+            choices = aliases if alias is None and len(aliases) == len(found) else org_ids
+            raise Error("that id is registered in more than one org and nothing was removed; name one with "
+                        "--target-org: " + ", ".join(sorted(choices)))
+        kept = [e for e in records if e not in found]
+        payload["records"] = kept
+        _write(_approvals(folder, REGISTRY_FILE), payload)
     return {"removed": rid}
 
 
@@ -670,6 +684,8 @@ def exposure(workspace, client, since: str | None = None) -> dict:
             continue
         key = f"{lane} {name}".strip()
         calls[key] = calls.get(key, 0) + 1
+        if entry.get("groups_shown") == 0:
+            continue
         if isinstance(entry.get("fields"), dict):
             shown = [n for n, how in entry["fields"].items() if how == "shown"]
         else:
@@ -715,7 +731,7 @@ def _lines(result) -> list[str]:
                                              f"none of the {count} children is a registered test record") + ")")
             else:
                 lines.append(f"({count} {'more ' if result['rows'] else ''}"
-                             f"{'child is' if count == 1 else 'children are'} not shown: "
+                             f"{'child is' if count in (1, 'at least 1') else 'children are'} not shown: "
                              + ("; ".join(why) or "not registered, or past the limit") + ")")
         return lines or ["(no rows)"]
     if lane == "record":
@@ -819,6 +835,7 @@ def register(subparsers) -> None:
     p.add_argument("--note", default="")
     p = verb("remove", "remove a registered record")
     p.add_argument("--id", required=True, dest="rid")
+    p.add_argument("--target-org", dest="target_org", help="the saved org alias or org ID when several orgs match")
     verb("list", "the registered records")
 
 
@@ -862,7 +879,7 @@ def _dispatch(a) -> object:
     if a.verb == "add":
         return test_records_add(w, c, a.target_org, a.sobject, a.rid, a.with_children, a.note)
     if a.verb == "remove":
-        return test_records_remove(w, c, a.rid)
+        return test_records_remove(w, c, a.rid, a.target_org)
     return {"records": test_records_list(w, c)}
 
 
@@ -875,11 +892,11 @@ def run(parsed, out=None, err=None) -> int:
         result = _dispatch(parsed)
         text = (json.dumps(result, indent=2, ensure_ascii=False) if getattr(parsed, "json", False)
                 or not isinstance(result, dict) else "\n".join(_lines(result)))
+        out.write(text + "\n")
     except Error as exc:
         err.write("torque guarded: " + " ".join(str(exc).split())[:600] + "\n")     # always one line
         return 2
     except Exception as exc:  # noqa: BLE001 - the text of an unexpected error is never printed
         err.write(f"torque guarded: guarded read failed ({type(exc).__name__})\n")
         return 2
-    out.write(text + "\n")
     return 0

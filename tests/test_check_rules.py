@@ -120,6 +120,7 @@ def test_descriptions_missing_and_placeholder(tmp_path):
     t.field("Shift__c", "Hours__c", desc="")
     t.field("Shift__c", "Notes__c", desc="Notes")
     t.field("Shift__c", "Todo__c", desc="TODO")
+    t.field("Shift__c", "Room__c", desc="TBD")
     t.field("Shift__c", "Good__c", desc="Why the field exists and what writes it.")
     t.field("Account", "Industry", desc=None, help=None, type="Picklist")       # standard: not ours to describe
     t.field("Account", "npsp__Managed__c", desc=None)                         # managed: reported once, as managed
@@ -135,7 +136,7 @@ def test_descriptions_missing_and_placeholder(tmp_path):
     missing = {f["component"]["name"] for f in hits(r, "doc.description-missing")}
     assert missing == {"Shift__c", "Shift__c.Hours__c", "Shift_User", "Shift__c.Needs_Name", "Bypass_Rules"}
     assert {f["component"]["name"] for f in hits(r, "doc.description-placeholder")} == {"Shift__c.Notes__c",
-                                                                                         "Shift__c.Todo__c"}
+                                                                                         "Shift__c.Todo__c", "Shift__c.Room__c"}
     assert hits(r, "managed.component-in-change", "Account.npsp__Managed__c")
 
 

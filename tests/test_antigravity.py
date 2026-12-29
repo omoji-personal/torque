@@ -151,6 +151,8 @@ def test_worker_lists_only_known_tools(declared, expected):
     assert lines[3:-2] == ["  - " + tool for tool in expected]
     assert lines[-2:] == ["mainAgent: false", "subagent: true"]
     assert set(expected) <= KNOWN_TOOLS
+    if declared is None:
+        assert set(expected) == KNOWN_TOOLS
     assert antigravity.agent("worker", "No frontmatter.\n") is None
 
 

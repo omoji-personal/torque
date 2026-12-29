@@ -8,7 +8,7 @@ import time
 import pytest
 
 from delegated_helpers import (CLEAN, FAKE_OWNER, ME, MODEL, YES, as_agent, base_workspace, control_owner,
-                               delegated_workspace)
+                               delegated_workspace, hooked_workspace)
 from torque import approval, cli, cli_approval, delegation, launch, workspace as ws
 from torque.presence import Presence
 
@@ -57,7 +57,7 @@ def rewrite(path, **change):
 # The brief's cases (adapted: root_owner for R41, CLEAN env, reason classes per F30).
 
 def test_binding_launch_passes_claude_options_through(tmp_path, monkeypatch, env_guard):
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)
     as_agent(monkeypatch)
     seen = {}
@@ -77,7 +77,7 @@ def test_binding_launch_passes_claude_options_through(tmp_path, monkeypatch, env
 
 
 def test_reused_and_missing_bindings_are_refused(tmp_path, monkeypatch, env_guard):
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)
     as_agent(monkeypatch)
     run_launch(root, binding["id"], {}, monkeypatch)
@@ -145,7 +145,7 @@ def test_binding_and_launch_refused_inside_an_ai_session(tmp_path, monkeypatch, 
 
 
 def test_owner_launch_keeps_presence_and_writes_a_record(tmp_path, monkeypatch, env_guard):
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     monkeypatch.chdir(root)
     with pytest.raises(ws.WorkspaceError, match="real terminal"):
         cli_approval.launch(root, "Acme", [], execvp=lambda *a: None, presence=lambda: Presence(False, "no"))
@@ -412,7 +412,7 @@ def test_launch_record_kinds_and_shape(tmp_path, monkeypatch):
 # The host a delegated launch starts.
 
 def test_a_delegated_launch_starts_the_named_host_with_that_hosts_allowlist(tmp_path, monkeypatch, env_guard):
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)
     as_agent(monkeypatch)
     monkeypatch.chdir(root)
@@ -434,7 +434,7 @@ def test_a_delegated_launch_starts_the_named_host_with_that_hosts_allowlist(tmp_
 
 
 def test_a_delegated_launch_starts_the_workspaces_host_by_default(tmp_path, monkeypatch, env_guard):
-    root = delegated_workspace(tmp_path, monkeypatch)
+    root = hooked_workspace(tmp_path, monkeypatch)
     config = json.loads((root / "workspace.json").read_text())
     (root / "workspace.json").write_text(json.dumps({**config, "host": "antigravity"}))
     binding = launch.create_binding(root, "Acme", model_id=MODEL, **APPROVER)

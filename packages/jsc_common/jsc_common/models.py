@@ -32,7 +32,7 @@ def gemini_models(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     return chosen or DEFAULT_GEMINI_MODELS
 
 
-def after_others(model: str, models: tuple[str, ...]) -> str:
-    """What a result says when an earlier model in the list gave no answer; "" when the first one answered."""
-    before = models[:models.index(model)] if model in models else ()
-    return f"Answered by {model}; no answer from {', '.join(before)}." if before else ""
+def after_others(attempt: int, models: tuple[str, ...]) -> str:
+    """Name the attempts before this zero-based position, including retries of the same model."""
+    before = models[:attempt]
+    return f"Answered by {models[attempt]}; no answer from {', '.join(before)}." if before else ""

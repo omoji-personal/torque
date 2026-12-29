@@ -608,11 +608,12 @@ def floor_report(root: Path) -> dict:
               "current": False, "hosts": {}, "next_actions": []}
     upgrade = command_text(["torque", "workspace", "upgrade", str(root)])
     agents = root / "AGENTS.md"
+    raw = None
     try:
         raw = agents.read_bytes() if agents.is_file() and not agents.is_symlink() else None
         text = None if raw is None else raw.decode("utf-8")
     except (OSError, UnicodeDecodeError):
-        raw, text = b"", None
+        text = None
         report["state"] = "unreadable"
     report["own_text"], report["problem"] = False, None
     if text is not None:
@@ -636,7 +637,7 @@ def floor_report(root: Path) -> dict:
         imports = claude.is_file() and _imports_agents(claude.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         imports = False
-    has_agents = raw is not None
+    has_agents = text is not None
     report["hosts"]["claude-code"] = {
         "loads": has_agents and (imports or not claude.exists()),
         "how": ("CLAUDE.md imports AGENTS.md" if imports else "CLAUDE.md does not import AGENTS.md"
@@ -644,15 +645,22 @@ def floor_report(root: Path) -> dict:
     if has_agents and claude.exists() and not imports:
         report["next_actions"].append("CLAUDE.md does not import AGENTS.md, so Claude Code does not load the Torque "
                                       "block. Add the line @AGENTS.md at the top of CLAUDE.md.")
-    size = len(raw or b"")
-    report["hosts"]["codex"] = {"loads": has_agents and size <= CODEX_INSTRUCTION_BYTES,
-                                "how": f"reads AGENTS.md directly, {size} of at most "
-                                       f"{CODEX_INSTRUCTION_BYTES} bytes"}
-    if size > CODEX_INSTRUCTION_BYTES:
+    size = len(raw) if raw is not None else None
+    report["hosts"]["codex"] = {
+        "loads": has_agents and size is not None and size <= CODEX_INSTRUCTION_BYTES,
+        "how": (f"reads AGENTS.md directly, {size} of at most {CODEX_INSTRUCTION_BYTES} bytes"
+                if size is not None else "AGENTS.md size unknown")}
+    if size is not None and size > CODEX_INSTRUCTION_BYTES:
         report["next_actions"].append(f"AGENTS.md is {size} bytes; Codex adds instruction files only up to "
                                       f"{CODEX_INSTRUCTION_BYTES} bytes in total. Move firm text to profile.md.")
     report["hosts"]["antigravity"] = {"loads": has_agents, "how": "reads AGENTS.md directly"}
     return report
+
+
+def _append_ignore(path: Path, rules: list[str]) -> None:
+    """Append whole lines without replacing existing edits, line endings or permissions."""
+    with path.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write("\n" + "\n".join(rules) + "\n")
 
 
 def init_workspace(path: str | Path, name: str, profile: str = "generic") -> Path:
@@ -703,8 +711,7 @@ def init_workspace(path: str | Path, name: str, profile: str = "generic") -> Pat
         original = ignore.read_text(encoding="utf-8")
         private_rules = ["/clients/", "/initiatives/", "/workspace.json", "/profile.md", "/.torque/"]
         if any(rule not in original.splitlines() for rule in private_rules):
-            updated = original.rstrip("\n") + "\n\n# Torque private workspace\n" + "\n".join(private_rules) + "\n"
-            _atomic_replace_text(ignore, updated)
+            _append_ignore(ignore, ["# Torque private workspace", *private_rules])
     for filename, content in {
         "AGENTS.md": agent_notes(),
         "CLAUDE.md": CLAUDE_NOTES,
@@ -1139,6 +1146,13 @@ def set_client_org(workspace: str | Path, name: str, alias: str) -> dict:
     is a name for an org, not the org: nothing here calls an org, and the consent record
     (which binds approved aliases to org Ids for connected mode) is never changed here;
     whatever depends on the old alias is named in `notes`."""
+    root, _ = load_workspace(workspace)
+    require_writable(root)
+    with _client_creation_lock(root):
+        return _set_client_org(root, name, alias)
+
+
+def _set_client_org(workspace: Path, name: str, alias: str) -> dict:
     client, _, config = load_client(workspace, name)
     require_engagement_writable(client)
     if not isinstance(alias, str) or not alias.strip() or any(c.isspace() for c in alias.strip()):
@@ -1173,8 +1187,12 @@ def set_client_org(workspace: str | Path, name: str, alias: str) -> dict:
     updated = {**config, "org": alias, "org_history": history}
     _atomic_replace_text(_inside(client, client / "client.json"),
                          json.dumps(updated, indent=2, ensure_ascii=False) + "\n", keep_mode=True)
-    entry = add_session(workspace, name, f"Org alias changed from {old or 'none'} to {alias} with torque client "
-                        "set-org. No org was called.", "executed")
+    try:
+        entry = add_session(workspace, name, f"Org alias changed from {old or 'none'} to {alias} with torque client "
+                            "set-org. No org was called.", "executed")
+    except (OSError, WorkspaceError) as exc:
+        raise WorkspaceError(f"Saved org alias {alias} for {config['slug']}. Could not confirm the session "
+                             f"record. Check the journal before adding a missing entry. {exc}") from exc
     return {"client": config["slug"], "from": old, "to": alias, "session": entry["id"], "notes": notes,
             "org_calls": False}
 
@@ -1467,6 +1485,7 @@ def _evidence_reference(client: Path, evidence) -> dict:
         # Outside the workspace the absolute path is the reference, and it is read
         # only there: never matched with a copy inside the workspace.
         reference["scope"] = "external"
+    _reference_shape(reference)
     return reference
 
 
@@ -2024,7 +2043,8 @@ def standing_lines(context: dict) -> list[str]:
     lines = ["Where things stand:"]
     latest = next((entry for entry in sessions if entry["id"] == state["latest"]), None)
     if latest is None:
-        lines.append("- No session records yet.")
+        lines.append("- No session records in this window." if context.get("sessions_total")
+                     else "- No session records yet.")
     else:
         lines.append(f"- Latest record {latest['id']} ({latest['created_at']}) [{latest['status']}, "
                      f"user-reported]: {latest['summary']}")
@@ -2105,12 +2125,25 @@ def context_text(context: dict, kind: str, budget: int = CONTEXT_BUDGET, *, work
            f"{label} directory: {context['client_root']}"]
     if kind == "client":
         top.append(f"Configured org: {context['client'].get('org') or 'not specified'}")
-    top += [context["evidence_note"], *record_problem_lines(context["record_problems"]),
-            "", *standing_lines(context), "", *lesson_lines(context["lessons"], kind)]
-    text = "\n".join(top) + "\n"
+    top += [context["evidence_note"], *record_problem_lines(context["record_problems"])]
+    sections = {
+        "workspace details": "\n".join(top) + "\n",
+        "where things stand": "\n" + "\n".join(standing_lines(context)) + "\n",
+        "lessons": "\n" + "\n".join(lesson_lines(context["lessons"], kind)) + "\n",
+    }
     reserve = 700  # the line that names what was cut
-    remaining = budget - len(text) - reserve
     cut: list[str] = []
+    # Fit the smaller sections first, so even one very long summary leaves
+    # room for the other headings and the history count.
+    room = budget - reserve - 200
+    for i, name in enumerate(sorted(sections, key=lambda k: len(sections[k]))):
+        limit = room // (len(sections) - i)
+        if len(sections[name]) > limit:
+            sections[name] = sections[name][:limit - 7] + "\n[cut]\n"
+            cut.append(name)
+        room -= len(sections[name])
+    text = "".join(sections.values())
+    remaining = budget - len(text) - reserve
     changes_text = ""
     for change in context.get("changes", []):
         block = "\n" + "\n".join(_change_lines(change)) + "\n"
@@ -2129,7 +2162,8 @@ def context_text(context: dict, kind: str, budget: int = CONTEXT_BUDGET, *, work
             break
         history_text += block
         shown_history += 1
-    full = f"torque context --workspace {workspace} --{kind} {context['client']['slug']} --json"
+    full = command_text(["torque", "context", "--workspace", str(workspace), "--" + kind,
+                         context["client"]["slug"], "--all", "--json"])
     if shown_history < len(entries):
         cut.append(f"history ({shown_history + 1} of {context['sessions_returned']} records printed)")
     shown_records = shown_history + (1 if context["sessions"] else 0)
@@ -2162,11 +2196,25 @@ def context_text(context: dict, kind: str, budget: int = CONTEXT_BUDGET, *, work
     if notes_cut:
         cut.append("notes (" + ", ".join(notes_cut) + ")")
     listing = "\n".join(note_file_lines(files, budget))
-    text += ("\n" + listing + "\n" if listing else "") + notes_text + changes_text + history_head + history_text
+    notes_block = ("\n" + listing + "\n" if listing else "") + notes_text
+    if len(notes_block) > remaining:
+        cut.append(f"notes list ({len(files)} files)")
+        notes_block = ""
+    text += notes_block + changes_text + history_head + history_text
+    # A very long path in the window command can itself exceed the space left.
+    if len(text) > budget - reserve:
+        text = text[:budget - reserve - 7] + "\n[cut]\n"
+        cut.append("history")
     if cut:
-        line = (f"\nCut to fit {budget:,} characters: " + "; ".join(cut)
-                + f". All of it: {full}, or a larger --max-chars.\n")
-        text += line if len(line) <= reserve else line[:reserve - 5] + "...]\n"
+        intro = f"\nCut to fit {budget:,} characters: "
+        tail = f". All sessions: {full}. For full change history use each change's show_command.\n"
+        if len(tail) > reserve // 2:
+            tail = ". Repeat this context command with --all --json for every session.\n"
+        detail = "; ".join(cut)
+        limit = reserve - len(intro) - len(tail)
+        if len(detail) > limit:
+            detail = detail[:limit - 3] + "..."
+        text += intro + detail + tail
     return text
 
 
@@ -2278,7 +2326,7 @@ def render_handoff_markdown(data: dict, workspace: str | Path, client_name: str,
     scope = ("the full journal" if window["all"] else
              ", ".join(part for part in (f"change {window['change']}" if window["change"] else "",
                                          f"since {window['since']}" if window["since"] else "",
-                                         f"the {window['limit']} newest records" if window["limit"] else "") if part))
+                                         f"the {window['limit']} newest records" if window["limit"] else "") if part) or "the full journal")
     lines += [f"Shown: {scope}; {data['sessions_returned']} of {data['sessions_total']} session record(s)"
               + (f". The rest: `{data['more_command']}`" if data["sessions_truncated"] else "") + ".", ""]
     if data["record_problems"]:
@@ -2339,6 +2387,8 @@ def replace_output(path: Path, text: str, engagement: Path, *, force: bool = Fal
     if not path.parent.is_dir():
         raise WorkspaceError(f"output directory does not exist: {path.parent}")
     record_path = _inside(engagement, engagement / EXPORTS)
+    if _export_key(path).casefold() == _export_key(record_path).casefold():
+        raise WorkspaceError(f"{path} tracks handoff exports. Choose another output file.")
     try:
         written = _read_json(record_path) if record_path.is_file() else {}
     except WorkspaceError:
@@ -2348,7 +2398,7 @@ def replace_output(path: Path, text: str, engagement: Path, *, force: bool = Fal
         current = _file_hash(path)
         if not force and written.get(_export_key(path)) != current:
             target = path.with_name(path.name + ".new")
-            _atomic_replace_text(target, text)
+            atomic_write_new(target, text)
             return {"written": target, "backup": None, "kept": True}
         backup = path.with_name(path.name + ".bak")
         fd, temporary = _temporary_file(path.parent, False)
@@ -2364,7 +2414,7 @@ def replace_output(path: Path, text: str, engagement: Path, *, force: bool = Fal
         result["backup"] = backup
     else:
         atomic_write_new(path, text)
-    written[_export_key(path)] = _file_hash(path)
+    written[_export_key(path)] = hashlib.sha256(text.encode("utf-8")).hexdigest()
     record_path.parent.mkdir(mode=0o700, exist_ok=True)
     _atomic_replace_text(record_path, json.dumps(written, indent=2) + "\n", private=True)
     return result

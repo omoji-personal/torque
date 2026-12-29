@@ -1,6 +1,7 @@
 """Adaptive two-pass frame extraction via ffmpeg with perceptual dedup."""
 from __future__ import annotations
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Pillow is used ONLY in Pass 3 (perceptual dedup of already-extracted JPEGs).
+# Pillow checks the sampled JPEGs and provides the hashes for perceptual dedup.
 # If unavailable, fall back to the old pixel-diff scroll collapse.
 try:
     from PIL import Image as _PILImage
@@ -35,7 +36,7 @@ class Frame:
     timestamp_seconds: float
     timestamp_display: str
     path: str
-    diff_score: float = 0.0
+    diff_score: float | None = 0.0      # None: kept without a comparison
 
 
 @dataclass
@@ -48,6 +49,7 @@ class ExtractionResult:
     scroll_collapsed: int = 0
     duration_seconds: float = 0.0
     processing_time_seconds: float = 0.0
+    kept_uncompared: int = 0
 
 
 def _require_ffmpeg() -> str:
@@ -69,10 +71,11 @@ def _get_duration(video_path: str, ffmpeg: str) -> float:
     try:
         r = subprocess.run(
             [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", video_path],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
         )
         info = json.loads(r.stdout)
-        return float(info["format"]["duration"])
+        duration = float(info["format"]["duration"])
+        return duration if math.isfinite(duration) else 0.0
     except Exception:
         return 0.0
 
@@ -137,8 +140,8 @@ def _dhash(image_path: str, hash_size: int = 8) -> int:
     """
     if not _PILLOW_AVAILABLE:
         raise RuntimeError("Pillow is not available for dHash computation")
-    img = _PILImage.open(image_path).convert("L").resize((hash_size + 1, hash_size))
-    pixels = list(img.getdata())
+    with _PILImage.open(image_path) as image:
+        pixels = image.convert("L").resize((hash_size + 1, hash_size)).tobytes()
     hash_val = 0
     for row in range(hash_size):
         for col in range(hash_size):
@@ -169,9 +172,13 @@ def _extract_all_raw_pixels(ffmpeg: str, video_path: str, sample_interval: int,
         "-f", "rawvideo",
         "pipe:1",
     ]
-    r = subprocess.run(cmd, capture_output=True, timeout=timeout)
-
-    raw = r.stdout
+    # A damaged recording can end this early. The caller counts the whole frames.
+    result = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    raw = result.stdout
+    if result.returncode:
+        print(f"Warning: ffmpeg comparison exited with code {result.returncode}.", file=sys.stderr)
+    if len(raw) % frame_size:
+        print("Warning: ffmpeg comparison ended with a partial frame.", file=sys.stderr)
     frames: list[bytes] = []
     offset = 0
     while offset + frame_size <= len(raw):
@@ -204,14 +211,13 @@ def extract_frames(
             (Pillow). If Hamming distance < 5 (out of 64 bits), they're
             perceptually identical — drop the earlier one. Falls back to old
             pixel-diff scroll collapse if Pillow is unavailable.
-    Always keep the first frame.
-    If no frames survive after pass 2, fall back to fixed-interval gap fills.
+    Always keep the first usable frame.
+    Removing duplicates must not open a gap longer than min_interval.
     """
     t_start = time.monotonic()
     ffmpeg = _require_ffmpeg()
     video_path = str(Path(video_path).resolve())
     frames_dir = Path(output_dir) / "frames"
-    frames_dir.mkdir(parents=True, exist_ok=True)
 
     duration = _get_duration(video_path, ffmpeg)
     if duration == 0.0:
@@ -231,12 +237,13 @@ def extract_frames(
             "-q:v", "2",
             tmp_pattern,
         ]
-        p1_result = subprocess.run(cmd_jpeg, capture_output=True, text=True, timeout=pass1_timeout)
+        p1_result = subprocess.run(cmd_jpeg, capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", timeout=pass1_timeout)
 
-        # Check ffmpeg return code
+        sample_files = sorted(Path(tmp).glob("sample_*.jpg"))
+        total_sampled = len(sample_files)
         if p1_result.returncode != 0:
-            sample_files = sorted(Path(tmp).glob("sample_*.jpg"))
-            if len(sample_files) == 0:
+            if not total_sampled:
                 stderr_snippet = (p1_result.stderr or "")[:500]
                 raise RuntimeError(
                     f"ffmpeg Pass 1 failed with exit code {p1_result.returncode} "
@@ -246,18 +253,9 @@ def extract_frames(
             print(f"Warning: ffmpeg Pass 1 exited with code {p1_result.returncode} "
                   f"but produced {len(sample_files)} frames. Continuing.", file=sys.stderr)
 
-        sample_files = sorted(Path(tmp).glob("sample_*.jpg"))
-        total_sampled = len(sample_files)
-
         if total_sampled == 0:
-            if duration > 0:
-                raise RuntimeError(
-                    f"Video has duration {duration:.1f}s but ffmpeg produced 0 sampled frames. "
-                    "The video may be corrupt or in an unsupported format."
-                )
-            elapsed = time.monotonic() - t_start
-            return ExtractionResult(duration_seconds=round(duration, 2),
-                                    processing_time_seconds=round(elapsed, 2))
+            raise RuntimeError("ffmpeg produced 0 sampled frames. The video may be corrupt or in an "
+                               "unsupported format.")
 
         # Extract raw grayscale pixels via single ffmpeg process for diff comparison
         print(f"  Pass 2: comparing {total_sampled} frames...", file=sys.stderr)
@@ -265,74 +263,62 @@ def extract_frames(
             ffmpeg, video_path, sample_interval, timeout=pass1_timeout
         )
 
-        # If raw pixel extraction returned fewer frames than JPEG extraction,
-        # pad with empty bytes so indices align; if more, truncate
-        while len(raw_pixels) < total_sampled:
-            raw_pixels.append(b"")
-        raw_pixels = raw_pixels[:total_sampled]
+        if len(raw_pixels) > total_sampled:
+            print(f"Warning: ffmpeg comparison returned {len(raw_pixels)} frames for {total_sampled} samples. "
+                  "Ignoring extra frames.", file=sys.stderr)
+        elif len(raw_pixels) < total_sampled:
+            print(f"Warning: ffmpeg compared {len(raw_pixels)} of {total_sampled} samples.", file=sys.stderr)
+            raw_pixels += [b""] * (total_sampled - len(raw_pixels))
 
         # ── Pass 2: adaptive diff-based filtering ──
-        kept: list[tuple[float, Path, float, bytes]] = []  # (timestamp, path, diff_score, pixels)
+        kept: list[tuple[float, Path, float | None, bytes]] = []  # (timestamp, path, diff_score, pixels)
         last_kept_ts = -999.0
-        kept_by_diff = 0
-        kept_by_min = 0
+        dhashes: list[int] = []
+        unreadable = []
+        previous_pixels = b""
         dropped = 0
 
         for i, fp in enumerate(sample_files):
-            ts = i * sample_interval
-            cur_pixels = raw_pixels[i]
-
-            if i == 0:
-                # Always keep first frame
-                kept.append((ts, fp, 0.0, cur_pixels))
-                last_kept_ts = ts
-                kept_by_diff += 1
-                continue
-
-            prev_pixels = raw_pixels[i - 1]
-            diff = _pixel_diff(prev_pixels, cur_pixels, crop_ratio=0.85)
-
-            if diff >= diff_high:
-                kept.append((ts, fp, diff, cur_pixels))
-                last_kept_ts = ts
-                kept_by_diff += 1
-            elif diff >= diff_low and (ts - last_kept_ts) >= diff_mid_max_gap:
-                kept.append((ts, fp, diff, cur_pixels))
-                last_kept_ts = ts
-                kept_by_min += 1
-            elif diff < diff_low and (ts - last_kept_ts) >= min_interval:
-                # Safety net: even static content gets a frame every min_interval
-                kept.append((ts, fp, diff, cur_pixels))
-                last_kept_ts = ts
-                kept_by_min += 1
-            else:
-                dropped += 1
-
-            # Progress reporting every 50 frames
             if (i + 1) % 50 == 0:
                 print(f"  Processing frame {i + 1}/{total_sampled}...", file=sys.stderr)
+            ts = i * sample_interval
+            cur_pixels = raw_pixels[i]
+            if not cur_pixels:
+                diff = None
+            elif not kept:
+                diff = 0.0
+            else:
+                diff = _pixel_diff(previous_pixels, cur_pixels, crop_ratio=0.85)
+            baseline, previous_pixels = previous_pixels, cur_pixels
+            if kept and diff is not None:
+                gap = diff_mid_max_gap if diff >= diff_low else min_interval
+                if diff < diff_high and ts - last_kept_ts < gap:
+                    dropped += 1
+                    continue
+            if _PILLOW_AVAILABLE:       # opened only when it would be kept: a meeting has thousands
+                try:
+                    dhashes.append(_dhash(str(fp)))
+                except (OSError, ValueError, SyntaxError, _PILImage.DecompressionBombError):
+                    unreadable.append(fp.name)
+                    previous_pixels = baseline      # only a readable picture is compared with
+                    continue
+            kept.append((ts, fp, diff, cur_pixels))
+            last_kept_ts = ts
+
+        if unreadable:
+            noun = "picture" if len(unreadable) == 1 else "pictures"
+            print(f"Warning: skipped {len(unreadable)} unreadable {noun}: " + ", ".join(unreadable),
+                  file=sys.stderr)
+        if not kept:
+            raise RuntimeError("No usable pictures were extracted.")
 
         # ── Pass 3: perceptual dedup (or pixel-diff fallback) ──
         scroll_collapsed = 0
+        collapse_mask = [False] * len(kept)
         if len(kept) > 1 and _PILLOW_AVAILABLE:
-            # Perceptual hash dedup: compute dHash for each kept frame's JPEG,
-            # then drop the earlier frame in any adjacent pair with Hamming distance < 5.
-            collapse_mask = [False] * len(kept)
-            dhashes: list[int | None] = []
-            for _ts, fp, _diff, _px in kept:
-                try:
-                    dhashes.append(_dhash(str(fp)))
-                except Exception:
-                    dhashes.append(None)
             for j in range(len(kept) - 1):
-                h_a = dhashes[j]
-                h_b = dhashes[j + 1]
-                if h_a is not None and h_b is not None:
-                    if _hamming_distance(h_a, h_b) < 5:
-                        collapse_mask[j] = True
-                        scroll_collapsed += 1
-            if scroll_collapsed > 0:
-                kept = [k for k, masked in zip(kept, collapse_mask) if not masked]
+                if _hamming_distance(dhashes[j], dhashes[j + 1]) < 5:
+                    collapse_mask[j] = True
         elif len(kept) > 1:
             # Fallback: old pixel-diff scroll collapse (Pillow not available)
             if not _PILLOW_AVAILABLE:
@@ -341,7 +327,6 @@ def extract_frames(
                     "Install Pillow for stronger perceptual dedup.",
                     stacklevel=2,
                 )
-            collapse_mask = [False] * len(kept)
             for j in range(len(kept) - 1):
                 ts_a, _, _, px_a = kept[j]
                 ts_b, _, _, px_b = kept[j + 1]
@@ -349,13 +334,30 @@ def extract_frames(
                     pairwise_diff = _pixel_diff(px_a, px_b)
                     if pairwise_diff < 0.04:
                         collapse_mask[j] = True
-                        scroll_collapsed += 1
-            if scroll_collapsed > 0:
-                kept = [k for k, masked in zip(kept, collapse_mask) if not masked]
+
+        # Keep the first sample. Measure each possible gap from the last
+        # retained frame, including across a long chain of similar frames.
+        if any(collapse_mask):
+            retained = [kept[0]]
+            for j in range(1, len(kept) - 1):
+                if collapse_mask[j] and kept[j + 1][0] - retained[-1][0] <= min_interval:
+                    scroll_collapsed += 1
+                else:
+                    retained.append(kept[j])
+            retained.append(kept[-1])
+            kept = retained
 
         # ── Copy kept frames to output ──
+        frames_dir.mkdir(parents=True, exist_ok=True)
         frames: list[Frame] = []
+        kept_by_diff = kept_by_min = uncompared = 0
         for seq, (ts, src, diff_score, _px) in enumerate(kept, 1):
+            if diff_score is None:
+                uncompared += 1
+            elif seq == 1 or diff_score >= diff_high:
+                kept_by_diff += 1
+            else:
+                kept_by_min += 1
             fname = _frame_filename(seq, ts)
             dest = frames_dir / fname
             shutil.copy2(str(src), str(dest))
@@ -364,7 +366,7 @@ def extract_frames(
                 timestamp_seconds=round(ts, 2),
                 timestamp_display=_ts_display(ts),
                 path=f"frames/{fname}",
-                diff_score=round(diff_score, 4),
+                diff_score=None if diff_score is None else round(diff_score, 4),
             ))
 
     elapsed = time.monotonic() - t_start
@@ -373,6 +375,7 @@ def extract_frames(
         total_sampled=total_sampled,
         kept_by_diff=kept_by_diff,
         kept_by_min_interval=kept_by_min,
+        kept_uncompared=uncompared,
         dropped_static=dropped,
         scroll_collapsed=scroll_collapsed,
         duration_seconds=round(duration, 2),

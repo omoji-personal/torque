@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -291,6 +292,40 @@ def _is_stale(lock_path: Path, read_result: LockReadResult) -> bool:
         return heartbeat_age > LOCK_HARD_ABSOLUTE_THRESHOLD_SECONDS
 
 
+# Windows has no fcntl; msvcrt.locking() is the closest advisory-lock analog.
+if os.name == "nt":
+    import msvcrt
+
+    def _lock_exclusive(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+
+    def _unlock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock_exclusive(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+@contextmanager
+def _lease_edit(lock_path: Path):
+    """Hold the same file through every read, replace and unlink of a lease."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # The lease itself can be replaced, so lock a persistent sibling instead.
+    fd = os.open(lock_path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        _lock_exclusive(fd)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
+
+
 def acquire_lock(
     org_id_short: str,
     org_alias: str,
@@ -305,8 +340,11 @@ def acquire_lock(
     Steals stale locks (audit-logged).
     """
     lock_path = org_lock_path(org_id_short)
-    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _lease_edit(lock_path):
+        return _acquire(lock_path, snapshot_id, operation_type, session_id)
 
+
+def _acquire(lock_path: Path, snapshot_id: str, operation_type: str, session_id: str | None) -> dict:
     # Check existing lock first; steal if stale
     read_result = _try_read_lock(lock_path)
     if read_result.status != LockReadStatus.NOT_PRESENT:
@@ -404,6 +442,11 @@ def heartbeat(
     """
     if lock_path is None:
         lock_path = org_lock_path(org_id_short)
+    with _lease_edit(lock_path):
+        _heartbeat(lock_path, owner_token)
+
+
+def _heartbeat(lock_path: Path, owner_token: str) -> None:
     read_result = _try_read_lock(lock_path)
     if read_result.status != LockReadStatus.VALID:
         raise LockOwnershipError(
@@ -424,6 +467,11 @@ def release(org_id_short: str, org_alias: str, owner_token: str, *, lock_path: P
     """Verify ownership, then delete lock. Returns True if released."""
     if lock_path is None:
         lock_path = org_lock_path(org_id_short)
+    with _lease_edit(lock_path):
+        return _release(lock_path, owner_token)
+
+
+def _release(lock_path: Path, owner_token: str) -> bool:
     read_result = _try_read_lock(lock_path)
     if read_result.status != LockReadStatus.VALID:
         return False

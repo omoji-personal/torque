@@ -120,19 +120,30 @@ def run(args: argparse.Namespace) -> int:
         code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=60)
         raw_path = ctx.snap_dir / "underlying-result.json"
         c.bundle.atomic_write_text(raw_path, stdout)
+        duration = round(time.monotonic() - t0, 2)
+        interrupted = c.interrupted_record(ctx, code, stderr, duration)
+        if interrupted is not None:
+            return interrupted
         result = _upsert_result(stdout)
         succeeded = code == 0 and result is not None and result.get("success") is True
         status = "complete" if succeeded else "failed" if code > 0 or (result and result.get("success") is False) else "partial"
         ctx.update_phase("underlying_command", status=status, exit_code=code,
-                         duration_seconds=round(time.monotonic() - t0, 2), raw_artifact_paths=[str(raw_path)])
+                         duration_seconds=duration, raw_artifact_paths=[str(raw_path)])
         after_id = result.get("id") if succeeded else None
         if not isinstance(after_id, str) or not _RECORD_ID.fullmatch(after_id):
             after_id = None
         after_row = _query_record_by_id(args.target_org, args.sobject, after_id) if after_id else None
         ctx.manifest["payload"].update(after_row=after_row, after_record_id=after_id,
             upsert_mode=("insert" if result.get("created") else "update") if succeeded and type(result.get("created")) is bool else None)
+        if after_id and ((before_id and before_id[:15] != after_id[:15])
+                         or (not before_id and result.get("created") is False)):
+            ctx.update_phase("post_finalize", status="partial",
+                             error="No matching before-state for the record written by the upsert.")
+            return c.finish_record_capture(ctx, status, before_ok=False, after_ok=False)
         ctx.update_phase("post_finalize", status="complete" if after_row is not None else "failed")
         return c.finish_record_capture(ctx, status, before_ok=True, after_ok=after_row is not None)
+    except (KeyboardInterrupt, c.RecordReadInterrupted):
+        return c.interrupted_record(ctx)
     finally:
         ctx.release_lock()
 
@@ -159,7 +170,8 @@ def _query_by_external_id_tagged(target_org, sobject, field, value):
     safe_value = soql_literal(value)
     command = ["sf", "data", "query", "--target-org", target_org, "--query",
                f"SELECT FIELDS(ALL) FROM {sobject} WHERE {field}='{safe_value}' LIMIT 2", "--json"]
-    code, stdout, _ = c.run_sf_subprocess(command, timeout_seconds=30)
+    code, stdout, stderr = c.run_sf_subprocess(command, timeout_seconds=30)
+    c.check_record_read(code, stderr)
     if code != 0:
         return PRE_ERROR, None, None
     try:

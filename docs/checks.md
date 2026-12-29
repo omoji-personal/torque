@@ -16,11 +16,12 @@ torque check result dry-run.json                       # did the validation pass
 torque check metadata force-app --changed-from dry-run.json
 # fix, validate again, then deploy and confirm:
 sf project deploy start --source-dir force-app --target-org ALIAS --json > deploy.json
+torque check result deploy.json --counts-only
 torque check deployed --target-org ALIAS --changed-from deploy.json
 ```
 
-Write the result to a file with `--json`. Do not pipe the deploy through a filter: the pipe's exit code
-hides the CLI's (in the field record, 44 percent of failed CLI calls reported exit 0 that way).
+Save JSON directly. A pipe can hide failure. Before comparing, check for `reported_success`
+and `check_only: false`. The comparison also accepts validation files.
 
 ## `torque check metadata`
 
@@ -71,7 +72,7 @@ Every finding has `rule`, `severity` (`error`, `warning`, `note`), `source` (`to
 
 Exit codes: 0 the report completed, whatever it found; 1 `--fail-on` was met by a finding that is not
 inherited; 2 unusable input (missing path, unreadable result, bad `--only`, unknown rule, bad config);
-3 `--analyzer required` and the analyzer did not run.
+3 `--analyzer required` could not run on applicable files.
 
 ### Rules
 
@@ -80,9 +81,9 @@ inherited; 2 unusable input (missing path, unreadable result, bad `--only`, unkn
 | `file.unreadable` | error | a file that is not well-formed XML, holds a DOCTYPE, or cannot be read | no other rule runs on that file |
 | `access.field-without-grant` | error with `--changed-from` or `--baseline`; warning with no scope (the field may not be new) or with `--only` or files; note when a permission set elsewhere in the project grants it and `--only` or the files did not name it | a new custom field that takes field-level security (not required, not master-detail, not on a custom metadata type, platform event or custom setting) with no readable or editable `fieldPermissions` entry in a permission set in the change | grants made in Setup or as data records are invisible; a custom setting is recognised only when its object file is read; with no scope every field counts as possibly new |
 | `access.grant-only-in-profile` | warning | the same field granted only by a profile in the change | |
-| `access.formula-field-editable` | error | an editable `fieldPermissions` entry for a formula, roll-up summary or auto-number field (an Activity field matched through Task and Event), or one that is editable but not readable | only when the field's definition is in the files |
+| `access.formula-field-editable` | error | edit without read, or edit on a formula, roll-up summary or auto-number field (including Activity via Task and Event) | Only the field type check needs the definition. |
 | `access.profile-in-change` | warning | a profile file in the change | |
-| `access.permission-set-removes-grants` | warning; error when the file drops more than half; note | a permission set deploy replaces the set, so a grant the file does not list is removed. With `--baseline`: a changed set whose file has fewer granting entries than its baseline copy, with the count and the first few. With `--changed-from` and no baseline: a set the result reports as Changed gets a note to retrieve and compare first | a Created set is silent; without either option nothing is said; entries are counted by section and name, not by flag |
+| `access.permission-set-removes-grants` | warning, error for losing more than half of the baseline grants, or note | A permission set deploy replaces the set. With `--baseline`, each missing grant counts even if the total rises. With `--changed-from`, a Changed set gets a note to retrieve and compare first. | Counts entries by section and name. A Created set or a check without either option gets no finding. |
 | `access.powerful-permission` | warning | Modify All Data, View All Data, Manage Users, Author Apex, Customize Application, Modify Metadata, Manage Profiles and Permission Sets, Assign Permission Sets; View All, Modify All or View All Fields on an object; in a permission set (one finding each) or a profile (one finding listing them) | |
 | `doc.description-missing` | warning | an empty or missing description on a custom field, custom object, flow, validation rule, permission set or group, record type or custom permission | presence only, not whether the text is right; standard and managed components are skipped |
 | `doc.description-placeholder` | note | a description that repeats the label or API name, or is TODO, TBD, test, ... | |
@@ -147,7 +148,7 @@ then says "severity N, so error"), and `--fail-on` reads that severity:
 
 Ignoring a Torque rule also drops its analyzer twin. When the analyzer is not installed the report says so
 in one line, with how to install it (`sf plugins install code-analyzer`; the flow engine needs Python 3.10+),
-and continues; nothing claims its coverage. `--analyzer required` exits 3 instead; `off` skips it.
+and continues. Required mode exits 3 unless no files apply. `off` skips analysis.
 
 ### `torque-check.yml`
 
@@ -196,6 +197,9 @@ for a successful one, `torque check metadata --changed-from` the same file, then
 queued, `sf project deploy report --job-id ID --target-org ALIAS --json` to a file; for a result with only
 unchanged or deleted components, to confirm the deletions in the org, because there is nothing to compare.
 
+The file can also be `deploy-report.json` or `underlying-result.json` from the folder of a deploy that ran
+through `torque deploy`. `check deployed --changed-from` reads the same files.
+
 For a local assessment without free text, run `torque check result RESULT.json --counts-only`.
 It emits JSON with counts and flags. It omits the filename, job ID, org, component
 names and diagnostics, including on a read error. Use only where the material and
@@ -215,17 +219,15 @@ If the file is inconclusive, save the full report and check the intended org and
 For `ambiguous_json`, identify the intended job separately. The counts-only view
 withholds numbers and flags that might belong to another job. For
 `conflicting_components`, the component names or change states disagree or are uncertain.
-If a completed job includes a server list with at least one entry, every local change must
-appear in that list. A missing or empty server list is not compared.
+With `success: true` and a nonempty server list, every local change must appear there.
+A failed job can list only some changes.
 An unchanged local parent can be extra. A missing server flag alone cannot cancel an
 explicit change. An escaped name (`A%2FB`) and the plain one (`A/B`) are the same component, in
 every list and in the org's answer; if one of them failed, the component failed. A matching path
-cannot replace a different component identity. Automatic scope selection rejects ambiguous JSON,
-conflicting components, conflicting counts (also when the job ID or deployment type is missing),
-duplicate local definitions and a name that fits two local components.
-An empty component list also needs
-an explicit zero total with no contrary counts. A failed job with usable
-component details still supports troubleshooting.
+cannot replace a different component identity. Automatic scope rejects ambiguous JSON, conflicting
+components, duplicate or ambiguous names and conflicting counts. A missing job ID or
+deployment type can hide test count conflicts even when component totals are checked.
+An empty list needs an explicit zero total and consistent counts.
 
 It reads what saved results look like in practice: a UTF-8 byte-order mark, UTF-16 from a Windows PowerShell
 redirect, CLI warning lines before the JSON (stderr merged into the file), text after it, and the result with
@@ -259,8 +261,8 @@ After a deploy, read-only:
 - **Flows:** the active and the latest version through the flow definition (the route of
   `torque advisory flow`: Tooling `FlowDefinition` and `FlowDefinitionView`, plus the version numbers), and
   whether the latest version, the one a deploy creates, is the active one.
-- **New fields:** which permission sets and profiles grant read or edit in the org (`FieldPermissions`
-  rows), and whether each `--as-permission-set` does. A field with no rows is reported.
+- **New and changed fields** list permission sets and profiles granting read or edit (`FieldPermissions`),
+  each `--as-permission-set`, and any field without grants.
 - **Validation rules:** active or not (Tooling `ValidationRule`).
 
 Every call goes through Torque's launcher with an argument list (`sf.cmd` on Windows), names `--target-org`,
@@ -317,10 +319,9 @@ Rules:
    in the same successful request as the profile. An entry split across requests or absent
    from the request contributes to the untested count. Otherwise matching profiles with
    such entries report `partly-compared`.
-4. Code (classes, triggers): exact, after making line endings one kind and removing whitespace at the end of
-   lines and of the file. A space inside a string or the line break after a `//` comment is content. The
-   same function decides what changed for `torque check metadata --baseline` (also for the files of a
-   Lightning component bundle).
+4. Code (classes, triggers) must match after normalizing line endings and trimming trailing
+   whitespace. Include the `-meta.xml` file for status and API version. Without it, code alone
+   can match an inactive trigger. The baseline uses the same text comparison for Apex and Lightning.
 5. Order: the Metadata API writes top-level elements in its own order, so that order is not compared; the
    order of same-tag siblings below it (picklist values, decision outcomes) is.
 
@@ -330,11 +331,11 @@ point (`0` and `0.0`, `62` and `62.0`; `007` and `7` stay different); the case o
 reference (`Thing__c.kind__c` and `Thing__c.Kind__c`) and URL encoding in a record type's picklist value
 names; leading and trailing whitespace of an XML value (a known limit: `" Approved "` and `"Approved"`
 compare equal). On a layout, the order of sections and related lists is compared (it is what users see).
-A standard object retrieved for the change is compared like a custom one.
+For standard and custom objects in source format, name fields, record types and validation rules separately.
 
-Flows: each flow row says which version was compared (`compared_version`). When the latest version is the
-active one, or none is active, that is the latest. When the org runs an older active version, a retrieve
-returns one version without saying which, so the row is `could-not-compare`. The version queries filter on
+Read `compared_version` for each flow. An older active version gives `could-not-compare`.
+If version information is unavailable, even `same` describes only the retrieved copy.
+When the latest is active or none is active, Torque compares the latest. Queries use
 the project's namespace (`NamespacePrefix = null` without one).
 
 The mutation corpus (`tests/test_check_mutations.py`, 68 pairs, the same pairs through the baseline scope),

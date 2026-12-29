@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -224,8 +225,8 @@ canvas shows something else, rewrite this note from what it shows.
 
 Likely cause, to confirm: the automation that stamps a payment's processed date
 appears to update the record before it computes the date, and only on payments
-created by the nightly batch import. Scope: 3 payments in the last 24 hours; check
-the full fault log for the true count before closing this out. Planned fix, once
+created by the nightly batch import. Check the log for how many payments had
+these 3 faults in the last 24 hours. Planned fix, once
 confirmed: reorder the flow. Past payments created during the faulted window still
 have no processed date and need a one-time review; the fix does not retroactively
 repair them.
@@ -262,17 +263,15 @@ Applies `/gift-payments` to the synthetic request in input.md.
 
 Record-triggered flow on npe01__OppPayment__c, after save.
 
-Entry criteria: npe01__Paid__c equals True AND npe01__Payment_Date__c is null. This
-fires only on a payment the batch just marked paid that has no date yet, matching the
-stakeholder's request not to touch already-dated payments.
+The filter npe01__Paid__c equals True AND npe01__Payment_Date__c is null also
+matches manual payments. Confirm how the org identifies a batch payment and require
+that condition and a change to Paid.
 
 Action: update npe01__Payment_Date__c to today's date.
 
-Proposal, not verified behavior: this design assumes the org's Batch Gift Entry
-template sets npe01__Paid__c to True directly when the batch is closed. Confirm the
-actual template configuration before building; if the template instead leaves
-payments unpaid pending a separate approval step, the entry criteria need to key off
-that step instead.
+Check when the Batch Gift Entry template sets npe01__Paid__c. If it waits for
+approval, use that step. If the org cannot identify batch payments, agree on the
+scope with staff before building.
 
 ## Bulk-safety
 
@@ -284,9 +283,8 @@ one record.
 
 ## Test plan, three cases
 
-1. A single payment marked Paid with no processed date: confirm the flow sets
-   today's date, and confirm a later unrelated save of that payment does not fire
-   the update again, since the entry criteria requires the date to still be null.
+1. Mark two undated payments Paid, one by batch and one manually. Only the batch
+   payment should get today's date. An unrelated edit should leave both dates alone.
 2. A bulk batch close producing 200+ payments in one transaction: confirm every
    qualifying payment is dated and the transaction completes without hitting limits.
 3. A payment marked Paid that already carries a processed date, for example one
@@ -446,7 +444,7 @@ who manage sign-ups; read-only for a general volunteer-facing view if one is wan
 | 1 | Create a sign-up for a future shift, valid volunteer | Sign-up saves, status defaults to Signed Up | | Not run |
 | 2 | Attempt a sign-up for a past shift date, no override | Save is blocked with a clear message | | Not run |
 | 3 | Set a sign-up's status to Showed | Status saves and shows on both Shift and Contact views | | Not run |
-| 4 | Set a sign-up's status to No-Show vs. leaving it blank | The two states are visibly distinct in any list or report | | Not run |
+| 4 | Compare a Signed Up entry with a No-Show | A list or report distinguishes the two statuses | | Not run |
 | 5 | View shifts in the next two weeks with a cancelled-only sign-up | Shift appears in the zero-coverage view | | Not run |
 
 ## Open questions
@@ -498,14 +496,15 @@ def create_demo(destination: Path, command: str = "torque") -> dict:
     target = Path(destination).expanduser()
     if target.exists() or target.is_symlink():
         raise ws.WorkspaceError(f"demo destination already exists; choose a new directory: {target}")
-    root = target.resolve()
-    if not root.parent.is_dir():
+    if not target.parent.is_dir():
         raise ws.WorkspaceError("demo destination parent must already exist")
+    root = target.resolve()
     source = ws._source_checkout()
     if ((source and (root == source.resolve() or source.resolve() in root.parents))
             or ws._checkout_containing(root)):
         raise ws.WorkspaceError("choose a private demo directory outside the Torque source checkout")
     root.mkdir(mode=0o700)  # Exclusive reservation: never merge into another directory.
+    reserved = root.lstat()
     try:
         ws.init_workspace(root, "Synthetic Consulting Demo", "generic")
         client = ws.add_client(root, "Synthetic Community Center", org=None)
@@ -547,8 +546,8 @@ Everything here is synthetic. No org is configured. The demo has no enforcement
 hooks. Stay in this folder and use only the local commands below. You need no
 Salesforce account or AI assistant. Nothing has been deployed or tested live.
 
-Use the window from setup and check that you are in this folder: the line below
-shows a version, and the folder in front of your cursor is this one.
+In the setup window, run `pwd` to check you are in the demo folder.
+Then check the Torque version.
 
 ```sh
 {command} --version
@@ -627,8 +626,8 @@ The following paths are inside `clients/{CLIENT}/`.
 2. Review `context/solution.md` and the Salesforce starter in `project/`.
 3. Compare `artifacts/sample-requests.json` with `artifacts/qa-plan.md` and
    `artifacts/evidence.json`. Local observations and unrun acceptance checks differ.
-4. Read `artifacts/handoff.md`, then record your own next decision: use the
-   `session add` line from step 2 again with your own two texts in quotes.
+4. Read `artifacts/handoff.md`. In step 2's `session add`, update both texts
+   and `--status`. Drop `--check scripted` unless you ran a script or test.
 
 Explore a workflow and the original change record. Stay in the same folder. `workflows show`
 only prints instructions for an assistant. It runs nothing, and you do not need to
@@ -653,5 +652,9 @@ directory ignores all files in Git; keep real client material out of public sour
                 "project": str(client / "project"), "evidence": str(evidence), "handoff": str(handoff),
                 "change_id": change["id"], "examples": examples}
     except BaseException:
-        shutil.rmtree(root)
+        try:
+            if os.path.samestat(reserved, root.lstat()):
+                shutil.rmtree(root)
+        except FileNotFoundError:
+            pass  # The demo was moved away during setup.
         raise

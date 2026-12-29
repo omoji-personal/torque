@@ -126,7 +126,7 @@ def test_run_suite_produces_manifest_and_exit_zero():
     m = json.loads(open(mpath, encoding="utf-8").read())
     assert "score" in m and "cells" in m and len(m["cells"]) >= 2
 
-def test_run_suite_blocks_on_failed_write_gate():
+def test_an_empty_suite_cannot_claim_success():
     import asyncio
     from jsc_browser_tests.suite import run_suite
     from jsc_browser_tests.sf_client import FakeSfClient
@@ -136,7 +136,25 @@ def test_run_suite_blocks_on_failed_write_gate():
               "manifest_path": mpath, "audit_log": os.path.join(d, "a.log"), "run_dir": d,
               "has_token": False, "trust_sandbox": False}
     ec = asyncio.run(run_suite(config))
-    assert ec == 2  # empty suite cannot claim success
+    assert ec == 2
+
+
+def test_run_suite_blocks_on_failed_write_gate():
+    """A flow that writes is not started when the org's kind is unknown."""
+    import asyncio, dataclasses
+    from jsc_browser_tests.suite import run_suite
+    from jsc_browser_tests.sf_client import FakeSfClient
+    from jsc_browser_tests.library.smoke_login import FLOW as SMOKE
+    started, seen = [], []
+    async def executor(cell, cfg):
+        started.append(cell)
+    writing = type("WritingFlow", (type(SMOKE),), {"spec": dataclasses.replace(SMOKE.spec, writes=True)})()
+    d = tempfile.mkdtemp(prefix="jsc-suite-block-")
+    ec = asyncio.run(run_suite({
+        "sf": FakeSfClient(), "org_info": None, "flows": [writing], "profiles": ["admin"],
+        "manifest_path": os.path.join(d, "m.json"), "audit_log": os.path.join(d, "a.log"), "run_dir": d,
+        "cell_executor": executor, "on_result": seen.append}))
+    assert ec == 5 and not started
 
 def test_cli_discovers_generic_smoke_only_by_default():
     from jsc_browser_tests.cli import _list_library_flows

@@ -239,6 +239,7 @@ def test_a_command_whose_effect_cannot_be_read_is_not_approved(setup, command, f
 def test_a_plan_is_read_as_the_cli_reads_it(setup):
     """Node replaces a byte that is not UTF-8 and goes on, so the files the plan names are still sent."""
     (setup[3] / "plan.json").write_bytes(PLAN.replace("Contact", "Cont\u00e9").encode("latin-1"))
+    assert approval._json(setup[3] / "plan.json")[0]["sobject"] == "Cont\ufffd"
     use = approve(setup, "sf data import tree --plan plan.json", {"a.json": "{}"})
     (setup[3] / "a.json").write_text("[]", encoding="utf-8")
     assert not use()[0]
@@ -387,7 +388,7 @@ def test_naming_many_files_of_one_folder_reads_that_folder_once(setup, monkeypat
     project = setup[3]
     parts = [SRC + f"staticresources/app/f{i}.js" for i in range(120)]
     sets = [SRC + f"permissionsets/P{i}.permissionset-meta.xml" for i in range(120)]
-    _write(project, [*parts, *sets])
+    _write(project, [*parts, *sets, SRC + "staticresources/app/extra.js"])
     reads = []
     for name in ("scandir", "listdir"):
         real = getattr(os, name)
@@ -395,6 +396,7 @@ def test_naming_many_files_of_one_folder_reads_that_folder_once(setup, monkeypat
     argv = ["sf", "project", "deploy", "start", "-d", *parts, *sets, "--target-org", "acme-sbx"]
     files = approval.payload_files(argv, project)
     assert files is not None and len(files) == len(set(files)) and {project / name for name in (*parts, *sets)} <= set(files)
+    assert project / SRC / "staticresources/app/extra.js" in files
     assert reads.count(str(project / SRC / "staticresources" / "app")) <= 1
     assert reads.count(str(project / SRC / "permissionsets")) <= 1
 
@@ -447,3 +449,5 @@ def test_a_package_entry_of_the_wrong_kind_is_passed_over(setup, project):
     (setup[3] / "sfdx-project.json").write_text(json.dumps(project), encoding="utf-8")
     _write(setup[3], [SRC + "classes/A.cls"])
     assert setup[3] / SRC / "classes/A.cls" in approval.payload_files(VERSION.split(), setup[3])
+    _, found = approval._package_version(VERSION.split(), setup[3])
+    assert found is isinstance(project["packageDirectories"][0]["package"], str)

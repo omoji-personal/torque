@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 
 from . import _common as c
+from .data_create import _get_record
 
 
 def run(args: argparse.Namespace) -> int:
@@ -46,6 +46,7 @@ def run(args: argparse.Namespace) -> int:
             print(f"error: cannot pre-snapshot record {args.record_id} (not found or query failed)",
                   file=sys.stderr)
             ctx.manifest["snapshot_status"] = "failed"
+            ctx.update_phase("pre_snapshot", status="failed", error="No matching record was captured.")
             ctx.save()
             return c.EXIT_PRESNAP_FAILED_PROD
 
@@ -74,7 +75,11 @@ def run(args: argparse.Namespace) -> int:
             cmd.append("--use-tooling-api")
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        result_path = ctx.snap_dir / "underlying-result.json"
+        result_path.write_text(stdout, encoding="utf-8")
+        interrupted = c.interrupted_record(ctx, exit_code, stderr, duration)
+        if interrupted is not None:
+            return interrupted
 
         snapshot_status = "complete" if exit_code == 0 else "failed"
         ctx.manifest["snapshot_status"] = snapshot_status
@@ -87,17 +92,7 @@ def run(args: argparse.Namespace) -> int:
 
         return c.EXIT_SUCCESS if exit_code == 0 else c.EXIT_UNDERLYING_FAILED
 
+    except (KeyboardInterrupt, c.RecordReadInterrupted):
+        return c.interrupted_record(ctx)
     finally:
         ctx.release_lock()
-
-
-def _get_record(target_org: str, sobject: str, record_id: str) -> dict | None:
-    cmd = ["sf", "data", "get", "record",
-           "--target-org", target_org, "--sobject", sobject, "--record-id", record_id, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=30)
-    if code != 0:
-        return None
-    try:
-        return json.loads(stdout).get("result", {})
-    except json.JSONDecodeError:
-        return None

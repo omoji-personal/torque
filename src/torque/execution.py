@@ -57,6 +57,8 @@ def outcome(event: dict) -> tuple[str, int | None]:
     if isinstance(response, dict):
         code = response.get("exitCode", response.get("exit_code"))
         if type(code) is int:
+            if code == 0 and event.get("tool_name") == "Bash" and response.get("interrupted") is not False:
+                return "unknown", None
             return ("succeeded" if code == 0 else "failed"), code
     if event.get("tool_name") == "Bash":
         if isinstance(response, dict) and response.get("interrupted") is False \

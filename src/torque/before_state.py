@@ -247,6 +247,16 @@ def _export_records(path: Path, sobject: str | None) -> list[dict]:
     return records
 
 
+def _save_record(target: Path, record: dict) -> None:
+    text = json.dumps(record, indent=2)
+    try:
+        with target.open("x", encoding="utf-8") as stream:
+            stream.write(text)
+    except FileExistsError as exc:
+        if target.is_symlink() or target.read_bytes() != text.replace("\n", os.linesep).encode("utf-8"):
+            raise ws.WorkspaceError(f"two records would use the same file: {target.name}") from exc
+
+
 def _normalize_exports(folder: Path, sobject: str | None) -> None:
     """Write each exported record as records/Object__Id.json, the form coverage reads,
     next to the original export files."""
@@ -258,7 +268,7 @@ def _normalize_exports(folder: Path, sobject: str | None) -> None:
                 continue
             target = folder / "records" / _record_file(record["type"], record["id"])
             target.parent.mkdir(exist_ok=True)
-            target.write_text(json.dumps(record["fields"], indent=2), encoding="utf-8")
+            _save_record(target, record["fields"])
 
 
 def import_before_state(workspace, client, change_id, source, sobject: str | None = None) -> dict:
@@ -340,8 +350,12 @@ def capture_records(workspace, client, change_id, org, records: list[str], run=N
                 raise ws.WorkspaceError(f"record must be Object:Id, got {item!r}")
             data = _sf_json(run, ["sf", "data", "get", "record", "--sobject", sobject, "--record-id", record_id,
                                   "--target-org", org, "--json"], 120)
-            (folder / _record_file(sobject, record_id)).write_text(json.dumps(data.get("result"), indent=2),
-                                                                   encoding="utf-8")
+            record = data.get("result")
+            found = record.get("Id") if isinstance(record, dict) else None
+            if not isinstance(found, str) or (found != record_id and not (
+                    {len(found), len(record_id)} == {15, 18} and found[:15] == record_id[:15])):
+                raise ws.WorkspaceError(f"the answer did not contain the requested record {item}. No backup was saved.")
+            _save_record(folder / _record_file(sobject, record_id), record)
         return _store(workspace, client, change_id, Path(tmp), None, "record read", org, org_id_18)
 
 
@@ -414,7 +428,8 @@ def deploy_components(argv: list[str], cwd: Path) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-RECORD_WRITES = (("data", "update", "record"), ("data", "delete", "record"), ("data", "upsert", "record"))
+# Upsert's -i identifies an external-ID field. Neither spelling supplies a record ID.
+RECORD_WRITES = (("data", "update", "record"), ("data", "delete", "record"))
 
 
 def write_components(argv: list[str], cwd: Path) -> list[str]:
@@ -433,6 +448,7 @@ def write_components(argv: list[str], cwd: Path) -> list[str]:
 
 def _needles(component: str) -> list[str]:
     kind, _, name = component.partition(":")
+    kind = proper_kind(kind)
     patterns = TYPE_NEEDLES.get(kind)
     if not name or "*" in name:
         return []
@@ -459,6 +475,7 @@ def _holds(path: str, needle: str) -> bool:
 def _alternatives(component: str) -> list[tuple[str, ...]]:
     """Each way a before-state can hold a component: a set of files that must all be present."""
     kind, _, name = component.partition(":")
+    kind = proper_kind(kind)
     patterns = TYPE_NEEDLES.get(kind)
     if patterns is None or not name or "*" in name:
         return [(n,) for n in _needles(component)]
@@ -487,6 +504,8 @@ def load_before_state(workspace, client, change_id, event_id, verify: bool = Tru
         raise ws.WorkspaceError(f"no before-state {event_id} in {change_id}")
     if verify:
         root = Path(item["change_root"])
+        if not event["files"] or _digest(event["files"]) != event["sha256"]:
+            raise ws.WorkspaceError("the before-state file list changed or is empty")
         for entry in event["files"]:
             path = ws._inside(root, root / entry["path"])
             if not path.is_file() or _file_sha(path) != entry["sha256"]:

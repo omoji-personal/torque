@@ -6,7 +6,7 @@ import io
 import os
 from pathlib import Path
 
-from torque import approval, changes, consent, delegation, workspace as ws
+from torque import approval, changes, consent, delegation, permissions, workspace as ws
 from torque.presence import Presence
 
 YES = lambda: Presence(True, "")
@@ -38,6 +38,11 @@ def base_workspace(tmp_path, monkeypatch):
     return Path(os.path.realpath(root))
 
 
+def make_private(folder):
+    """The folder with Torque's own mode, whatever umask the tests run under."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
 def delegated_workspace(tmp_path, monkeypatch, *, kind="ai", orgs=("acme-dev",)):
     """Connected, tier 2, this account as setup delegate and delegated approver.
     Names the delegates, but performs the actual setup steps on the owner
@@ -54,8 +59,15 @@ def delegated_workspace(tmp_path, monkeypatch, *, kind="ai", orgs=("acme-dev",))
                            presence=YES, resolve=ORGS.get)
     consent.sign_off(root, "Acme", "Reviewer", presence=YES)
     for name in ("requests", "granted", "consumed", "denied"):
-        (root / "clients" / "acme" / "approvals" / name).mkdir(parents=True, exist_ok=True)
+        make_private(root / "clients" / "acme" / "approvals" / name)
     control_owner(monkeypatch)
+    return root
+
+
+def hooked_workspace(tmp_path, monkeypatch, **options):
+    """delegated_workspace with the gate hook of both hosts, which a launch tests first."""
+    root = delegated_workspace(tmp_path, monkeypatch, **options)
+    permissions.wire_gate_hooks(root, antigravity=True)
     return root
 
 

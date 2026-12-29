@@ -1,6 +1,9 @@
 """Promote, harvest, stats, the self-check, the doctor report and the one-time import."""
+import builtins
+import io
 import json
 import os
+from pathlib import Path
 import time
 
 import pytest
@@ -363,6 +366,7 @@ def test_harvest_says_when_codex_keeps_its_memory_in_a_database_and_does_not_ope
     opened = []
     real_open = open
     monkeypatch.setattr("builtins.open", lambda path, *a, **k: (opened.append(str(path)), real_open(path, *a, **k))[1])
+    monkeypatch.setattr("io.open", open)  # Path.open uses io.open.
     code, out, err = run("harvest", "--host", "codex", "--json", client=None)
     report = json.loads(out)
     assert code == 0 and report["found"] is False and report["files"] == []
@@ -415,10 +419,29 @@ def _link_folder(link, target):
 
 @pytest.mark.parametrize("start", ["workspace root", "common parent"])
 def test_a_harvest_that_starts_above_the_clients_never_opens_another_engagements_files(run, workspace, tmp_path,
-                                                                                         start):
+                                                                                      start, monkeypatch):
     _plant_foreign_notes(workspace, tmp_path)
     folder = workspace if start == "workspace root" else tmp_path
+    foreign = {p.resolve() for p in tmp_path.rglob("*.md") if p.name in {"private-memory.md", "notes.md"}}
+    assert len(foreign) == 5
+    own = (workspace / "clients" / "alpha" / "own-note.md").resolve()
+    opened = set()
+
+    def watch(opener):
+        def tracked(file, *args, **kwargs):
+            if isinstance(file, (str, bytes, os.PathLike)):
+                opened.add(Path(os.fsdecode(file)).resolve())
+            return opener(file, *args, **kwargs)
+        return tracked
+
+    # Every way to open a file, even when a read leaves no trace in the report. Path.open is
+    # named too: Python 3.10 keeps its own reference to io.open there.
+    monkeypatch.setattr(builtins, "open", watch(builtins.open))
+    monkeypatch.setattr(io, "open", watch(io.open))
+    monkeypatch.setattr(Path, "open", watch(Path.open))
     code, out, err = run("harvest", "--host", "codex", "--dir", str(folder), "--json")
+    assert own in opened
+    assert not opened & foreign, opened & foreign
     report = json.loads(out)
     assert code == 0 and report["found"]
     assert FOREIGN not in out + err
@@ -429,7 +452,10 @@ def test_a_harvest_that_starts_above_the_clients_never_opens_another_engagements
                    for row in report["files"])
     expected = 2 if start == "workspace root" else 4                    # beta, playbook (+ gamma, unregistered)
     assert report["skipped"]["other engagements"] == expected
+    opened.clear()
     text = run("harvest", "--host", "codex", "--dir", str(folder), "--since", "2020-01-01")[1]
+    assert own in opened
+    assert not opened & foreign, opened & foreign
     assert FOREIGN not in text and f"Not read: {expected} folder(s) or file(s) of another client" in text
 
 

@@ -39,9 +39,10 @@ def upsert_response(created=True):
 
 
 def test_atomic_upsert_carries_external_id_and_quoted_values(capture, monkeypatch):
-    monkeypatch.setattr(data_upsert, "_query_by_external_id_tagged", lambda *a: ("not_found", None, None))
-    monkeypatch.setattr(data_upsert, "_query_record_by_id", lambda *a: {"Id": RECORD_ID})
     commands, rows = [], {}
+    monkeypatch.setattr(data_upsert, "_query_by_external_id_tagged",
+                        lambda *a: ("found", {"Id": RECORD_ID}, RECORD_ID) if rows else ("not_found", None, None))
+    monkeypatch.setattr(data_upsert, "_query_record_by_id", lambda *a: {"Id": RECORD_ID})
     def submit(command, **kwargs):
         commands.append(command)
         assert command[1:4] == ["api", "request", "rest"]

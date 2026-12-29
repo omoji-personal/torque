@@ -79,6 +79,7 @@ def test_closure_report_distinguishes_no_match_from_no_recorded_requirement():
 
     matched = closure_report("sf project retrieve start --metadata Flow:Example")
     assert matched["matched"]
+    assert "flow-retrieve-latest-only" in matched["unrecorded"]
     assert set(matched["unrecorded"]).issubset(set(matched["matched"]))
 
 
@@ -180,6 +181,7 @@ def test_flow_verifier_does_not_ignore_presence_disagreement():
 def test_impact_reports_only_known_coverage_and_names_omissions():
     def answer(soql, _tooling):
         if soql.startswith("SELECT COUNT() FROM Account"):
+            assert soql == "SELECT COUNT() FROM Account WHERE Type='Prospect'"
             return {"records": [], "totalSize": 2}
         if "FROM ApexTrigger" in soql:
             return {"records": [{

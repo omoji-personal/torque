@@ -131,7 +131,9 @@ async def vf_input_with_fallback(
     # Tier 2 — actionFunction (if caller provided JS)
     if action_function_js:
         try:
-            await page.evaluate(action_function_js)
+            applied = await page.evaluate(action_function_js)
+            if applied is False or await page.locator(locator_str).input_value(timeout=5000) != value:
+                raise ValueError("the action did not set the requested value")
             return StepResult(
                 step_name=f"input {locator_str}",
                 status="PASS", fidelity="VF_ACTION_FUNCTION",
@@ -183,19 +185,13 @@ async def set_cascading_picklist(
 ) -> tuple[bool, str]:
     """Set a parent picklist + wait for child AJAX + set child.
 
-    Adopts Phase 1's JS-based event-dispatch helper as canonical pattern.
     Returns (success, detail).
     """
     try:
         parent_loc = page.locator(parent_locator)
         await parent_loc.wait_for(state="visible", timeout=5000)
 
-        # Use JS to set value + dispatch change event (more reliable than .select_option)
-        await parent_loc.evaluate(
-            "(el, v) => { el.value = v; "
-            "el.dispatchEvent(new Event('change', {bubbles: true})); }",
-            parent_value,
-        )
+        await parent_loc.select_option(value=parent_value, timeout=5000)
         # Wait for AJAX spinner if present, plus baseline delay
         try:
             await page.locator("img[id*='loading'], .slds-spinner").wait_for(
@@ -206,11 +202,10 @@ async def set_cascading_picklist(
 
         child_loc = page.locator(child_locator)
         await child_loc.wait_for(state="visible", timeout=5000)
-        await child_loc.evaluate(
-            "(el, v) => { el.value = v; "
-            "el.dispatchEvent(new Event('change', {bubbles: true})); }",
-            child_value,
-        )
+        await child_loc.select_option(value=child_value, timeout=5000)
+        if (await parent_loc.input_value(timeout=5000) != parent_value
+                or await child_loc.input_value(timeout=5000) != child_value):
+            return False, "the selected picklist values did not match the requested values"
         return True, f"parent={parent_value}, child={child_value}"
     except Exception as e:
         return False, f"cascading picklist failed: {e}"
@@ -275,7 +270,7 @@ async def run_flow_variation(
                                           strict=bool(getattr(sess, "guarded", False)))
             if variation.profile != "admin":
                 requested_user = test_user["user_id"]
-                identity["requested_user_id"] = requested_user
+                identity.update(requested_user_id=requested_user, observed_user_id=None)
                 login_attempted = True
                 await auth.login_as_user(page, admin_auth.instance_url,
                                          requested_user, org_id_18=admin_auth.org_id_18)

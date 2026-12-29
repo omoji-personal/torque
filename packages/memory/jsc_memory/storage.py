@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -239,7 +239,10 @@ def save(item: Lesson, folder: Path) -> Path:
     """Write the lesson's file whole. A lesson read from a file keeps that file's name."""
     _private_dir(folder)
     path = item.path or folder / f"{item.id}.md"
-    _atomic_write(path, record.render(item))
+    text = record.render(item)
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        raise LessonError("the lesson exceeds 256 KB including its header. Shorten it before saving.")
+    _atomic_write(path, text)
     item.path = path
     return path
 
@@ -428,8 +431,18 @@ def read_events(root: Path | None, damaged: list | None = None) -> list[dict]:
 
 def events_for(scopes: Scopes, damaged: list | None = None) -> list[dict]:
     """The events this call may read: the workspace's and the selected engagement's."""
+    def event_time(row):
+        try:
+            stamp = datetime.fromisoformat(row["at"].replace("Z", "+00:00"))
+            if stamp.tzinfo is not None:
+                return stamp.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            stamp = datetime.fromisoformat(row["at"][:10])
+        # Older rows can give just a date or a time without an offset.
+        return stamp.replace(tzinfo=timezone.utc)
+
     return sorted(read_events(scopes.workspace, damaged) + read_events(scopes.engagement, damaged),
-                  key=lambda row: row["at"])
+                  key=event_time)
 
 
 @dataclass

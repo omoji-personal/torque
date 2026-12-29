@@ -36,13 +36,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
-        input_path = Path(args.file)
-        if not input_path.exists():
-            ctx.manifest["snapshot_status"] = "failed"
-            ctx.update_phase("pre_snapshot", status="failed",
-                duration_seconds=round(time.monotonic() - t0, 2),
-                error="input file not found")
-            ctx.save()
+        input_path = c.snapshot_bulk_csv(ctx, Path(args.file))
+        if input_path is None:
             return c.EXIT_PRESNAP_FAILED_PROD if ctx.org.is_production else c.EXIT_PRESNAP_FAILED_SANDBOX
 
         try:
@@ -62,7 +57,7 @@ def run(args: argparse.Namespace) -> int:
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject,
             "external_id_field": args.external_id,
-            "input_file": str(input_path),
+            "input_file": str(Path(args.file)),
             "input_row_count": len(ext_values),
             "blank_key_insert_count": sum(not value.strip() for value in ext_values),
             "before_csv": str(before_csv_path) if before_count else None,
@@ -88,6 +83,9 @@ def run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return c.EXIT_PRESNAP_FAILED_PROD
+        if pre_status == "error":
+            print("warning: bulk upsert lookup failed. Proceeding in nonproduction without a complete backup.",
+                  file=sys.stderr)
 
         t0 = time.monotonic()
         wait_min = getattr(args, "wait", 30)
@@ -124,6 +122,8 @@ def run(args: argparse.Namespace) -> int:
             if success_csv.exists():
                 ctx.manifest["payload"]["after_success_csv"] = str(success_csv)
         ctx.update_phase("post_finalize", status="complete", duration_seconds=0.0)
+        if pre_status == "error" and snap_status == "complete":
+            return c.finish_record_capture(ctx, snap_status, before_ok=False, after_ok=True)
         ctx.save()
         return wrapper_exit
     finally:
@@ -197,9 +197,8 @@ def _query_by_ext_ids_tagged(target_org: str, sobject: str, ext_field: str,
         code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=180)
         if code != 0:
             return ("error", 0)
-        try:
-            chunk_records = json.loads(stdout).get("result", {}).get("records", [])
-        except json.JSONDecodeError:
+        chunk_records = _bulk_csv.query_records(stdout)
+        if chunk_records is None:
             return ("error", 0)
         all_records.extend(chunk_records)
     if not all_records:

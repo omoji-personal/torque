@@ -256,6 +256,14 @@ LOCAL_COMMANDS = {
     "curl", "wget", "http", "https", "xh", "httpie", "aria2c", "ping", "dig", "nslookup", "host",
 }
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _basename(word: str) -> str:
+    """The program's name as it is written: `gcat` or zsh's `=name` stays a name to ask about."""
+    name = g._written_name(word)
+    return "=" + name if re.split(r"[/\\]", word)[-1].startswith("=") and not name.startswith("=") else name
+
+
 _KEYWORDS = {"{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "in",
              "case", "esac", "select", "function", "coproc", "time"}
 _SEPARATOR_CHARS = set(";|()\n`")
@@ -1972,7 +1980,7 @@ def _inner_start(words: list[str]) -> int | None:
     """Index of the first word (after the head) that starts a recognized org-capable
     command: sf/sfdx, a Torque console script, or a Python launcher running torque."""
     start, end, exact = 1, len(words), False
-    head = g._basename(words[0]) if words else ""
+    head = _basename(words[0]) if words else ""
     if head in ("xargs", "sudo"):
         unknown, options = False, []
         while start < len(words):
@@ -1995,7 +2003,7 @@ def _inner_start(words: list[str]) -> int | None:
             start = 1
     for i in range(start, end):
         word = words[i]
-        base = g._basename(word)
+        base = _basename(word)
         if g._is_sf_token(word) or base in g.CONSOLE_SCRIPTS or base in SHELLS or base == "env":
             return i
         if g.PY_LAUNCHER_RE.match(base) or (exact and base in BENIGN_WRAPPERS | {"xargs", "sudo", "find"}):
@@ -2224,7 +2232,7 @@ def _torque_routes(words: list[str], rest: list[str], detail: str) -> list[Route
 
 def _segment_core(words: list[str], depth: int) -> list[Route]:
     first = words[0]
-    head, rest = g._basename(first), words[1:]
+    head, rest = _basename(first), words[1:]
     # The mark keeps a cut line from reading as if its last word were the problem, and a
     # cut never ends on an option, whose value would then read as "...".
     kept = words[:5]
@@ -2452,13 +2460,13 @@ def _assigned_names(words: list[str]) -> list[str]:
         return [str(words[1])] if len(words) > 1 else []
     names, literal = [], False
     while words:
-        if g._basename(words[0]) in BENIGN_WRAPPERS:
+        if _basename(words[0]) in BENIGN_WRAPPERS:
             options = []
-            _, unknown = _wrapper_options(g._basename(words[0]), words[1:], options)
+            _, unknown = _wrapper_options(_basename(words[0]), words[1:], options)
             if not unknown and ({"--help", "--version"} & set(options) or
-                                g._basename(words[0]) == "command" and {"-v", "-V"} & set(options)):
+                                _basename(words[0]) == "command" and {"-v", "-V"} & set(options)):
                 return []               # Query and help options do not run the assigning builtin named after them.
-            words = _strip_benign(g._basename(words[0]), words)
+            words = _strip_benign(_basename(words[0]), words)
             literal = True             # a wrapper's target is a command word, not shell syntax
         elif not literal and _is_keyword(words[0]):
             words = words[1:]
@@ -2561,14 +2569,14 @@ def _exports(words: list[str]) -> bool:
     -o keyword` (a `NAME=value` word anywhere in a later command is set for it)."""
     literal = False
     while words:
-        if g._basename(words[0]) in BENIGN_WRAPPERS:
+        if _basename(words[0]) in BENIGN_WRAPPERS:
             # `command export ...`, `builtin declare -x ...`, `time -p export ...`
             options = []
-            _, unknown = _wrapper_options(g._basename(words[0]), words[1:], options)
+            _, unknown = _wrapper_options(_basename(words[0]), words[1:], options)
             if not unknown and ({"--help", "--version"} & set(options) or
-                                g._basename(words[0]) == "command" and {"-v", "-V"} & set(options)):
+                                _basename(words[0]) == "command" and {"-v", "-V"} & set(options)):
                 return False            # Query and help options do not export anything.
-            words = _strip_benign(g._basename(words[0]), words)
+            words = _strip_benign(_basename(words[0]), words)
             literal = True
         elif not literal and (_is_keyword(words[0]) or _is_assignment(words[0])):
             words = words[1:]
@@ -3497,7 +3505,7 @@ def _powershell_hidden(text: str, depth: int) -> list[Route]:
             name = words[1].translate(_UNMASK)
             scope, colon, head = str(name).partition(":")
             if ((not colon or scope.casefold() in ("global", "script", "local", "private"))
-                    and g._basename(head if colon else name) in
+                    and _basename(head if colon else name) in
                     {"sf", "sfdx", "torque", "jsc"} | LOCAL_COMMANDS | BENIGN_WRAPPERS):
                 detail = ("function " if colon else "") + str(name)
                 found.append(Route("unverifiable", None,

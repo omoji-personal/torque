@@ -141,11 +141,14 @@ def compared_version(f: dict | None) -> tuple[str, str | None]:
     """(which flow version the retrieve's copy is, why the comparison does not prove the deploy or None)."""
     if not f or f.get("latest_is_active") is None:
         return "the version the retrieve returned (the org's versions could not be read)", None
-    latest, active = f.get("latest_version", "?"), f.get("active_version")
+    latest, active = f.get("latest_version") or "?", f.get("active_version")
     if f["latest_is_active"]:
         return f"version {latest}, the latest and the active one", None
     if active is None:
-        return f"the latest version {latest} (no version is active)", None
+        if f.get("status") in ("INACTIVE", "PARTIALLY_OBSERVED_INACTIVE"):
+            return f"the latest version {latest} (no version is active)", None
+        return ("the retrieved version (number unknown)",
+                "the latest version is not confirmed active. The retrieve may describe a different version")
     return (f"one of version {active} (active) and version {latest} (latest)",
             f"the org's latest version {latest} is not the active one ({active}), and a retrieve returns one "
             "version without saying which, so this comparison may describe the active version rather than the "
@@ -180,13 +183,13 @@ def flow_state(client, alias: str, comp, namespace: str = "") -> dict:
         out.update(latest_is_active=None, message="the active and latest versions could not be read")
     elif not active_id:
         out.update(latest_is_active=False, message=f"no version is active; the latest is version "
-                                                   f"{versions.get('latest', '?')}")
+                                                   f"{versions.get('latest') or '?'}")
     elif active_id == latest_id:
-        out.update(latest_is_active=True, message=f"the latest version {versions.get('latest', '?')} is the "
+        out.update(latest_is_active=True, message=f"the latest version {versions.get('latest') or '?'} is the "
                                                   "active one")
     else:
-        out.update(latest_is_active=False, message=f"the latest version {versions.get('latest', '?')} is not the "
-                                                   f"active one; the org runs version {versions.get('active', '?')}")
+        out.update(latest_is_active=False, message=f"the latest version {versions.get('latest') or '?'} is not the "
+                                                   f"active one; the org runs version {versions.get('active') or '?'}")
     if out.get("latest_is_active") is False and out["source_status"] == "Active":
         out["message"] += " (the file asked for Active)"
     return out
@@ -216,24 +219,31 @@ def field_access(client, alias: str, fields: list, as_sets: list[str]) -> list[d
             mine = [r for r in rows if str(r.get("Field") or "").lower() in keys
                     and (r.get("PermissionsRead") or r.get("PermissionsEdit"))]
             sets, profiles = [], []
-            for r in mine:
+            grants = {}
+            for r in sorted(mine, key=lambda row: str(row.get("Field"))):
                 parent = r.get("Parent") or {}
                 grant = "read and edit" if r.get("PermissionsEdit") else "read"
                 if parent.get("IsOwnedByProfile"):
                     profiles.append({"profile": (parent.get("Profile") or {}).get("Name") or parent.get("Name"),
                                      "access": grant})
                 else:
-                    sets.append({"permission_set": parent.get("Name"), "access": grant})
-            named = {}
-            for n in as_sets:
-                hit = next((s for s in sets if str(s["permission_set"]).lower() == n.lower()), None)
-                named[n] = hit["access"] if hit else "none"
+                    name = parent.get("Name")
+                    sets.append({"permission_set": name, "access": grant})
+                    obj = r["Field"].partition(".")[0]
+                    grants.setdefault(name, set()).add((obj, grant))
+            by_name = {}
+            for name, rows_for_set in grants.items():
+                levels = {level for _, level in rows_for_set}
+                by_name[name] = (next(iter(levels)) if len(levels) == 1 else
+                                 ", ".join(f"{obj} {level}" for obj, level in sorted(rows_for_set)))
+            lookup = {str(name).lower(): value for name, value in by_name.items()}
+            named = {n: lookup.get(n.lower(), "none") for n in as_sets}
             if not mine:
                 message = "no permission set or profile grants it: only users who see all data can see it"
             elif not sets:
                 message = "granted only through profiles"
             else:
-                message = "granted by " + ", ".join(f"{s['permission_set']} ({s['access']})" for s in sets)
+                message = "granted by " + ", ".join(f"{name} ({access})" for name, access in by_name.items())
             if any(v == "none" for v in named.values()):
                 message += "; not granted by " + ", ".join(k for k, v in named.items() if v == "none")
             out.append({"name": c.name, "rows": len(mine), "permission_sets": sets, "profiles": profiles,

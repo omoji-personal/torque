@@ -59,6 +59,8 @@ class SyntheticClient:
     def __init__(self): self.calls=[]
     def query(self, org, soql, **kwargs):
         self.calls.append(soql)
+        if "FROM PermissionSetAssignment" in soql and "AssigneeId=" not in soql:
+            return {"records": [{"c": 1}]}
         return {"records": []}
 
 
@@ -106,7 +108,7 @@ def test_explicit_client_browser_flow_preserves_execution_surface(tmp_path,monke
     path=tmp_path/"example.py"
     path.write_text('from jsc_browser_tests.runner import BaseFlow, Variation\nfrom jsc_browser_tests.flow_spec import FlowSpec\nclass Example(BaseFlow):\n    name="example_flow"\n    spec=FlowSpec(name="example_flow",workflow="E1",writes=False,variations=[Variation("happy")])\nFLOW=Example()\n', encoding="utf-8")
     monkeypatch.setenv("TORQUE_BROWSER_FLOWS",str(path))
-    assert {f.spec.name for f in discover_flows()}=={"smoke_login","example_flow"}
+    assert sorted(f.spec.name for f in discover_flows()) == ["example_flow", "smoke_login"]
     monkeypatch.setenv("TORQUE_BROWSER_FLOWS",str(tmp_path/"missing.py"))
     with pytest.raises(ValueError,match="does not exist"):
         discover_flows()

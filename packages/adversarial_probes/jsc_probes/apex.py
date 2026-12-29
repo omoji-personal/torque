@@ -193,7 +193,7 @@ def analyze_class(class_source: str, class_name: str | None = None) -> ClassAnal
             if kind_at + 1 < len(header):
                 nested_types.add(header[kind_at + 1].lower())
             result.scope_notes.append("Nested type members are outside the selected direct public/global method scope")
-        elif "(" in header and "=" not in header:
+        elif "(" in header and "=" not in header[:header.index("(")]:
             argument_open = header.index("(")
             try:
                 argument_close = _matching(header, argument_open, "(", ")")
@@ -226,7 +226,7 @@ def analyze_class(class_source: str, class_name: str | None = None) -> ClassAnal
         start = index
     if paren_depth:
         result.diagnostics.append("Unbalanced method declaration parentheses; no guessed invocation")
-    if start < closing and tokens[start:closing]:
+    elif start < closing and tokens[start:closing]:
         result.diagnostics.append("Unrecognized trailing member declaration; no guessed invocation")
     has_receiver = not abstract_class and (not constructors or any(visible and not params for visible, params in constructors))
     seen = set()

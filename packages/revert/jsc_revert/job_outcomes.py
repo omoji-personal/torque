@@ -9,6 +9,18 @@ import re
 import shlex
 
 
+def package_outcome(status: str | None, code: int) -> str:
+    state = re.sub(r"[\s_-]+", "", status).upper() if isinstance(status, str) else ""
+    # UNKNOWN is a documented nonterminal install request status.
+    if state in {"INPROGRESS", "QUEUED", "PENDING", "UNKNOWN"}:
+        return "pending_finalize_required"
+    if state in {"FAILED", "ERROR", "CANCELED", "CANCELLED"}:
+        return "failed"
+    if state in {"SUCCESS", "SUCCEEDED"} and code == 0:
+        return "complete"
+    return "partial"
+
+
 def _containers(data):
     if not isinstance(data, dict):
         return []

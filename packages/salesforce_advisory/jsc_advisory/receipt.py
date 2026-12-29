@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .catalogue import closure_report
-from .evidence import build_evidence
+from .evidence import ASSERTED, build_evidence
 from .impact import DEFAULT_RELATIONSHIP_QUERY_BUDGET, ImpactRequest, build_impact
 from .sf import SfClient
 
@@ -11,7 +11,7 @@ OBSERVED = "OBSERVED"
 PARTIAL = "PARTIAL"
 NOT_CHECKED = "NOT_CHECKED"
 NA = "N/A"
-SETTLED = {OBSERVED, NA}
+SETTLED = {OBSERVED, ASSERTED, NA}
 
 
 def _element(key: str, title: str, state: str, detail: str, data=None) -> dict:
@@ -78,8 +78,10 @@ def build_receipt(client: SfClient, *, target_org: str, sobject: str,
         )
         post = _element(
             "postconditions", "post-change observations and assertions",
-            OBSERVED if evidence["all_layers_observed"] else PARTIAL,
-            f"{evidence['coverage']['settled']}/{evidence['coverage']['layers']} layers settled",
+            # Three layers can only be stated by the operator, so the state says which it is.
+            OBSERVED if evidence["all_layers_observed"] else ASSERTED if evidence["complete"] else PARTIAL,
+            f"{evidence['coverage']['settled']}/{evidence['coverage']['layers']} layers settled, "
+            f"{evidence['coverage']['asserted']} by the operator's statement",
             evidence,
         )
     else:
@@ -93,7 +95,7 @@ def build_receipt(client: SfClient, *, target_org: str, sobject: str,
     elements.append(_element(
         "assessment_record", "a record another caller can inspect",
         OBSERVED if complete else PARTIAL,
-        "all assessment elements are observed or inapplicable" if complete
+        "all assessment elements are observed or stated by the operator" if complete
         else "this receipt records partial evidence without presenting it as complete",
     ))
     return {
@@ -122,6 +124,12 @@ def render_receipt(report: dict) -> str:
     for item in report["receipt"]:
         lines.append(f"  {item['title'].ljust(width)}  {item['state']}")
         lines.append(f"  {' ' * width}  {item['detail']}")
+        if item["element"] == "postconditions":
+            for layer in item["data"].get("ledger", []):
+                if layer["outcome"] == ASSERTED:
+                    lines.append(f"    {layer['layer']}  {layer['title']}")
+                if layer.get("declared_not_applicable"):
+                    lines.append(f"    --na records a note for {layer['layer']} and settles nothing.")
     lines.append(f"  assessment complete: {'yes' if report['complete'] else 'no'}")
     lines.append(f"  execution proven   : no — {report['execution_note']}")
     lines.append("  advisory only: this receipt has no authorization or blocking effect.")

@@ -280,11 +280,11 @@ def test_cli_deny_delegated_refusal_is_exit3_with_json(tmp_path, monkeypatch, ca
     assert not list((root / "clients/acme/approvals/denied").glob("dny-*.json"))
 
 
-def test_cli_deny_reason_class_and_model_id_need_delegated(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("option", [["--reason-class", "manifest-deny"], ["--model-id", "model-1"]])
+def test_cli_deny_reason_class_and_model_id_need_delegated(tmp_path, monkeypatch, capsys, option):
     root = delegated_workspace(tmp_path, monkeypatch)
     req = flow_request(root)
-    code = cli.main(["approval", "deny", req["id"], "--workspace", str(root), "--client", "Acme", "--reason", "no",
-                     "--reason-class", "manifest-deny"])
+    code = cli.main(["approval", "deny", req["id"], "--workspace", str(root), "--client", "Acme", "--reason", "no", *option])
     assert code == 2 and "--delegated" in capsys.readouterr().err
 
 

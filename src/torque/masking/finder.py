@@ -39,8 +39,12 @@ _PLAIN = re.compile(r"\w+__(?:c|r|e|b|x|mdt|kav|pc|pr|share|history)"  # a Sales
                     r"|v\d{1,3}(?:\.\d{1,4}){1,3}|P[0-5]", re.I)  # a version, a priority
 
 
+# Small words a model now and then takes for a name. With a capital they could be one.
+_SMALL = frozenset("the this that he she they we you it his her their our your and or".split())
+
+
 def _says_nothing(value: str) -> bool:
-    if _PLAIN.fullmatch(value):
+    if _PLAIN.fullmatch(value) or value in _SMALL:
         return True
     parts = [part.casefold() for part in _LABEL_PART.findall(value)]
     return bool(parts) and all(part in _LABELS for part in parts) and not re.search(r"[^\w ]", value)
@@ -54,16 +58,12 @@ _NAME_WORD = re.compile(r"[^\W\d_]{2,}(?:['’-][^\W\d_]+)*")
 _SURE_NAME = 0.3
 
 
-def _name_words(text: str, spans: list[Span]) -> list[Span]:
+def _name_words(text: str, words: dict[str, tuple[str, float]]) -> list[Span]:
     """A first or last name that stands alone, when the full name was found elsewhere."""
-    words = {}
-    for span in spans:
-        if span.type == "PERSON" and span.score >= _SURE_NAME:
-            for part in _NAME_WORD.findall(text[span.start:span.end]):
-                if part.casefold() not in _NOT_ALONE and not part.islower():
-                    words[part.casefold()] = (part, span.score)
     found = []
-    for match in patterns.own_words(text, words):
+    # Split the original spelling into words before folding. For example,
+    # folding İ produces two characters, one of them a combining mark.
+    for match in patterns.own_words(text, (part for part, _ in words.values())):
         value = text[match.start:match.end]
         part, score = words[value.casefold()]
         # "Will" and "May" are names, "will" and "may" are not.
@@ -72,31 +72,57 @@ def _name_words(text: str, spans: list[Span]) -> list[Span]:
     return found
 
 
-def _repeat(text: str, spans: list[Span]) -> list[Span]:
-    seeds: dict[str, Span] = {}
-    for span in spans:
-        if span.type in _REPEATED:
-            value = text[span.start:span.end].casefold()
-            if value not in seeds or span.score > seeds[value].score:
-                seeds[value] = span
+def _repeat(text: str, spans: list[Span], seeds: dict[str, tuple[str, Span]],
+            names: dict[str, tuple[str, float]]) -> list[Span]:
     known = {(s.start, s.end) for s in spans}
-    copies = _name_words(text, spans)
-    for match in patterns.own_words(text, [text[s.start:s.end] for s in seeds.values()]):
+    copies = _name_words(text, names)
+    for match in patterns.own_words(text, (value for value, _ in seeds.values())):
         if (match.start, match.end) not in known:
-            seed = seeds[text[match.start:match.end].casefold()]
+            value = text[match.start:match.end]
+            _, seed = seeds[value.casefold()]
+            if value in _SMALL or (value.casefold() in _SMALL and seed.score < _SURE_NAME):
+                continue  # one "The" taken for a name does not make every "the" one
             copies.append(Span(match.start, match.end, seed.type, seed.score, "repeat"))
     return merge_spans([*spans, *complete(text, copies)]) if copies else spans
 
 
 def find(text: str, detectors: Sequence[Detector], words: Iterable[str] = ()) -> list[Span]:
     """The places to mask, in order and without overlap. Every detector must answer."""
+    return find_many([text], detectors, words)[0]
+
+
+def find_many(texts: Sequence[str], detectors: Sequence[Detector], words: Iterable[str] = ()) -> list[list[Span]]:
+    """Share repeated values only within this run, even if first recognized in the last document."""
+    listed = list(words)
+    hits = [_initial(text, detectors, listed) for text in texts]
+    seeds: dict[str, tuple[str, Span]] = {}
+    names: dict[str, tuple[str, float]] = {}
+    for text, spans in zip(texts, hits):
+        for span in spans:
+            if span.type not in _REPEATED:
+                continue
+            value = text[span.start:span.end]
+            key = value.casefold()
+            if key not in seeds or span.score > seeds[key][1].score:
+                seeds[key] = (value, span)
+            if span.type == "PERSON" and span.score >= _SURE_NAME:
+                for part in _NAME_WORD.findall(value):
+                    if part.casefold() not in _NOT_ALONE and not part.islower():
+                        names[part.casefold()] = (part, span.score)
+    return [_repeat(text, spans, seeds, names) for text, spans in zip(texts, hits)]
+
+
+def _initial(text: str, detectors: Sequence[Detector], words: Iterable[str]) -> list[Span]:
     if not detectors:
         raise FinderProblem("no model is installed")
     hits = [span for name, detect in detectors for span in _hits(name, detect, text)]
     hits += patterns.shapes(text)
-    hits += patterns.own_words(text, words)
-    return _repeat(text, [span for span in complete(text, hits)
-                          if span.type == "WORD" or not _says_nothing(text[span.start:span.end])])
+    found = [span for span in complete(text, hits)
+             if span.type == "WORD" or not _says_nothing(text[span.start:span.end])]
+    listed = list(patterns.own_words(text, words))
+    if listed:
+        found = merge_spans([*found, *complete(text, listed)])
+    return found
 
 
 # Encodings that hide a value from every model but not from the AI that reads the copy.

@@ -265,6 +265,9 @@ def _locked(root_fd, check: bool):
             if not stat.S_ISREG(os.fstat(lock).st_mode):
                 raise ws.WorkspaceError("template lock is not a regular file")
             fcntl.flock(lock, fcntl.LOCK_SH if check else fcntl.LOCK_EX)
+            # A first overlay rollback can remove its own lock while another writer waits.
+            if not os.fstat(lock).st_nlink:
+                raise ws.WorkspaceError("template lock was removed during rollback. Rerun the upgrade.")
             yield
         finally:
             os.close(lock)  # Releases flock; keep the lock inode for waiting processes.

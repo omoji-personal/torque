@@ -35,22 +35,14 @@ def run(args: argparse.Namespace) -> int:
     try:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
-        input_path = Path(args.file)
-        if not input_path.exists():
-            ctx.manifest["snapshot_status"] = "failed"
-            ctx.update_phase("pre_snapshot", status="failed",
-                duration_seconds=round(time.monotonic() - t0, 2),
-                error="input file not found")
-            ctx.save()
+        input_path = c.snapshot_bulk_csv(ctx, Path(args.file))
+        if input_path is None:
             return c.EXIT_PRESNAP_FAILED_PROD if ctx.org.is_production else c.EXIT_PRESNAP_FAILED_SANDBOX
 
-        # Pre: copy input CSV into snapshot for forensics
-        snap_input = ctx.snap_dir / "input.csv"
-        snap_input.write_bytes(input_path.read_bytes())
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject,
-            "input_file": str(input_path),
-            "input_snapshot_path": str(snap_input),
+            "input_file": str(Path(args.file)),
+            "input_snapshot_path": str(input_path),
             "input_row_count": _csv_row_count(input_path),
             "inserted_record_ids": [],
             "bulk_job_id": None,
@@ -85,7 +77,7 @@ def run(args: argparse.Namespace) -> int:
         ctx.update_phase("underlying_command",
             status=snap_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json"),
-                                str(snap_input)])
+                                str(input_path)])
         if snap_status == "pending_finalize_required" and job_id:
             c.auto_enqueue_if_pending(ctx, snap_status, job_id)
         # Codex-R1-P1-06: fetch inserted IDs via bulk results

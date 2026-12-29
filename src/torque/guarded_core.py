@@ -923,7 +923,15 @@ def dimension_value(dimension: Dimension, raw: list) -> str:
         if any(v is None for v in raw):
             return MASKED_BLANK
         if dimension.kind in ("picklist", "record_type"):
-            return raw[0] if isinstance(raw[0], str) and raw[0] in dimension.values else OTHER
+            value = raw[0]
+            if not isinstance(value, str) or value not in dimension.values:
+                return OTHER
+            if value in (MASKED_BLANK, OTHER):
+                # A configured name may itself look like a placeholder, or
+                # like another configured name after quoting.
+                while value in dimension.values:
+                    value = f'"{value}"'
+            return value
         if dimension.kind == "boolean":
             return "true" if raw[0] is True else "false" if raw[0] is False else OTHER
         if not all(type(v) is int for v in raw) or not 1 <= raw[0] <= 9999:

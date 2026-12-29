@@ -164,9 +164,11 @@ def fetch_recent_logs(target_org: str, since_iso: str | None, limit: int) -> lis
         records = json.loads(list_proc.stdout)["result"]["records"]
     except (json.JSONDecodeError, KeyError, TypeError) as exc:
         raise LogFetchError("the ApexLog query result could not be read") from exc
-    if not isinstance(records, list):
+    if not isinstance(records, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("Id"), str) or not row["Id"].strip()
+            for row in records):
         raise LogFetchError("the ApexLog query result could not be read")
-    log_ids = [rec["Id"] for rec in records if isinstance(rec, dict) and rec.get("Id")]
+    log_ids = [row["Id"] for row in records]
     bodies: list[str] = []
     problems: list[str] = []
     for position, log_id in enumerate(log_ids):
@@ -255,12 +257,15 @@ def main(argv: list[str] | None = None) -> int:
     if in_part:
         closing += f" Cut off, so only read in part: {', '.join(in_part)}."
     without_events, cut_off = len(log_texts) - len(covered), sum(cut for _, cut in covered)
+    coverage_report = {"logs": total, "checked": len(covered), "line": closing,
+                       "not_checked": [{"name": name, "why": why} for name, why in left]}
     if log_texts and not covered:
         source = args.log_file or f"{len(log_texts)} log(s) from {args.target_org}"
         why = f"no debug-log events in {source}, so nothing was analyzed" + (f"; {problem}" if unread else "")
         if args.json:
             print(json.dumps({**Result(score=0).to_dict(), "score": None, "logs_analyzed": 0,
-                              "analysis_scope": NO_EVENTS_SCOPE, "error": why}, indent=2))
+                              "logs_without_events": without_events, "logs_unread": unread,
+                              "coverage": coverage_report, "analysis_scope": NO_EVENTS_SCOPE, "error": why}, indent=2))
         else:
             print(f"ERROR: {why}", file=sys.stderr)
         return 2
@@ -275,8 +280,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         payload = {**result.to_dict(), "logs_analyzed": len(log_texts), "analysis_scope": "provided_file" if args.log_file else ("recent_available_logs" if since_iso else "latest_available_log")}
-        payload["coverage"] = {"logs": total, "checked": len(covered), "line": closing,
-                               "not_checked": [{"name": name, "why": why} for name, why in left]}
+        payload["coverage"] = coverage_report
         if without_events:
             payload["logs_without_events"] = without_events
         if cut_off:

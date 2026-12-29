@@ -74,6 +74,16 @@ def _event(scopes: Scopes, item: Lesson, name: str, **fields) -> None:
                 must=True)
 
 
+def _save_and_log(scopes, folder, changed, item, name, **fields):
+    """Called while holding the changed lesson's scope lock."""
+    storage.save(changed, folder)
+    try:
+        _event(scopes, item, name, **fields)
+    except (OSError, LessonError) as exc:
+        raise LessonError(f"{changed.id} was saved, but the {name} event for {item.id} could not be recorded. "
+                          "Check the lesson and the events log before retrying.") from exc
+
+
 def helpful(scopes: Scopes, wanted: str, note: str = "", session: str | None = None) -> Lesson:
     item = find(scopes, wanted)
     if item.state == "retired":
@@ -98,8 +108,9 @@ def stale(scopes: Scopes, wanted: str, reason: str, superseded_by: str | None = 
         with storage.transaction(scopes.root(newer.scope)):
             newer = _fresh(scopes, newer)
             newer.supersedes.append(item.id)
-            storage.save(newer, folder)
-    _event(scopes, item, "stale", reason=reason, superseded_by=newer.id if newer else "")
+            _save_and_log(scopes, folder, newer, item, "stale", reason=reason, superseded_by=newer.id)
+    else:
+        _event(scopes, item, "stale", reason=reason, superseded_by=newer.id if newer else "")
     return item, newer
 
 
@@ -132,8 +143,7 @@ def verify(scopes: Scopes, wanted: str, evidence=()) -> tuple[Lesson, str]:
             item.state = "active"
         item.evidence += entries
         item.last_verified, item.review_by = day, record.later(day)
-        storage.save(item, folder)
-    _event(scopes, item, "verified", basis=basis)
+        _save_and_log(scopes, folder, item, item, "verified", basis=basis)
     return item, "now active" if was == "candidate" else "verified"
 
 
@@ -146,8 +156,7 @@ def retire(scopes: Scopes, wanted: str, reason: str) -> Lesson:
     with storage.transaction(scopes.root(item.scope)):
         item = _fresh(scopes, item)
         item.state = "retired"
-        storage.save(item, folder)
-    _event(scopes, item, "retired", reason=reason)
+        _save_and_log(scopes, folder, item, item, "retired", reason=reason)
     return item
 
 
@@ -164,8 +173,9 @@ def restore(scopes: Scopes, wanted: str) -> tuple[Lesson, str]:
             item = _fresh(scopes, item)
             types = {entry["type"] for entry in item.evidence}
             item.state = "active" if item.source == "consultant" or types & record.REVIEW_ADMITTING else "candidate"
-            storage.save(item, folder)
-    _event(scopes, item, "restored")
+            _save_and_log(scopes, folder, item, item, "restored")
+    else:
+        _event(scopes, item, "restored")
     return item, f"restored as {item.state}" + ("; the stale mark is cleared" if marked else "")
 
 

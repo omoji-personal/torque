@@ -26,7 +26,7 @@ MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}\Z")
 # patterns; "*" is one client slug or file name). docs/delegated-approver.md.
 SETUP_WRITES = {
     "ai-access": ("workspace.json", ".claude/rules/production-approval.md"),
-    "permissions": (".claude/settings.json", ".claude/torque-permissions.json"),
+    "permissions": (".claude/settings.json", ".claude/torque-permissions.json", ".agents/hooks.json"),
     "consent-record": ("clients/*/consent.json", "clients/*/consent-evidence/*"),
     "consent-sign-off": ("clients/*/consent.json",),
 }
@@ -281,8 +281,8 @@ def setup_steps(root: Path) -> list[dict]:
         if item and isinstance(item.get("recorded_by_actor"), dict):
             steps.append({"step": f"consent-record:{folder.name}", "at": item.get("recorded_at"),
                           **item["recorded_by_actor"]})
-        reviewer = (item or {}).get("reviewer") or {}
-        if isinstance(reviewer.get("signed_off_by"), dict):
+        reviewer = item.get("reviewer") if item else None
+        if isinstance(reviewer, dict) and isinstance(reviewer.get("signed_off_by"), dict):
             steps.append({"step": f"consent-sign-off:{folder.name}", "at": reviewer.get("signed_off_at"),
                           **reviewer["signed_off_by"]})
     return steps

@@ -32,6 +32,7 @@ class LightningButton:
             raise ValueError("LightningButton needs either label= or root_selector=")
         self.page = page
         self.label = label
+        self._fallback = None
         if root_selector:
             self._root = page.locator(root_selector).first
         else:
@@ -50,7 +51,7 @@ class LightningButton:
         step = f"button.click:{self.label or '?'}"
         try:
             target = self._root.locator("button").first
-            if await target.count() == 0:
+            if self._fallback is not None and await target.count() == 0:
                 # Fallback when no lightning-button wrapper present
                 target = self._fallback
             await target.scroll_into_view_if_needed(timeout=timeout)
@@ -69,18 +70,18 @@ class LightningButton:
 
     async def focus(self) -> None:
         target = self._root.locator("button").first
-        if await target.count() == 0:
+        if self._fallback is not None and await target.count() == 0:
             target = self._fallback
         await target.focus()
 
     async def get_button_name(self) -> str:
         target = self._root.locator("button").first
-        if await target.count() == 0:
+        if self._fallback is not None and await target.count() == 0:
             target = self._fallback
         return (await target.inner_text()).strip()
 
     async def is_disabled(self) -> bool:
         target = self._root.locator("button").first
-        if await target.count() == 0:
+        if self._fallback is not None and await target.count() == 0:
             target = self._fallback
         return await target.is_disabled()

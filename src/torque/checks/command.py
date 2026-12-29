@@ -26,10 +26,10 @@ Code Analyzer (--analyzer): auto runs `sf code-analyzer run` on the in-scope flo
 Lightning component files with the rule selectors Recommended and flow (the flow rules for
 missing fault paths and descriptions are outside its default run) and merges its findings; a
 problem both report is shown once. When it is not installed the report says so and continues.
-required: exit 3 when it cannot run. off: skip it.
+With no applicable files, even required mode skips analysis. Use off to skip it explicitly.
 
 Exit: 0 when the report completes, whatever it found; 1 when --fail-on is met by a finding that is
-not inherited; 2 unusable input; 3 --analyzer required and the analyzer did not run.
+not inherited; 2 unusable input; 3 --analyzer required could not run on applicable files.
 A torque-check.yml next to the project may list ignored rules or paths, each with a reason.
 
 Rules (severity, what is inspected):

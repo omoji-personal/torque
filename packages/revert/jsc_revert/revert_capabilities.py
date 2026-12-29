@@ -107,10 +107,11 @@ def _forensic_recovery_path(operation_type: str) -> str:
     """
     paths = {
         "data_record_upsert": (
-            "Snapshot captured payload.before_row + before_record_id (if existed). "
-            "If upsert_mode=='update': manually `sf data update record --record-id <before_record_id> "
-            "--values <reapply before_row>`. If upsert_mode=='insert': manually "
-            "`sf data delete record --record-id <after_record_id>`."
+            "For an update, use payload.before_row only if before_record_id and "
+            "after_record_id identify the same record. Otherwise find a verified "
+            "prior copy of the updated record. Check for later edits before restoring "
+            "any fields. For an insert, confirm the new record and its dependencies "
+            "before considering removal of after_record_id."
         ),
         "data_record_import": (
             "Snapshot captured payload.inserted_record_ids if visible from sf import tree output. "
@@ -151,12 +152,10 @@ def _forensic_recovery_path(operation_type: str) -> str:
             "--sobject PermissionSetLicenseAssign --record-id <id>` for each captured PSL id."
         ),
         "revert": (
-            "Revert is conceptually a re-deploy of the parent snapshot's "
-            "metadata-before bytes. v7.17.0 planner does not implement "
-            "revert-of-revert (the 'Other ops' fallthrough returns None for "
-            "operation_type='revert'). Manual recovery: load the revert "
-            "snapshot's manifest, find parent_snapshot_id, and `torque deploy "
-            "--source-dir <parent>/metadata-before` directly."
+            "Torque cannot automatically undo a revert. Check what the revert "
+            "changed and restore only those components from a verified copy of "
+            "their state immediately before the revert. Deploying the parent's "
+            "metadata-before directory would repeat the revert."
         ),
         "data_record_delete": (
             "Soft-deleted record sits in Recycle Bin and is theoretically "
@@ -325,13 +324,10 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
         elif net_new:
             names = ", ".join(f.get("fullName", "?") for f in absent[:4])
             why = (
-                "Every component in this deploy was ABSENT from the org "
-                f"beforehand ({names}{'…' if len(absent) > 4 else ''}), so it "
-                "CREATED them and there is no prior state to restore. Reverting "
-                "a create means DELETING, which this planner does not do — it "
-                "emits no destructiveChanges (plan-v3 V3-2 item 5). To undo it, "
-                "delete the components yourself via a destructiveChanges.xml "
-                "deploy, having confirmed nothing else now depends on them.")
+                f"These components were ABSENT beforehand ({names}{'…' if len(absent) > 4 else ''}). "
+                "Check the deploy result and current org before taking any action. "
+                "Absence alone cannot show that the deploy created anything. "
+                "Torque does not generate destructiveChanges for new components.")
         elif "--metadata" in used:
             why = (
                 "This deploy DID use --metadata, so the selector is not the "
@@ -353,12 +349,10 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
                 "No before-state was captured for this deploy, so there is "
                 "nothing to redeploy and `torque recover run` will refuse. "
                 + why
-                + " Recover manually: identify the changed components from "
-                "payload.selectors and the deploy result, retrieve their current "
-                "state from a comparable org, and redeploy."
+                + " Check the result for actual changes. Restore only verified prior versions."
             ),
             "side_effects_warning": [
-                "Snapshot is FORENSIC ONLY — it records what was deployed, not how to undo it",
+                "Snapshot is FORENSIC ONLY. Check the result for what changed.",
                 "Net-new components would not be removed by a revert even if before-state existed "
                 "(planner emits no destructiveChanges — plan-v3 V3-2)",
             ],

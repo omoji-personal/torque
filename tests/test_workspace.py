@@ -153,7 +153,7 @@ class WorkspaceTests(unittest.TestCase):
         path = self.alpha / "sessions" / f"{entry['id']}.json"
         entry["client"] = "beta"
         path.write_text(json.dumps(entry), encoding="utf-8")
-        with self.assertRaises(ws.WorkspaceError):
+        with self.assertRaisesRegex(ws.BoundaryError, "different client"):
             ws.list_sessions(self.root, "alpha-client")
 
     def test_empty_handoff_does_not_invent_progress(self):

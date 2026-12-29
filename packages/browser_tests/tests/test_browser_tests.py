@@ -392,7 +392,7 @@ await page.set_cookie({"name": "sid", "value": "Cookie: sid=secrettoken123"})
                 if (isinstance(call, _ast.Call)
                         and isinstance(call.func, _ast.Attribute)
                         and call.func.attr == "wait_for_load_state"):
-                    for arg in call.args:
+                    for arg in [*call.args, *(kw.value for kw in call.keywords if kw.arg == "state")]:
                         if (isinstance(arg, _ast.Constant)
                                 and arg.value == "networkidle"):
                             rel = src_path.relative_to(pkg_root)

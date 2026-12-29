@@ -182,10 +182,12 @@ def entry_conditions(comp, flow, ctx):
                         line=start.line, subject="entry", match_lines={start.line, flow.line})]
     if when not in ("Update", "CreateAndUpdate") or start.flag("doesRequireRecordChangedToMeetCriteria"):
         return []
-    if _change_guard(flow, start):
+    if (CHANGE_AWARE.search(start.value("filterFormula")) or
+            any(f.value("operator") == "IsChanged" for f in start.all("filters"))):
         return []
-    effects = [e for e in flow_elements(flow) if e.tag in ("recordCreates", "actionCalls", "subflows",
-                                                           "apexPluginCalls")]
+    reachable = _without_change_check(flow, start)
+    effects = [e for e in flow_elements(flow) if e.value("name") in reachable
+               and e.tag in ("recordCreates", "actionCalls", "subflows", "apexPluginCalls")]
     if not effects and not start.all("scheduledPaths"):
         return []
     what = ", ".join(e.value("name") for e in effects[:3]) or "its scheduled paths"
@@ -205,30 +207,46 @@ def _reads_prior(ref: str, formulas: dict) -> bool:
     return ref.startswith("$Record__Prior") or bool(CHANGE_AWARE.search(formulas.get(ref, "")))
 
 
-def _change_guard(flow, start) -> bool:
-    """Whether an element that decides if the side effect runs looks at the change: the Start element's filter
-    formula or an Is Changed filter, or a decision condition that reads $Record__Prior, directly or through a
-    formula. Descriptions, labels and resources no decision uses are not evidence."""
-    if CHANGE_AWARE.search(start.value("filterFormula")):
-        return True
-    if any(f.value("operator") == "IsChanged" for f in start.all("filters")):
-        return True
+def _without_change_check(flow, start) -> set[str]:
+    """Follow paths, stopping at decision outcomes that check for a change."""
     formulas = {f.value("name"): f.value("expression") for f in flow.all("formulas")}
-    for decision in flow.all("decisions"):
-        for rule in decision.all("rules"):
-            for cond in rule.all("conditions"):
-                right = cond.child("rightValue")
-                refs = [cond.value("leftValueReference"), right.value("elementReference") if right is not None else ""]
-                if cond.value("operator") == "IsChanged" or any(_reads_prior(r, formulas) for r in refs if r):
-                    return True
-    return False
+
+    def guarded(rule):
+        for cond in rule.all("conditions"):
+            right = cond.child("rightValue")
+            refs = [cond.value("leftValueReference"), right.value("elementReference") if right is not None else ""]
+            if cond.value("operator") == "IsChanged" or any(_reads_prior(r, formulas) for r in refs if r):
+                return True
+        return False
+
+    elements = {e.value("name"): e for e in flow_elements(flow)}
+    todo = [t for tag, t in targets(start) if tag != "faultConnector"]
+    if not todo:
+        todo = [flow.value("startElementReference")] if flow.value("startElementReference") else list(elements)
+    seen = set()
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in elements:
+            continue
+        seen.add(name)
+        e = elements[name]
+        if e.tag == "decisions":
+            todo.extend(t for tag, t in targets(e) if tag == "defaultConnector")
+            for rule in e.all("rules"):
+                if not guarded(rule):
+                    todo.extend(t for tag, t in targets(rule) if tag == "connector")
+        else:
+            todo.extend(t for _, t in targets(e))
+    return seen
 
 
 def _updates_trigger_record(e, obj: str) -> bool:
     if e.value("inputReference") == "$Record":
         return True
     filters = e.all("filters")
-    same = any(f.value("field") == "Id" and f.child("value") is not None
+    if len(filters) > 1 and e.value("filterLogic").casefold() not in ("", "and"):
+        return False
+    same = any(f.value("field") == "Id" and f.value("operator") == "EqualTo" and f.child("value") is not None
                and f.child("value").value("elementReference") == "$Record.Id" for f in filters)
     return same and (not e.value("object") or e.value("object") == obj)
 

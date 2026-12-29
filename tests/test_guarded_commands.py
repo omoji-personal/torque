@@ -474,7 +474,8 @@ def test_a_wide_object_is_read_in_several_queries_joined_on_id(w, monkeypatch):
 
     def answer(soql):
         names = soql.split(" FROM ")[0].replace("SELECT ", "").split(", ")
-        return [{"Id": rid, **{name: float(name[6:9]) for name in names if name != "Id"}}
+        return [{"Id": rid, **{name: float(name[6:9]) for name in names if name != "Id"},
+                 **({"Field_249__c": -1.0} if "Field_249__c" in names and rid.endswith("1AAA") else {})}
                 for rid in ("a01000000000001AAA", "a01000000000002AAA")]
     sf = Sf(answer)
     out = guarded.config(w, "Acme", "acme-prod", "Wide__c", **kw(sf))

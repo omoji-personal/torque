@@ -16,6 +16,7 @@ to assert prompt outputs satisfy the CMDT-declared schema BEFORE deploy.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -189,6 +190,47 @@ def parse_target_spec_yaml(raw: dict) -> TargetSpec:
     return spec
 
 
+def parse_targets(data) -> list[TargetSpec]:
+    """Use the same target requirements for a saved response and a replay."""
+    rows = data.get("specs", [data]) if isinstance(data, dict) else data
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("expected a list of target objects")
+    for row in rows:
+        name = row.get("target_name", row.get("Target_Name__c"))
+        paths = row.get("field_paths", row.get("Field_Paths__c", []))
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("invalid target name or field paths")
+        if row.get("mode", row.get("Mode__c")) == "Fields" and not isinstance(paths, str):
+            if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+                raise ValueError("invalid target name or field paths")
+    specs = [parse_target_spec_yaml(row) for row in rows]
+    if not any(s.active for s in specs):
+        raise ValueError("at least one active target is required")
+    return specs
+
+
+def _extra_keys(spec: TargetSpec, row: dict, paths, prefix: str = "") -> list[ValidationFinding]:
+    """Check each declared object, including the parents of dotted field names."""
+    allowed = {}
+    for path in paths:
+        parent = ""
+        for key in path.split("."):
+            allowed.setdefault(parent, set()).add(key)
+            parent = f"{parent}.{key}" if parent else key
+    findings = []
+    for parent, keys in allowed.items():
+        found, obj = _resolve_dotpath(row, parent)
+        if found and isinstance(obj, dict):
+            for key in obj:
+                if key not in keys:
+                    path = ".".join(part for part in (prefix, parent, key) if part)
+                    findings.append(ValidationFinding(
+                        "P1", spec.target_name, path,
+                        f"strict_keys: unknown key {key!r} in base_path {spec.base_path!r}",
+                    ))
+    return findings
+
+
 def validate_against_spec(
     payload: Any,
     specs: list[TargetSpec],
@@ -226,15 +268,8 @@ def validate_against_spec(
                     f"Fields-mode base_path resolved to {type(scoped).__name__}, expected dict",
                 ))
                 continue
-            # R1 CONSENSUS-5: strict_keys flags unknown extras as P1
             if spec.strict_keys:
-                expected_top_keys = {fp.split(".", 1)[0] for fp in spec.field_paths}
-                for k in scoped.keys():
-                    if k not in expected_top_keys:
-                        findings.append(ValidationFinding(
-                            "P1", spec.target_name, k,
-                            f"strict_keys: unknown key {k!r} in base_path {spec.base_path!r}",
-                        ))
+                findings.extend(_extra_keys(spec, scoped, spec.field_paths))
             for fp in spec.field_paths:
                 ok, val = _resolve_dotpath(scoped, fp)
                 if not ok:
@@ -275,6 +310,8 @@ def validate_against_spec(
                         f"records-mode item {idx} is {type(item).__name__}, expected dict",
                     ))
                     continue
+                if spec.strict_keys:
+                    findings.extend(_extra_keys(spec, item, spec.field_mappings, f"{spec.base_path}[{idx}]"))
                 for json_key in spec.field_mappings.keys():
                     ok, val = _resolve_dotpath(item, json_key)
                     if not ok:
@@ -291,16 +328,35 @@ def validate_against_spec(
     )
 
 
-_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+def strict_json(text: str):
+    """A single JSON document. Do not accept duplicate keys or non-finite constants."""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError
+        return result
+
+    def invalid(_):
+        raise ValueError
+
+    def finite(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError
+        return number
+
+    return json.loads(text, object_pairs_hook=unique,
+                      parse_constant=invalid, parse_float=finite)
+
+
+_FENCE_RE = re.compile(r"^[ \t]*```(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*$",
+                       re.DOTALL | re.MULTILINE | re.IGNORECASE)
 
 
 def _strip_fences(raw: str) -> str:
-    """Strip ```json ... ``` code fences, returning concatenated inner content
-    if any fence is present, else the original string."""
-    matches = _FENCE_RE.findall(raw)
-    if matches:
-        return "\n".join(m for m in matches if m.strip())
-    return raw
+    """Remove a Markdown wrapper, leaving backticks inside JSON values alone."""
+    match = _FENCE_RE.search(raw)
+    return match[1] if match else raw
 
 
 def _find_first_balanced_json(text: str) -> tuple[int, int] | None:
@@ -362,8 +418,18 @@ def safe_parse_json(raw: str) -> tuple[Any, str]:
     if bounds is None:
         return None, "no balanced JSON object found in response"
     start, end = bounds
+    # Balanced banner tags are fine. A candidate still inside an array is
+    # only one part of the response. Ignore brackets in quoted values.
+    depth = 0
+    for token in re.finditer(r'"(?:[^"\\]|\\.)*"|\[|\]', candidate_text[:start]):
+        if token[0] == "[":
+            depth += 1
+        elif token[0] == "]" and depth:
+            depth -= 1
+    if depth:
+        return None, "expected a JSON object, found an array"
     candidate = candidate_text[start : end + 1]
     try:
-        return json.loads(candidate), ""
-    except json.JSONDecodeError as e:
+        return strict_json(candidate), ""
+    except (ValueError, RecursionError) as e:
         return None, f"json decode error: {e}"

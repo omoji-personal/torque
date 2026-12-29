@@ -8,7 +8,6 @@ a review CSV; manual recovery uses the separate null-restoring replay CSV.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -38,15 +37,8 @@ def run(args: argparse.Namespace) -> int:
 
         # Pre: parse input CSV → extract record IDs → bulk-query before-state
         t0 = time.monotonic()
-        input_path = Path(args.file)
-        if not input_path.exists():
-            ctx.manifest["snapshot_status"] = "failed"
-            ctx.update_phase("pre_snapshot",
-                status="failed",
-                duration_seconds=round(time.monotonic() - t0, 2),
-                error="input file not found",
-            )
-            ctx.save()
+        input_path = c.snapshot_bulk_csv(ctx, Path(args.file))
+        if input_path is None:
             return c.EXIT_PRESNAP_FAILED_PROD if ctx.org.is_production else c.EXIT_PRESNAP_FAILED_SANDBOX
 
         try:
@@ -63,7 +55,7 @@ def run(args: argparse.Namespace) -> int:
         )
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject,
-            "input_file": str(input_path),
+            "input_file": str(Path(args.file)),
             "input_record_count": len(record_ids),
             "before_csv": str(before_csv_path) if before_count else None,
             "before_json": str(before_csv_path.with_suffix('.json')) if before_count else None,
@@ -74,7 +66,7 @@ def run(args: argparse.Namespace) -> int:
         }
         ctx.set_revert_capabilities()
         ctx.update_phase("pre_snapshot",
-            status="complete" if before_count else "failed",
+            status="failed" if not before_count else "partial" if before_count < len(record_ids) else "complete",
             duration_seconds=round(time.monotonic() - t0, 2),
         )
         ctx.save()
@@ -172,12 +164,17 @@ def _bulk_query_before(
         code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=180)
         if code != 0:
             return 0  # fail-closed
-        try:
-            data = json.loads(stdout)
-            chunk_records = data.get("result", {}).get("records", [])
-        except json.JSONDecodeError:
+        chunk_records = _bulk_csv.query_records(stdout)
+        if chunk_records is None:
             return 0
-        all_records.extend(chunk_records)
+        # Count each requested record once. The caller compares the count with the
+        # input: production stops when it is short, a sandbox keeps what was found.
+        wanted = {rid[:15] for rid in chunk}
+        found = {}
+        for row in chunk_records:
+            if isinstance(row.get("Id"), str) and row["Id"][:15] in wanted:
+                found.setdefault(row["Id"][:15], row)
+        all_records.extend(found.values())
     if not all_records:
         return 0
     return len(all_records) if _bulk_csv.write_capture(out_path, fields, all_records) else 0

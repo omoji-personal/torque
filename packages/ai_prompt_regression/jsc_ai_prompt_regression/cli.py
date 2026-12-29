@@ -5,12 +5,11 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
-import math
 import sys
 from pathlib import Path
 
 from jsc_common.workspace import external_ai_disabled
-from .contracts import parse_target_spec_yaml, validate_against_spec
+from .contracts import parse_targets, strict_json, validate_against_spec
 from .harness import (
     DEFAULT_TIMEOUT_S,
     gemini_models,
@@ -22,45 +21,15 @@ from .harness import (
 
 
 def _read_json(path):
-    """A single JSON document. Do not accept duplicate keys or non-finite constants."""
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError
-        return result
-
-    def invalid(_):
-        raise ValueError
-
-    def finite(value):
-        number = float(value)
-        if not math.isfinite(number):
-            raise ValueError
-        return number
-
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique,
-                      parse_constant=invalid, parse_float=finite)
+    return strict_json(Path(path).read_text(encoding="utf-8-sig"))
 
 
 def cmd_check_output(args: argparse.Namespace) -> int:
     """Apply the replay shape checks to an existing response with no provider or workspace."""
     try:
         data = _read_json(args.spec)
-        rows = data.get("specs", [data]) if isinstance(data, dict) else data
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise ValueError
-        for row in rows:
-            name = row.get("target_name", row.get("Target_Name__c"))
-            paths = row.get("field_paths", row.get("Field_Paths__c", []))
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError
-            if row.get("mode", row.get("Mode__c")) == "Fields" and not isinstance(paths, str):
-                if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-                    raise ValueError
-        specs = [parse_target_spec_yaml(row) for row in rows]
+        specs = parse_targets(data)
         active = sum(s.active for s in specs)
-        if not active:
-            raise ValueError
     except (OSError, ValueError, TypeError, AttributeError, LookupError, RecursionError, OverflowError):
         print("Provide a readable JSON target specification with at least one active target.", file=sys.stderr)
         return 2

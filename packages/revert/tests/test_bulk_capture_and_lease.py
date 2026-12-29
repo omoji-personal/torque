@@ -107,6 +107,7 @@ def test_default_bulk_delete_reaches_dml_with_a_maintained_lease(tmp_path, monke
     assert manifest['payload']['before_json']
     assert common._ACTIVE_WRAPPER.get() is None
     assert not list((tmp_path/'client').rglob('.org_lock.json'))
+    assert not org_sequence.org_lock_path(org().org_id_short).exists()
     assert sum(call[1:4] == ['data','delete','bulk'] for call in calls) == 1
 
 

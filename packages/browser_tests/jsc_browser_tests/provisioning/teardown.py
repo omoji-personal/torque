@@ -29,6 +29,23 @@ def topo_order(registry: dict | None = None) -> list[str]:
     return list(reversed(order))
 
 
+def carrier_scope(registry):
+    """Return the name checks and their limits for a client registry."""
+    carriers = [api for api, entry in registry.items() if entry.test_record_carrier]
+    children = [api for api in carriers if registry[api].parent_join_field]
+    gap = ("A name prefix cannot verify child records linked through a parent. Check cleanup for "
+           + ", ".join(children) + ".") if children else ""
+    return carriers, gap
+
+
+class MissingCount(ValueError):
+    """Other objects may still have observed survivors."""
+
+    def __init__(self, objects, survivors):
+        super().__init__("No valid cleanup count for " + ", ".join(objects) + ".")
+        self.survivors = survivors
+
+
 def verify_zero_leak(sf, runid: str, objects: list[str]) -> dict[str, int]:
     """Count TEST-<runid> survivors WITH ALL ROWS (sees recycle bin). Returns {obj: count>0}.
 
@@ -38,11 +55,17 @@ def verify_zero_leak(sf, runid: str, objects: list[str]) -> dict[str, int]:
     # live phase — track for live cert.
     """
     leaks = {}
+    missing = []
     for obj in objects:
         rows = sf.query(
             f"SELECT COUNT(Id) c FROM {obj} WHERE Name LIKE '{runid}-%'", all_rows=True,
         )
-        count = rows[0].get("c", 0) if rows else 0
-        if count:
+        row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+        count = row.get("c") if isinstance(row, dict) else None
+        if type(count) is not int or count < 0:
+            missing.append(obj)
+        elif count:
             leaks[obj] = count
+    if missing:
+        raise MissingCount(missing, leaks)
     return leaks

@@ -20,7 +20,7 @@ def _manifest_members(path: Path) -> list[str]:
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             return []
         root = ET.fromstring(path.read_bytes())
-    except (OSError, ET.ParseError, ValueError):
+    except (OSError, ET.ParseError, ValueError, LookupError):
         return []
     return [el.text or "" for el in root.iter() if el.tag.split("}")[-1] == "members"]
 

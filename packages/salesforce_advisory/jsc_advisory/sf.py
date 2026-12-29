@@ -144,7 +144,13 @@ def records(result: dict) -> list[dict]:
     rows = result.get("records")
     if not isinstance(rows, list):
         raise Unknown("Salesforce query result omitted its records list")
-    return [row for row in rows if isinstance(row, dict)]
+    if result.get("done", True) is not True or result.get("nextRecordsUrl"):
+        raise Unknown("Salesforce query returned only part of the result")
+    if "totalSize" in result and total_size(result) != len(rows):
+        raise Unknown("Salesforce query count differs from the records returned")
+    if any(not isinstance(row, dict) for row in rows):
+        raise Unknown("Salesforce query returned an unreadable record")
+    return rows
 
 
 def total_size(result: dict) -> int:

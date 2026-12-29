@@ -136,7 +136,7 @@ def list_changes(workspace: str | Path, client: str, *, engagement_kind: str = "
                 raise
             reason = str(exc) if (p / "change.json").exists() else "the change folder has no change.json"
             problems.append(ws.record_problem(directory.parent, p / "change.json", reason))
-    return sorted(records, key=lambda c: (c["created_at"], c["id"]), reverse=True)
+    return sorted(records, key=lambda c: (datetime.fromisoformat(c["created_at"]), c["id"]), reverse=True)
 
 
 def _capture_file(root: Path, source: str | Path) -> dict:

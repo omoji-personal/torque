@@ -233,16 +233,22 @@ def cmd_suite_run(args: argparse.Namespace) -> int:
 def cmd_suite_teardown(args: argparse.Namespace) -> int:
     """Best-effort leak report: count TEST-<runid> survivors across carrier objects."""
     from .sf_client import SfClient
-    from .provisioning.teardown import verify_zero_leak
+    from .provisioning.teardown import MissingCount, carrier_scope, verify_zero_leak
     from .provisioning.object_registry import load_registry
     sf = SfClient(args.target_org)
-    objs = [api for api, e in load_registry().items() if e.test_record_carrier]
+    objs, gap = carrier_scope(load_registry())
     if not objs:
         print("Cleanup NOT_CHECKED: no test-record carriers are configured", file=sys.stderr)
         return 4
-    leaks = verify_zero_leak(sf, args.runid, objs)
+    try:
+        leaks = verify_zero_leak(sf, args.runid, objs)
+    except MissingCount as exc:
+        leaks = exc.survivors
+        gap = f"{gap} {exc}".strip()
     print(f"leaks: {redact(leaks)}")
-    return 0 if not leaks else 4
+    if gap:
+        print(f"Cleanup NOT_CHECKED: {gap}", file=sys.stderr)
+    return 4 if leaks or gap else 0
 
 
 def cmd_suite_selftest(args: argparse.Namespace) -> int:
@@ -263,9 +269,13 @@ def cmd_suite_selftest(args: argparse.Namespace) -> int:
     timeout_s = int(os.environ.get("JSC_BROWSER_SELFTEST_TIMEOUT_S", "300"))
     for t in sorted(tests_dir.glob("test_*.py")):
         try:
+            command = [sys.executable]
+            if t.name != "test_browser_tests.py":  # the standalone fixture script has its own main()
+                command += ["-m", "pytest", "-q"]
+            paths = [str(tests_dir.parent), os.environ.get("PYTHONPATH", "")]
             rc = subprocess.run(
-                [sys.executable, str(t)],
-                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+                [*command, str(t)],
+                env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, paths))},
                 timeout=timeout_s,
             ).returncode
         except subprocess.TimeoutExpired:

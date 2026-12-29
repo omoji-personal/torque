@@ -73,6 +73,9 @@ def run(args: argparse.Namespace) -> int:
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd)
         duration = round(time.monotonic() - t0, 2)
         c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
+        interrupted = c.interrupted_record(ctx, exit_code, stderr, duration)
+        if interrupted is not None:
+            return interrupted
 
         data = c.parse_sf_json_safely(stdout)
         result = data.get("result") if isinstance(data, dict) else None
@@ -107,6 +110,8 @@ def run(args: argparse.Namespace) -> int:
                 return c.EXIT_SUCCEEDED_PARTIAL
         return code
 
+    except (KeyboardInterrupt, c.RecordReadInterrupted):
+        return c.interrupted_record(ctx)
     finally:
         ctx.release_lock()
 
@@ -140,7 +145,8 @@ def _query_record(target_org: str, sobject: str, record_id: str) -> dict | None:
            "--target-org", target_org,
            "--sobject", sobject,
            "--record-id", record_id, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=30)
+    code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=30)
+    c.check_record_read(code, stderr)
     if code != 0:
         return None
     try:

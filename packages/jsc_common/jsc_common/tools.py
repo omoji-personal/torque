@@ -33,8 +33,24 @@ _PLAIN = frozenset(string.ascii_letters + string.digits + "#$*+-./:?@\\_")
 
 
 def _folders(env) -> list[str]:
-    path = (os.environ if env is None else env).get("PATH") or ""
+    source = os.environ if env is None else env
+    path = next((v for k, v in source.items() if k.upper() == "PATH"), "") or ""
     return [folder for folder in path.split(os.pathsep) if folder and os.path.isabs(folder)]
+
+
+def _native_file(name: str, folders: list[str]) -> str | None:
+    if os.path.dirname(name):
+        return None
+    extension = os.path.splitext(name)[1].lower()
+    if extension and extension not in (".exe", ".com"):
+        return None
+    suffixes = ("",) if extension else (".exe", ".com")
+    for folder in folders:
+        for suffix in suffixes:
+            candidate = os.path.join(folder, name + suffix)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
 
 
 def _batch_file(argv, env, windows: bool) -> str | None:
@@ -49,7 +65,7 @@ def _batch_file(argv, env, windows: bool) -> str | None:
     if os.path.splitext(name)[1]:
         return next((candidate for candidate in (os.path.join(folder, name) for folder in folders)
                      if name.lower().endswith(_BATCH) and os.path.isfile(candidate)), None)
-    if any(os.path.isfile(os.path.join(folder, name + suffix)) for folder in folders for suffix in (".exe", ".com")):
+    if _native_file(name, folders):
         return None
     for folder in folders:
         for suffix in _BATCH:
@@ -129,7 +145,18 @@ def command(argv, env=None, *, windows: bool = os.name == "nt"):
 
 def run(argv, **options):
     """`subprocess.run` for a command whose first word may be a Windows batch file."""
-    line, extra = command(argv, options.get("env"))
-    if os.name == "nt" and (options.get("text") or options.get("universal_newlines")) and "encoding" not in options:
+    env = options.get("env")
+    # Windows does not use the child's PATH to resolve an unqualified program.
+    if os.name == "nt" and argv and not options.get("executable"):
+        native = _native_file(os.fspath(argv[0]), _folders(env))
+    else:
+        native = None
+    if native:
+        line, extra = argv, {}
+        options["executable"] = native
+    else:
+        line, extra = command(argv, env)
+    text_mode = options.get("text") or options.get("universal_newlines") or options.get("errors")
+    if os.name == "nt" and text_mode and options.get("encoding") is None:
         options = {**options, "encoding": "utf-8"}
     return subprocess.run(line, **extra, **options)

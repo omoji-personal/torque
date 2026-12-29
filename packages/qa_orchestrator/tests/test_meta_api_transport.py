@@ -54,6 +54,7 @@ class MetaApiTransportTests(unittest.TestCase):
             result = dispatch()
         self.assertEqual(result.status, "ERROR")
         self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][1:4], ["api", "request", "rest"])
 
     def test_http_success_and_nested_failed_is_fail_even_with_exit_zero(self):
         report = deploy_result(status="Failed", done=True, success=False)

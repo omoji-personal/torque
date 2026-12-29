@@ -97,7 +97,7 @@ def _validation_rules(client: SfClient, req: ImpactRequest) -> list[str]:
     return [row["ValidationName"] for row in rows if row.get("Active")]
 
 
-def _workflow_rules(client: SfClient, req: ImpactRequest) -> list[str]:
+def _workflow_rules(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[str]:
     if req.operation == "delete":
         return []
     rows = records(client.query(
@@ -107,6 +107,7 @@ def _workflow_rules(client: SfClient, req: ImpactRequest) -> list[str]:
     ))
     out: list[str] = []
     if len(rows) > 25:
+        unknowns.append("More than 25 workflow rules need checking")
         out.append(
             f"({len(rows) - 25} further workflow rule(s) UNDETERMINED — cap reached)"
         )
@@ -117,15 +118,18 @@ def _workflow_rules(client: SfClient, req: ImpactRequest) -> list[str]:
                 f"SELECT Metadata FROM WorkflowRule WHERE Id = '{row['Id']}'",
                 tooling=True,
             ))
-            metadata = metadata_rows[0].get("Metadata") if metadata_rows else None
-            if isinstance(metadata, dict) and metadata.get("active"):
+            metadata = metadata_rows[0].get("Metadata") if len(metadata_rows) == 1 else None
+            if not isinstance(metadata, dict) or not isinstance(metadata.get("active"), bool):
+                raise Unknown("Missing active state")
+            if metadata["active"]:
                 out.append(row["Name"])
         except Unknown:
             out.append(f"{row['Name']} (active state UNDETERMINED)")
+            unknowns.append(out[-1])
     return out
 
 
-def _rollups(client: SfClient, req: ImpactRequest) -> list[str]:
+def _rollups(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[str]:
     description = client.describe(req.target_org, req.sobject)
     parents: list[str] = []
     for field in description.get("fields") or []:
@@ -135,6 +139,7 @@ def _rollups(client: SfClient, req: ImpactRequest) -> list[str]:
                     parents.append(parent)
     out: list[str] = []
     if len(parents) > 12:
+        unknowns.append("More than 12 parent objects need checking")
         out.append(
             f"({len(parents) - 12} further parent object(s) UNDETERMINED — cap reached)"
         )
@@ -143,6 +148,7 @@ def _rollups(client: SfClient, req: ImpactRequest) -> list[str]:
             parent_description = client.describe(req.target_org, parent)
         except Unknown:
             out.append(f"{parent}.* (UNDETERMINED — describe failed)")
+            unknowns.append(out[-1])
             continue
         for field in parent_description.get("fields") or []:
             if field.get("type") == "summary":
@@ -150,6 +156,7 @@ def _rollups(client: SfClient, req: ImpactRequest) -> list[str]:
                     f"{parent}.{field.get('name')} "
                     "(candidate; summarized relationship UNDETERMINED)"
                 )
+                unknowns.append(out[-1])
     return out
 
 
@@ -161,10 +168,15 @@ def _delete_relationships(client: SfClient, req: ImpactRequest) -> dict:
     lookups: list[tuple[str, str]] = []
     restrictions: list[tuple[str, str]] = []
     views: list[str] = []
-    for relation in description.get("childRelationships") or []:
+    relationships = description.get("childRelationships")
+    if not isinstance(relationships, list):
+        raise Unknown("Object description omitted the child relationships list")
+    for relation in relationships:
+        if not isinstance(relation, dict):
+            raise Unknown("Object description has an unreadable child relationship")
         child, field = relation.get("childSObject"), relation.get("field")
         if not child or not field:
-            continue
+            raise Unknown("A child relationship has no object or field name")
         if child in _NON_QUERYABLE_VIEWS:
             if child not in views:
                 views.append(child)
@@ -248,9 +260,9 @@ def build_impact(client: SfClient, req: ImpactRequest) -> dict:
     report: dict = {}
     unknowns: list[str] = []
 
-    def part(name: str, fn) -> None:
+    def part(name: str, fn, *args) -> None:
         try:
-            report[name] = fn(client, req)
+            report[name] = fn(client, req, *args)
         except Unknown as exc:
             report[name] = None
             unknowns.append(f"{name}: {exc}")
@@ -259,8 +271,8 @@ def build_impact(client: SfClient, req: ImpactRequest) -> dict:
     part("triggers", _triggers)
     part("flows", _flows)
     part("validation_rules", _validation_rules)
-    part("workflow_rules", _workflow_rules)
-    part("rollups", _rollups)
+    part("workflow_rules", _workflow_rules, unknowns)
+    part("rollups", _rollups, unknowns)
     if req.operation == "delete" and report.get("scope") == 0:
         report["delete_relationships"] = {
             "state": "empty-scope", "cascades": [], "lookup_orphans": [],
@@ -275,15 +287,9 @@ def build_impact(client: SfClient, req: ImpactRequest) -> dict:
     else:
         part("delete_relationships", _delete_relationships)
 
-    rendered_unknowns = []
-    for value in report.values():
-        if "UNDETERMINED" in str(value):
-            rendered_unknowns.append(str(value))
     relationships = report.get("delete_relationships")
     if isinstance(relationships, dict):
         unknowns.extend(relationships.get("undetermined") or [])
-    if rendered_unknowns:
-        unknowns.append("one or more returned items explicitly remain UNDETERMINED")
 
     report.update({
         "advisory": True,

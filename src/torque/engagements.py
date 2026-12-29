@@ -52,7 +52,7 @@ def ensure_private_rule(root: Path) -> None:
     lines = [line.strip() for line in text.splitlines()]
     if "*" in lines or PRIVATE_RULE in lines:
         return
-    ws._atomic_replace_text(ignore, text.rstrip("\n") + "\n" + PRIVATE_RULE + "\n")
+    ws._append_ignore(ignore, [PRIVATE_RULE])
 
 
 def add_initiative(workspace: str | Path, name: str, owner: str | None = None) -> Path:

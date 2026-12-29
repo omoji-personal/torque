@@ -272,6 +272,14 @@ def walk(root: str):
 
 
 def bundles(root: str) -> list[Component]:
+    if os.path.isfile(root):
+        for folder in Path(root).parents:
+            if folder.name in SKIP_DIRS:
+                break
+            kind = BUNDLE_TYPES.get(folder.parent.name.lower())
+            if kind:
+                return [Component(kind, folder.name, str(folder))]
+        return []
     out = []
     if not os.path.isdir(root):
         return out

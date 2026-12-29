@@ -52,6 +52,8 @@ def test_evidence_is_captured_then_changed_or_missing_copy_is_visible(firm, tmp_
     assert copied.read_text(encoding="utf-8") == 'Captured once'
     original.write_text('Changed at original source', encoding="utf-8")
     assert changes.get_change(firm, 'Alpha', item['id'])['events'][0]['evidence_integrity'] == 'matches_capture'
+    copied.write_text('Captured ONCE', encoding="utf-8")
+    assert changes.get_change(firm, 'Alpha', item['id'])['events'][0]['evidence_integrity'] == 'changed'
     copied.write_text('Tampered copied evidence', encoding="utf-8")
     data = changes.get_change(firm, 'Alpha', item['id'])
     assert data['events'][0]['evidence_integrity'] == 'changed'

@@ -249,6 +249,13 @@ def launch(workspace, client, extra: list[str], execvp=os.execvp, presence=None,
         if delegated:
             raise Refusal("consent-unusable", "consent is not usable: " + "; ".join(problems))
         raise ws.WorkspaceError("consent is not usable: " + "; ".join(problems))
+    # Before the record: a refused start uses up no launch binding.
+    from . import hook_check
+    ungated = hook_check.problem(root, target, extra)
+    if ungated:
+        if delegated:
+            raise Refusal("hook-not-working", ungated)
+        raise ws.WorkspaceError(ungated)
     record = (launches.claim_binding(root, client, binding, env=env, ancestors=ancestors, host=target.key)
               if delegated else launches.write_launch_record(root, client, "human", host=target.key))
     os.environ["TORQUE_CLIENT"] = client_config["slug"]
@@ -542,7 +549,16 @@ def _permissions(p) -> int:
         path = permissions.write_settings(p.workspace, profile=profile, with_hooks=p.with_hooks,
                                           delegated=p.delegated, model_id=p.model_id, hook_python=p.hook_python)
         print(f"Wrote the connected-mode permission rules to {path}")
-        return 0
+        if not p.with_hooks:
+            return 0
+        from . import cli, hook_check
+        row = hook_check.wire_antigravity(ws.load_workspace(p.workspace)[0], p.hook_python or sys.executable,
+                                          agent_readable=p.delegated or p.unattended)
+        for line in cli._hook_lines([row], "connected"):
+            print(line)
+        # Without it no session starts under Antigravity; under Claude Code it is not needed.
+        needed = hosts.for_workspace(ws.load_workspace(p.workspace)[1]) is hosts.ANTIGRAVITY
+        return 3 if row["status"] == "failed" and needed else 0
     _print({"permissions": permissions.generate(profile)})
     return 0
 
@@ -609,18 +625,22 @@ def run_consent(p) -> int:
         item = consent.suspend(p.workspace, p.client)
     else:
         item = consent.load_consent(p.workspace, p.client)
-        if item is None:
-            print("No consent record for this client.")
-            return 0
+    problems = consent.consent_problems(item, client=ws.slug_for(p.client))
     if getattr(p, "json", False):
-        _print(item)
+        _print({**(item or {}), "problems": problems} if action == "show" else item)
         return 0
-    problems = consent.consent_problems(item)
-    print(f"Consent for {item['client']}: {item['status']}; agreed on {item['agreed_on']}.")
-    print("Orgs: " + ", ".join(f"{o['alias']} ({o['kind']}, {o['org_id_18']})" for o in item["approved_orgs"]))
-    print("Data: " + ", ".join(item["data_allowed"]))
-    for org in item["approved_orgs"]:
-        if isinstance(org, dict) and isinstance(org.get("extra_data"), list) and org["extra_data"]:
+    if item is None:
+        print("No consent record for this client.")
+        return 0
+    # A record somebody edited by hand can hold anything: show what can be read, then the problems.
+    orgs, data = item.get("approved_orgs"), item.get("data_allowed")
+    orgs = [org for org in orgs if isinstance(org, dict)] if isinstance(orgs, list) else []
+    print(f"Consent for {item.get('client')}: {item.get('status')}; agreed on {item.get('agreed_on')}.")
+    print("Orgs: " + (", ".join(f"{o.get('alias')} ({o.get('kind')}, {o.get('org_id_18')})" for o in orgs)
+                      or "none that can be read"))
+    print("Data: " + (", ".join(map(str, data)) if isinstance(data, list) else "none that can be read"))
+    for org in orgs:
+        if isinstance(org.get("extra_data"), list) and org["extra_data"]:
             print(f"{org.get('alias')}: also " + ", ".join(map(str, org["extra_data"])))
     print("Usable for connected work." if not problems else "Not usable: " + "; ".join(problems))
     return 0

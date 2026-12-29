@@ -8,7 +8,6 @@ pre-state for forensic record only.
 from __future__ import annotations
 
 import argparse
-import json
 import time
 
 from . import _common as c
@@ -32,16 +31,16 @@ def run(args: argparse.Namespace) -> int:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
         # Pre: list installed packages BEFORE uninstall
-        before_packages = _list_installed(args.target_org)
+        before_packages = c.installed_packages(args.target_org)
         ctx.manifest["payload"] = {
             "package": package,
-            "before_installed_count": len(before_packages),
-            "before_installed_packages": before_packages[:20],
-            "after_installed_count": 0,
-            "uninstalled": [],
+            "before_installed_count": len(before_packages) if before_packages is not None else None,
+            "before_installed_packages": before_packages[:20] if before_packages is not None else None,
+            "after_installed_count": None,
+            "uninstalled": None,
         }
         ctx.set_revert_capabilities()  # always False
-        ctx.update_phase("pre_snapshot", status="complete",
+        ctx.update_phase("pre_snapshot", status="complete" if before_packages is not None else "failed",
             duration_seconds=round(time.monotonic() - t0, 2))
         ctx.save()
 
@@ -60,24 +59,7 @@ def run(args: argparse.Namespace) -> int:
         duration = round(time.monotonic() - t0, 2)
         (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
 
-        # Codex-R2-P1-01: parse request status; enqueue on IN_PROGRESS/UNKNOWN
-        request_id = None
-        request_status = None
-        try:
-            jdata = json.loads(stdout)
-            request_id = jdata.get("result", {}).get("Id") or jdata.get("result", {}).get("id")
-            request_status = jdata.get("result", {}).get("Status") or jdata.get("result", {}).get("status")
-        except json.JSONDecodeError:
-            pass
-
-        if exit_code == 0 and request_status == "Success":
-            snapshot_status = "complete"
-        elif request_status in ("InProgress", "Queued"):
-            snapshot_status = "pending_finalize_required"
-        elif exit_code == 0:
-            snapshot_status = "complete"
-        else:
-            snapshot_status = "failed"
+        request_id, request_status, snapshot_status = c.package_request(stdout, exit_code)
         ctx.manifest["snapshot_status"] = snapshot_status
         ctx.manifest["payload"]["uninstall_request_id"] = request_id
         ctx.manifest["payload"]["uninstall_request_status"] = request_status
@@ -89,27 +71,16 @@ def run(args: argparse.Namespace) -> int:
 
         # Post: diff installed packages
         t0 = time.monotonic()
-        after_packages = _list_installed(args.target_org)
-        after_ids = {p.get("SubscriberPackageId") or p.get("Id") for p in after_packages}
-        removed = [p for p in before_packages
-                   if (p.get("SubscriberPackageId") or p.get("Id")) not in after_ids]
-        ctx.manifest["payload"]["after_installed_count"] = len(after_packages)
-        ctx.manifest["payload"]["uninstalled"] = removed[:10]
-        ctx.update_phase("post_finalize", status="complete",
+        after_packages = c.installed_packages(args.target_org)
+        payload = ctx.manifest["payload"]
+        if after_packages is not None:
+            payload["after_installed_count"] = len(after_packages)
+        payload["uninstalled"] = c.package_difference(before_packages, after_packages)
+        ctx.update_phase("post_finalize", status="complete" if after_packages is not None else "failed",
             duration_seconds=round(time.monotonic() - t0, 2))
+        if snapshot_status == "complete" and payload["uninstalled"] is None:
+            return c.finish_record_capture(ctx, snapshot_status, before_ok=before_packages is not None, after_ok=False)
         ctx.save()
-        return c.EXIT_SUCCESS if exit_code == 0 else c.EXIT_UNDERLYING_FAILED
+        return c._outcome_exit(snapshot_status)
     finally:
         ctx.release_lock()
-
-
-def _list_installed(target_org: str) -> list[dict]:
-    cmd = ["sf", "package", "installed", "list",
-           "--target-org", target_org, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=60)
-    if code != 0:
-        return []
-    try:
-        return json.loads(stdout).get("result", [])
-    except json.JSONDecodeError:
-        return []

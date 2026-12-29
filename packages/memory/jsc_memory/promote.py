@@ -14,14 +14,14 @@ from pathlib import Path
 import re
 
 from . import lesson as record
-from . import recall, review, scrubber, storage
+from . import feedback, recall, review, scrubber, storage
 from .intake import Refused, shipped_ids
 from .lesson import Lesson, LessonError
 from .storage import Scopes
 
 TARGETS = ("firm", "platform", "rule", "skill", "recipe", "check")
 _FENCE = "~~~~"
-_BLOCK = re.compile(r"^~~~~lesson[ \t]*\n(.*?)\n~~~~[ \t]*$", re.S | re.M)
+_BLOCK = re.compile(r"^~~~~lesson[ \t]*\n(.*)\n~~~~[ \t]*$", re.S | re.M)
 _DESTINATION = {
     "firm": "this workspace's firm lessons (`lessons/`), shown for every client and initiative",
     "platform": "the `lessons/` folder of the Torque repository, through a pull request (it then ships to everyone)",
@@ -187,6 +187,8 @@ def apply(scopes: Scopes, proposal: str) -> dict:
     source = storage.resolve(storage.load(scopes, only=scopes.kind), source_id)
     if f"firm:{copy.id}" in source.promoted_to:
         return {"firm": copy.id, "source": source.id, "status": "already applied", "path": None}
+    if feedback.tally_of(scopes, source).stale_mark:
+        raise LessonError(f"{source.id} is marked stale. Verify or restore it before promotion.")
     if source.state != "active" or record.unbacked_active(source):
         state = "marked active without a basis" if source.state == "active" else source.state
         raise LessonError(f"{source.id} is {state} now, and only an active lesson is promoted. Look at it "

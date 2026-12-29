@@ -57,10 +57,12 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Prepared a field change", destination.read_text(encoding="utf-8"))
         self.assertIn("user-reported", destination.read_text(encoding="utf-8"))
+        previous = destination.read_bytes()
         # Run again, the export Torque wrote is replaced; the previous one is kept as .bak.
         code, _, _ = self.run_cli("handoff", *self.context_args(), "--output", str(destination))
         self.assertEqual(code, 0)
         self.assertTrue((destination.parent / "handoff.md.bak").is_file())
+        self.assertEqual((destination.parent / "handoff.md.bak").read_bytes(), previous)
 
     def test_session_show_does_not_read_another_client_entry(self):
         entry = ws.add_session(self.root, "Beta", "Secret beta work")
@@ -332,7 +334,8 @@ class CliTests(unittest.TestCase):
         frames = [types.SimpleNamespace(id=str(i), timestamp_seconds=i, timestamp_display="sample",
                                         path=f"frame-{i}.jpg", diff_score=0) for i in range(2)]
         sample = types.SimpleNamespace(frames=frames, total_sampled=2, kept_by_diff=1, kept_by_min_interval=1,
-                                       dropped_static=0, scroll_collapsed=0, duration_seconds=5, processing_time_seconds=0)
+                                       kept_uncompared=0, dropped_static=0, scroll_collapsed=0, duration_seconds=5,
+                                       processing_time_seconds=0)
         with patch.object(meeting, "extract_frames", return_value=sample), \
                 patch.object(meeting.shutil, "which", return_value="fake"), patch.object(meeting.time, "sleep"), \
                 patch.object(meeting.subprocess, "run"), patch.object(meeting, "run_tool") as run_tool:
@@ -402,6 +405,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(output), json.loads(target.read_text(encoding="utf-8")))
         self.assertFalse(json.loads(output)["assessment"]["business_acceptance_independently_verified"])
+        check = json.loads(output)["events"][-1]
+        self.assertEqual((check["criterion"], check["result"], check["summary"]), ("AC1", "pass", "Operator observed saved value"))
         self.assertEqual(self.run_cli("change", "show", identifier, *self.context_args("Beta"))[0], 2)
 
     def test_demo_and_upgrade_cli_are_ready_without_any_org(self):

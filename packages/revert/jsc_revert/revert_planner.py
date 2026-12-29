@@ -34,10 +34,10 @@ def preview(snapshot_id: str, target_org: str) -> int:
 
     print(f"\n=== Revert preview for snapshot {snapshot_id} ===")
     print(f"  operation_type:        {m['operation_type']}")
-    print(f"  captured_at:           {m['captured_at']}")
+    print(f"  captured_at:           {m.get('captured_at') or '?'}")
     print(f"  org:                   {m['org']['alias']} ({m['org']['org_id_18']}, "
           f"type={org.detected_org_type}, IsSandbox={org.is_sandbox})")
-    print(f"  snapshot_status:       {m.get('snapshot_status')}")
+    print(f"  snapshot_status:       {m.get('snapshot_status') or '?'}")
     print(f"  parent_snapshot_id:    {m.get('parent_snapshot_id') or 'none'}")
     print(f"  invoking_intent:       {m.get('invoking_intent', {}).get('reason', '')}")
 
@@ -59,7 +59,7 @@ def preview(snapshot_id: str, target_org: str) -> int:
 
     print(f"\n  automatic_revertible:  {rc.get('automatic_revertible')}")
     if rc.get("manual_recovery_path"):
-        print(f"  manual_recovery_path:  {rc['manual_recovery_path'][:200]}...")
+        print(f"  manual_recovery_path:  {rc['manual_recovery_path']}")
     if rc.get("side_effects_warning"):
         print(f"  side_effects_warning:")
         for w in rc["side_effects_warning"]:

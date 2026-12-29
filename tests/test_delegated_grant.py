@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from delegated_helpers import (ACCOUNT, CLEAN, FAKE_OWNER, ME, MODEL, ORGS, WRITE, YES, as_agent, base_workspace,
-                               control_owner, delegated_grant, delegated_workspace, flow_request)
+                               control_owner, delegated_grant, delegated_workspace, flow_request,
+                               make_private)
 from torque import approval, changes, cli, consent, delegation, presence, workspace as ws
 from torque.presence import Presence
 
@@ -572,9 +573,10 @@ def test_gate_refuses_an_approval_outside_the_granted_layout(tmp_path, monkeypat
     record = delegated_grant(root, flow_request(root))
     config = ws.load_workspace(root)[1]
     elsewhere = tmp_path / "x" / "y" / "z"
-    elsewhere.mkdir(parents=True)
+    make_private(elsewhere)
     moved = elsewhere / f"{record['id']}.json"
     moved.write_text(granted_path(root, record).read_text())
+    moved.chmod(0o600)
     as_agent(monkeypatch)
     assert "layout" in approval._problem(record, moved, config, "acme", approval._epoch(record["granted_at"]))
 
@@ -634,7 +636,7 @@ def test_control_stat_is_call_scoped_not_a_global_mutation(tmp_path, monkeypatch
                            presence=YES, resolve=ORGS.get)
     consent.sign_off(root, "Acme", "Reviewer", presence=YES)
     for name in ("requests", "granted", "consumed", "denied"):
-        (root / "clients" / "acme" / "approvals" / name).mkdir(parents=True, exist_ok=True)
+        make_private(root / "clients" / "acme" / "approvals" / name)
     req = flow_request(root)
     real = approval._control_stat
 

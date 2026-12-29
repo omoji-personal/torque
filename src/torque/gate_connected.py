@@ -183,9 +183,10 @@ def _protected_reason(tool_name: str, tool_input: dict, cwd: Path, env) -> str:
     for text in [tool_input["command"]] if isinstance(tool_input.get("command"), str) else \
             list(gate._command_strings(tool_input)):
         for toks, _ in gate._segments_with_separators(gate._expand_home_in_command(text)):
+            programs = {gate._basename(tok) for tok in toks} & gate.WEB_READERS.keys()
             for tok in toks:
-                paths, _ = gate._token_paths(tok, cwd)
-                targets += paths
+                for part in (tok, *(file for program in programs for file in gate.sent_file(program, tok))):
+                    targets += gate._token_paths(part, cwd)[0]
     if any(gate._is_within(t, root) for t in targets for root in named):
         return "the Salesforce CLI's credentials, aliases, configuration and installation stay out of it"
     return ""

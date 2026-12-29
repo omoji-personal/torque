@@ -1140,3 +1140,187 @@
 {"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project | Where-Object { $_.Length -gt 5 } | Select-Object Name"}
 {"tool": "PowerShell", "folder": "", "command": "$map = \u0040{\n  one = 1\n  two = \"zwei\"\n  three = Get-Date\n}\n$map.one"}
 {"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project\\dist | Where-Object { $_.Extension -eq \".tmp\" } | Remove-Item"}
+{"tool": "Bash", "folder": "", "command": "=git status"}
+{"tool": "Bash", "folder": "", "command": "echo =sf org list"}
+{"tool": "Bash", "folder": "", "command": "cat > project/x <<'E'\n#!/usr/bin/env python3\nprint('hi')\nE\nchmod +x project/x && project/x"}
+{"tool": "Bash", "folder": "", "command": "printf '#!/usr/bin/env -S sf org list\n' > project/x && wc -l project/x"}
+{"tool": "Bash", "folder": "", "command": "curlie get https://example.org/a"}
+{"command": "du -a", "folder": "project"}
+{"command": "du -h .", "folder": "project"}
+{"command": "du -sh project"}
+{"command": "du -h project"}
+{"command": "du -sh ."}
+{"command": "du -d 1 -h"}
+{"command": "du --max-depth=1"}
+{"command": "gdu -sh project"}
+{"command": "eza -la"}
+{"command": "eza --tree", "folder": "project"}
+{"command": "eza --tree project"}
+{"command": "lsd --tree", "folder": "project"}
+{"command": "gsort a.txt", "folder": "project"}
+{"command": "gcat ok.diff", "folder": "project"}
+{"command": "gcat ok.diff", "folder": "project", "tool": "PowerShell"}
+{"command": "gfind . -name '*.py'", "folder": "project"}
+{"command": "ggrep -rn x src", "folder": "project"}
+{"command": "fdfind py", "folder": "project"}
+{"command": "gtimeout 60 python3 -m pytest", "folder": "project"}
+{"command": "vim +10 src/a.py", "folder": "project"}
+{"command": "vim -c '%s/a/b/g' -c 'wq!' src/a.py", "folder": "project"}
+{"command": "vim +12 'my notes.txt'", "folder": "project"}
+{"command": "vim -c 'w !wc -l' src/a.py", "folder": "project"}
+{"command": "robocopy src out /MIR", "folder": "project", "tool": "PowerShell"}
+{"command": "robocopy src out /E /R:1 /W:1", "folder": "project", "tool": "PowerShell"}
+{"command": "Get-Process | where { $_.CPU -gt 1 }", "tool": "PowerShell"}
+{"command": "where.exe git", "folder": "project", "tool": "PowerShell"}
+{"command": "where git", "folder": "project"}
+{"command": "where.exe /R . *.py", "folder": "project", "tool": "PowerShell"}
+{"command": "grep where src/a.py", "folder": "project"}
+{"command": "python3 -c 'print(\"%x\" % 5)'", "folder": "project"}
+{"command": "python3 -c 'a = 7 %x[0]'", "folder": "project"}
+{"command": "python3 -c 'import sh; print(sh.ls(\"src\"))'", "folder": "project"}
+{"command": "ruby -e 'puts %x[git status]'", "folder": "project"}
+{"command": "case \"$x\" in *.md|*) echo hi;; ?) echo;; esac"}
+{"command": "case x in a) echo a;; *) echo b;; esac"}
+{"command": "http PATCH https://api.example.com/x", "folder": "project"}
+{"command": "xh patch https://api.example.com/x", "folder": "project"}
+{"command": "http GET https://api.example.com/x", "folder": "project"}
+{"command": "gmake", "folder": "project"}
+{"command": "glab mr list", "folder": "project"}
+{"command": "vi src/a.py", "folder": "project"}
+{"command": "nvim --headless +qa", "folder": "project"}
+{"command": "nvim -d src/a.py src/b.py", "folder": "project"}
+{"command": "case x in a) echo a;; ?|*) echo b;; esac"}
+{"command": "python3 -c \"import os; print(list(os.walk('.')))\"", "folder": "project"}
+{"command": "python3 -c \"import os; print(list(os.walk('project')))\""}
+{"command": "python3 -c \"from pathlib import Path; print(list(Path('src').rglob('*.py')))\"", "folder": "project"}
+{"command": "python3 -c \"import glob; print(glob.glob('project/**/*.py', recursive=True))\""}
+{"command": "python3 -c \"import shutil; shutil.copytree('src', '/tmp/x')\"", "folder": "project"}
+{"command": "python3 - <<'E'\nfrom pathlib import Path\nfor p in Path('src').rglob('*.py'):\n    p.write_text(p.read_text())\nE", "folder": "project"}
+{"command": "python3 -c 'import re; print(re.sub(\"a\", \"b\", \"c\"))'", "folder": "project"}
+{"command": "python3 -c 'print(\"see https://acme.my.salesforce.com\")'", "folder": "project"}
+{"command": "python3 -c 'import requests; print(requests.get(\"https://api.example.com/x\").text)'", "folder": "project"}
+{"command": "python3 -c 'import requests; print(requests.get(\"https://developer.salesforce.com/docs\").status_code)'", "folder": "project"}
+{"command": "open https://help.salesforce.com/s/x", "folder": "project"}
+{"command": "open src/a.py", "folder": "project"}
+{"command": "open .", "folder": "project"}
+{"command": "start .", "folder": "project", "tool": "PowerShell"}
+{"command": "start https://example.com", "folder": "project", "tool": "PowerShell"}
+{"command": "echo 'open https://acme.my.salesforce.com to sign in' >> notes.txt", "folder": "project"}
+{"command": "git commit -m 'open https://acme.my.salesforce.com'", "folder": "project"}
+{"command": "7z a x.7z src", "folder": "project"}
+{"command": "7z l x.7z", "folder": "project"}
+{"command": "ditto src /tmp/x", "folder": "project"}
+{"command": "cmd /c \"dir /b\"", "folder": "project"}
+{"command": "cmd //c ver", "folder": "project"}
+{"command": "python3 -c 'import simple_salesforce; print(simple_salesforce.__version__)'", "folder": "project"}
+{"command": "node -e 'const fs = require(\"fs\"); console.log(fs.readdirSync(\"src\", {recursive: true}))'", "folder": "project"}
+{"command": "node -e 'console.log(require(\"fs\").readdirSync(\".\"))'"}
+{"command": "python3 -c \"import glob; print(glob.glob('*/*.py'))\"", "folder": "project"}
+{"command": "cmd /c \"echo a^&b\"", "folder": "project", "tool": "PowerShell"}
+{"command": "python3 -c 'd = {}; d.update(walk=1); print(d)'", "folder": "project"}
+{"command": "python3 -m webbrowser https://example.com", "folder": "project"}
+{"command": "sqlite3 x.db 'select count(*) from clients'", "folder": "project"}
+{"command": "sqlite3 x.db 'insert into clients (a) values (1)'", "folder": "project"}
+{"command": "sqlite3 x.db 'create table clients (id int)'", "folder": "project"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport os\nfor r,d,f in os.walk(os.path.join(os.getcwd(),'docs')): print(r)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport os\nfor r,d,f in os.walk('docs'): print(r)\nE"}
+{"tool": "Bash", "folder": "", "command": "node -e \"const fs=require('fs'); console.log(fs.readdirSync(process.cwd()))\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"const fs=require('fs'); console.log(fs.readdirSync('docs',{recursive:true}))\""}
+{"tool": "Bash", "folder": "", "command": "/usr/bin/env -S 'ls docs'"}
+{"tool": "Bash", "folder": "", "command": "/usr/bin/env python3 --version"}
+{"tool": "Bash", "folder": "", "command": "genv -S 'node build.js'"}
+{"tool": "Bash", "folder": "", "command": "ls docs | gxargs wc -l"}
+{"tool": "Bash", "folder": "", "command": "ls docs | /usr/bin/xargs -n1 basename"}
+{"tool": "Bash", "folder": "", "command": "echo 'ls docs' | gxargs echo"}
+{"tool": "Bash", "folder": "", "command": "vim -c 'w! notes.md' x"}
+{"tool": "Bash", "folder": "", "command": "vim -c 'q!'"}
+{"tool": "Bash", "folder": "", "command": "vim -c 'silent! set nu | syntax on' x"}
+{"tool": "Bash", "folder": "", "command": "vim -c '%s/a/b!/g | wq!' x"}
+{"tool": "Bash", "folder": "", "command": "vim -c '!ls docs' x"}
+{"tool": "Bash", "folder": "", "command": "vim -c 'silent! !prettier --write x.md' x"}
+{"tool": "Bash", "folder": "", "command": "vim '+set nu!' x"}
+{"tool": "Bash", "folder": "", "command": "node -e \"require('https').get('https://registry.npmjs.org/jsforce')\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"const {get}=require('https'); get('https://example.com')\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"const h=require('node:http'); h.createServer().listen(3000)\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"console.log(require('jsforce').VERSION)\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"const {SfProject}=require('@salesforce/core'); SfProject.resolve().then(p=>console.log(p.getPath()))\""}
+{"tool": "Bash", "folder": "", "command": "node -e \"const {Connection}=require('pg'); new Connection()\""}
+{"tool": "Bash", "folder": "", "command": "npm view jsforce version"}
+{"tool": "Bash", "folder": "", "command": "npm install @salesforce/core"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'import simple_salesforce; print(simple_salesforce.__version__)'"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport glob\nprint(glob.glob('docs/**/*.md', recursive=True))\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport glob\nprint(glob.glob('*.md'))\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport glob\nprint(glob.glob('**/*.md', root_dir='docs', recursive=True))\nE"}
+{"tool": "Bash", "folder": "", "command": "ruby - <<'E'\nputs Dir.glob('docs/**/*.md')\nE"}
+{"tool": "Bash", "folder": "", "command": "ruby -e 'puts Dir.glob(\"*.md\")'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'import os; print(os.getcwd())'"}
+{"tool": "Bash", "folder": "project", "command": "http -f PATCH https://api.example.com/x f@src/a.py"}
+{"tool": "Bash", "folder": "project", "command": "http POST https://api.example.com/x email=pat@example.com"}
+{"tool": "Bash", "folder": "project", "command": "http https://pat@example.com/x"}
+{"tool": "Bash", "folder": "", "command": "http PATCH https://api.example.com/x name=Pat"}
+{"tool": "Bash", "folder": "", "command": "http POST https://api.example.com/x X-From:pat@example.com"}
+{"tool": "Bash", "folder": "project", "command": "7zz a x.7z src"}
+{"tool": "Bash", "folder": "project", "command": "7z a x.7z -r 'src/*.py'"}
+{"tool": "Bash", "folder": "", "command": "7za a x.7z docs"}
+{"tool": "Bash", "folder": "", "command": "7z l x.7z"}
+{"tool": "Bash", "folder": "project", "command": "7zz a x.7z"}
+{"tool": "PowerShell", "folder": "project", "command": "gc -LiteralPath:src\\a.py"}
+{"tool": "PowerShell", "folder": "", "command": "gci -Path:project -Recurse"}
+{"tool": "PowerShell", "folder": "project", "command": "Get-Content -TotalCount:5 README.md"}
+{"tool": "Bash", "folder": "", "command": "google-chrome https://example.com"}
+{"tool": "Bash", "folder": "", "command": "firefox https://developer.salesforce.com/docs"}
+{"tool": "Bash", "folder": "", "command": "'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --version"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nbase = Path.cwd() / 'project'\nfor p in base.rglob('*.cls'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nbase = Path('.') / 'project' / 'src'\nfor p in base.rglob('*.cls'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nbase = Path('.').joinpath('project')\nfor p in base.rglob('*.cls'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nfor p in Path('.').glob('project/**/*.cls'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nroot = Path.cwd().resolve() / 'project'\nfor p in root.rglob('*.cls'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "node -e \"const fs=require('fs'); console.log(fs.readdirSync('.')); fs.mkdirSync('project/out',{recursive:true})\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"from urllib.parse import urlparse; print(urlparse('https://acme.my.salesforce.com/x').netloc)\""}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nPath('project/src/api.py').write_text('''\nimport requests\nrequests.get(\"https://acme.my.salesforce.com\")\n''')\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport requests\n# see https://login.salesforce.com\nrequests.get('https://api.example.com')\nE"}
+{"tool": "Bash", "folder": "", "command": "node - <<'E'\n// see https://login.salesforce.com\nfetch('https://api.example.com')\nE"}
+{"tool": "Bash", "folder": "", "command": "du -hd1"}
+{"tool": "Bash", "folder": "", "command": "du -hd 1 ."}
+{"tool": "Bash", "folder": "", "command": "du -d1 -h"}
+{"tool": "Bash", "folder": "", "command": "du -d 0"}
+{"tool": "Bash", "folder": "", "command": "du -sh"}
+{"tool": "Bash", "folder": "", "command": "du -hd2 project"}
+{"tool": "Bash", "folder": "", "command": "vim -c 'set nu | wq!' x"}
+{"tool": "Bash", "folder": "", "command": "vim -c 'call system(\"ls docs\") | q!'"}
+{"tool": "Bash", "folder": "project", "command": "python3 -c \"import shutil; shutil.rmtree('out')\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import shutil; shutil.rmtree('project/out', ignore_errors=True)\""}
+{"tool": "Bash", "folder": "project", "command": "node -e \"require('fs').rmSync('node_modules',{recursive:true,force:true})\""}
+{"tool": "Bash", "folder": "project", "command": "ruby -e \"require 'fileutils'; FileUtils.rm_rf('out')\""}
+{"tool": "Bash", "folder": "", "command": "ruby -e \"require 'fileutils'; FileUtils.mkdir_p('project/out')\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import shutil; shutil.move('project/a','.')\""}
+{"tool": "Bash", "folder": "", "command": "python3 -c \"import os; os.rename('project/a','project/b')\""}
+{"tool": "Bash", "folder": "", "command": "open https://trust.salesforce.com"}
+{"tool": "Bash", "folder": "", "command": "open https://trust.salesforce.com/instances/NA1"}
+{"tool": "Bash", "folder": "", "command": "open https://ideas.salesforce.com/s/"}
+{"tool": "Bash", "folder": "", "command": "open https://status.salesforce.com"}
+{"tool": "Bash", "folder": "", "command": "node - <<'E'\nconst https=require('https'); console.log('https://login.salesforce.com')\nE"}
+{"tool": "Bash", "folder": "project", "command": "curl --data-urlencode x@src/a.py https://api.example.com"}
+{"tool": "Bash", "folder": "", "command": "curl --data-urlencode 'email=pat@example.com' https://api.example.com"}
+{"tool": "Bash", "folder": "", "command": "curl -u pat@example.com:secret https://api.example.com"}
+{"tool": "Bash", "folder": "", "command": "curl https://pat@example.com/x"}
+{"tool": "Bash", "folder": "project", "command": "python3 - <<'E'\nfrom shutil import rmtree\nrmtree('out')\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport shutil\nshutil.rmtree(path='project/out')\nE"}
+{"tool": "Bash", "folder": "", "command": "node - <<'E'\nconst fs=require('fs'); fs.rmdirSync('project/out',{recursive:true})\nE"}
+{"tool": "Bash", "folder": "project", "command": "ruby - <<'E'\ninclude FileUtils\nrm_rf 'out'\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nfor p in Path.cwd().joinpath('project').rglob('*.cls'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nfor p in Path('project').glob('*/*.cls'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nfor p in Path(__file__).parent.rglob('*.py'): print(p)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom urllib import parse\nprint(parse.urlparse('https://acme.my.salesforce.com').netloc)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport urllib\nprint(urllib.parse.quote('https://acme.my.salesforce.com'))\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport os\nfor r,d,f in os.walk(os.getcwd() + '/project'): print(f)\nE"}
+{"tool": "Bash", "folder": "", "command": "node - <<'E'\nconst fs=require('fs'); console.log(fs.readdirSync(process.cwd() + '/project', {recursive:true}))\nE"}
+{"tool": "Bash", "folder": "", "command": "node - <<'E'\nconst fs=require('fs'); console.log(fs.readdirSync('./' + 'project', {recursive:true}))\nE"}
+{"tool": "Bash", "folder": "", "command": "ruby - <<'E'\nputs Dir.glob('**/*.rb', base: 'project')\nE"}
+{"tool": "Bash", "folder": "", "command": "node - <<'E'\n// jsforce helper\nconst {Connection} = require('./db'); new Connection()\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport requests\ntext = '''\nSee https://acme.my.salesforce.com\n'''\nrequests.post('https://api.example.com', data=text)\nE"}
+{"tool": "Bash", "folder": "project", "command": "env - ls"}
+{"tool": "Bash", "folder": "project", "command": "env - cat README.md"}
+{"tool": "Bash", "folder": "project", "command": "env - -S 'ls src'"}
+{"tool": "Bash", "folder": "project", "command": "env - PATH=/usr/bin ls -la"}
+{"tool": "Bash", "folder": "project", "command": "echo - -S 'sf org list'"}

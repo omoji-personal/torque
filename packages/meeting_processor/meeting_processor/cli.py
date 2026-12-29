@@ -74,24 +74,41 @@ def main(argv: list[str] | None = None) -> int:
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
         output_dir = state_dir("meetings") / f"meeting-{ts}"
 
-    output_dir.mkdir(parents=True, exist_ok=True)
+    timeline_path = output_dir / "timeline.json"
+    meta_path = output_dir / "meta.json"
+    inputs = [video_path]
+    if args.transcript and Path(args.transcript).is_file():
+        inputs.append(Path(args.transcript))
+    frames_dir = output_dir / "frames"
+    outputs = [timeline_path, meta_path]
+    if frames_dir.is_dir():
+        outputs.extend(p for p in frames_dir.iterdir() if p.suffix.lower() == ".jpg")
+    if any(out.is_file() and out.samefile(src) for out in outputs for src in inputs):
+        print("Error: an output file is also an input. Choose a different --output folder.", file=sys.stderr)
+        return 1
 
     print(f"Processing {video_path.name}...")
     print(f"  Pass 1: sampling every {args.sample_interval}s")
     print(f"  Pass 2: adaptive diff filter (high={args.diff_high}, low={args.diff_low}, mid-gap={args.diff_mid_max_gap}s, min-interval={args.min_interval}s)")
 
-    result = extract_frames(
-        video_path=str(video_path),
-        output_dir=str(output_dir),
-        sample_interval=args.sample_interval,
-        diff_high=args.diff_high,
-        diff_low=args.diff_low,
-        diff_mid_max_gap=args.diff_mid_max_gap,
-        min_interval=args.min_interval,
-    )
+    try:
+        result = extract_frames(
+            video_path=str(video_path),
+            output_dir=str(output_dir),
+            sample_interval=args.sample_interval,
+            diff_high=args.diff_high,
+            diff_low=args.diff_low,
+            diff_mid_max_gap=args.diff_mid_max_gap,
+            min_interval=args.min_interval,
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        print(f"Error: frame extraction failed: {exc}", file=sys.stderr)
+        return 1
 
+    output_dir.mkdir(parents=True, exist_ok=True)
     print(f"  Sampled {result.total_sampled} frames → kept {len(result.frames)} "
           f"({result.kept_by_diff} by visual change, {result.kept_by_min_interval} by min-interval, "
+          + (f"{result.kept_uncompared} without a comparison, " if result.kept_uncompared else "") +
           f"{result.dropped_static} dropped as static, {result.scroll_collapsed} scroll-collapsed)")
     print(f"  Processing time: {result.processing_time_seconds:.1f}s")
 
@@ -111,8 +128,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ffmpeg_version = ""
     try:
-        import subprocess
-        r = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=5)
         m = __import__("re").search(r"ffmpeg version (\S+)", r.stdout)
         if m:
             ffmpeg_version = m.group(1)
@@ -195,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         "total_kept": len(result.frames),
         "kept_by_diff": result.kept_by_diff,
         "kept_by_min_interval": result.kept_by_min_interval,
+        "kept_uncompared": result.kept_uncompared,
         "dropped_static": result.dropped_static,
         "scroll_collapsed": result.scroll_collapsed,
         "total_transcript_segments": len(transcript_segments),
@@ -207,9 +225,6 @@ def main(argv: list[str] | None = None) -> int:
                             "missing": len(result.frames) - analyzed_frames}
     if analyzed_frames:
         meta["analyzed_with"] = "gemini"
-
-    timeline_path = output_dir / "timeline.json"
-    meta_path = output_dir / "meta.json"
 
     timeline_path.write_text(json.dumps(timeline, indent=2, ensure_ascii=False), encoding="utf-8")
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")

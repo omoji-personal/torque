@@ -75,7 +75,11 @@ def run(args: argparse.Namespace) -> int:
                "--values", args.values, "--json"]
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        result_path = ctx.snap_dir / "underlying-result.json"
+        result_path.write_text(stdout, encoding="utf-8")
+        interrupted = c.interrupted_record(ctx, exit_code, stderr, duration)
+        if interrupted is not None:
+            return interrupted
 
         parsed = c.parse_sf_json_safely(stdout)
         envelope = parsed if isinstance(parsed, dict) else {}
@@ -126,6 +130,8 @@ def run(args: argparse.Namespace) -> int:
         print(f"created: {args.sobject} {record_id} (snapshot: {ctx.snapshot_id}). Snapshot evidence: {evidence_path}", file=sys.stderr)
         return c.EXIT_SUCCESS
 
+    except (KeyboardInterrupt, c.RecordReadInterrupted):
+        return c.interrupted_record(ctx)
     finally:
         ctx.release_lock()
 
@@ -133,9 +139,10 @@ def run(args: argparse.Namespace) -> int:
 def _get_record(target_org: str, sobject: str, record_id: str, *, evidence_dir: Path | None = None) -> dict | None:
     cmd = ["sf", "data", "get", "record",
            "--target-org", target_org, "--sobject", sobject, "--record-id", record_id, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=30)
+    code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=30)
     if evidence_dir is not None:
         (evidence_dir / "post-create-result.json").write_text(stdout, encoding="utf-8")
+    c.check_record_read(code, stderr)
     if code != 0:
         return None
     try:
