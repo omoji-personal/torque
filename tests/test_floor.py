@@ -301,6 +301,17 @@ def test_upgrade_replaces_an_older_block_in_a_crlf_file_and_keeps_its_endings(fi
     assert raw == (before + block + after).encode("utf-8")
 
 
+def test_first_marker_after_an_editor_signature_preserves_the_outside_bytes(firm):
+    target = firm / "AGENTS.md"
+    footer = "\r\n\r\nAcmé\r\n"
+    old = f"<!-- torque:floor:begin 0 -->\r\nAcme\r\n{END}"
+    target.write_bytes((old + footer).encode("utf-8-sig"))
+    assert updates.update_templates(firm)["floor"]["status"] == "replaced"
+    block = ws.floor_block()[0].rstrip("\n").replace("\n", "\r\n")
+    assert target.read_bytes() == (block + footer).encode("utf-8-sig")
+    assert updates.update_templates(firm)["floor"]["status"] == "current"
+
+
 def test_doctor_says_once_when_the_file_has_its_own_instructions(firm):
     code, out, _ = invoke("doctor", "--workspace", str(firm))
     assert "instructions of its own" not in out, "init's own heading is not the consultant's text"

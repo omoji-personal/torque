@@ -158,7 +158,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"  symptom: {item['symptom']}\n  remedy : {item['remedy']}"
                 for item in found
             ) or "No catalogue note matched. That is a knowledge gap, not proof there is no risk."
-            scoped = _scoped_lessons(args.command, args.limit)
+            scoped = None
+            if args.limit > 0 and (not args.json or args.with_lessons):
+                scoped = _scoped_lessons(args.command, args.limit)
             if scoped is not None:
                 human += "\n\n" + scoped[1]
             # The JSON shape depends on the option only, never on the launcher's environment.

@@ -23,4 +23,4 @@ review_by: 2027-03-08
 supersedes: []
 promoted_to: []
 ---
-Check: `torque check metadata` reports no `doc.too-long` finding for the components in the deploy.
+Check: run `torque check metadata PATH` and look for `doc.too-long` on permission sets and validation rules. Check profile descriptions by hand.

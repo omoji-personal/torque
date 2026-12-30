@@ -15,7 +15,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import dispatcher, qa_skip_token, report, router
+from . import dispatcher, evidence, qa_skip_token, report, router
+from jsc_common.console import print_text
 
 # B1: consolidated production/sandbox classification. Benign sys.path bootstrap
 # so a bare `PYTHONPATH=packages/qa_orchestrator` invocation still finds
@@ -50,8 +51,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     """
     try:
         rt = router.load_router()
-    except (FileNotFoundError, router.RouterValidationError) as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (FileNotFoundError, router.RouterValidationError):
+        print("error: could not load a valid QA router. Check qa-router.yaml.", file=sys.stderr)
         return 2
 
     # Scored, ranked match (A1.2/A1.3) — preserves MULTI-change-type matching.
@@ -65,11 +66,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     # description didn't surface them.
     forced_ct_ids = list(dict.fromkeys(args.change_type or []))  # de-dup, keep order
     if forced_ct_ids:
-        existing_ids = {ct["id"] for ct in matches}
-        by_id = {c["id"]: c for c in rt["change_types"]}
+        existing_ids = {ct["id"].strip().casefold() for ct in matches}
+        by_id = {c["id"].strip().casefold(): c for c in rt["change_types"]}
         unknown_forced = []
         for cid in forced_ct_ids:
-            cid_norm = cid.strip().upper()
+            cid_norm = cid.strip().casefold()
             if cid_norm not in by_id:
                 unknown_forced.append(cid)
                 continue
@@ -77,12 +78,12 @@ def cmd_run(args: argparse.Namespace) -> int:
                 matches.append(by_id[cid_norm])
                 existing_ids.add(cid_norm)
         if unknown_forced:
-            print(f"warning: --change-type ids not in qa-router.yaml (ignored): "
-                  f"{unknown_forced}", file=sys.stderr)
+            print("error: unknown --change-type in the requested set. Check qa-router.yaml.", file=sys.stderr)
+            return 2
 
     if not matches:
         print(
-            f"error: no change-types matched description: {args.description!r}\n"
+            "error: no change-types matched the description.\n"
             f"  Try referencing a change-type id directly (e.g., 'A3 Flow change')\n"
             f"  Or force one with --change-type A3\n"
             f"  Or check qa-router.yaml for taxonomy.",
@@ -94,12 +95,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     # each one routed + PROCEED with the full set (A1.3).
     if len(matches) > 1:
         score_by_id = {ct["id"]: sc for ct, sc in ranked}
-        print(f"Matched {len(matches)} change-type(s) for {args.description!r} "
+        print(f"Matched {len(matches)} change-type(s) "
               f"(proceeding with the union of all surfaces):")
         for ct in matches:
             sc = score_by_id.get(ct["id"])
             origin = "score=%d" % sc if sc is not None else "forced via --change-type"
-            print(f"  - {ct['id']}: {ct.get('name', '')} ({origin})")
+            print_text(f"  - {ct['id']}: {ct.get('name', '')} ({origin})")
 
     # Resolve org type. We use a simple heuristic for Phase 1A; Phase 1B+ uses
     # org_detect.resolve_org() (sf CLI shell-out) for production-vs-sandbox detection.
@@ -168,10 +169,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             deploy_components=deploy_components,
             deploy_manifest=deploy_manifest,
         )
+        if result.status == "MANUAL_REQUIRED" and args.description:
+            result.detail = result.detail.replace("Walk through: " + args.description[:200],
+                                                  "Walk through the requested change.")
         surface_results.append(result)
 
     # Print report
-    print(report.format_report(
+    print_text(report.format_report(
         change_types=matches,
         target_org=args.org,
         is_production=is_production,
@@ -207,7 +211,7 @@ def cmd_token_grant(args: argparse.Namespace) -> int:
             org_id_18=org_id_18,
             skip_target=args.skip_target,
             reason=args.reason,
-            expiry_seconds=args.expires_in * 60 if args.expires_in else None,
+            expiry_seconds=args.expires_in * 60 if args.expires_in is not None else None,
         )
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
@@ -216,7 +220,6 @@ def cmd_token_grant(args: argparse.Namespace) -> int:
     print(f"  operation_type: {args.operation_type}")
     print(f"  org_id_18:      {org_id_18}")
     print(f"  skip_target:    {args.skip_target}")
-    print(f"  reason:         {args.reason}")
     print(f"  expires:        {args.expires_in or 'default'} minutes")
     return 0
 
@@ -263,7 +266,7 @@ def _get_org_id_18(target_org: str) -> str | None:
     """Best-effort org_id_18 resolution via sf CLI, through the Organization query.
     It prints no credential; the CLI's org display command is not used because
     Salesforce CLI releases before 2.136.8 print the access token there."""
-    import json
+    import re
     import subprocess
     try:  # the shared launcher finds sf where Windows installs it as a batch file
         from jsc_common.tools import run as run_tool
@@ -275,12 +278,9 @@ def _get_org_id_18(target_org: str) -> str | None:
              "--target-org", target_org, "--json"],
             capture_output=True, text=True, timeout=30,
         )
-        if proc.returncode != 0:
-            return None
-        data = json.loads(proc.stdout)
-        records = (data.get("result") or {}).get("records") or []
-        org_id = records[0].get("Id", "") if records and isinstance(records[0], dict) else ""
-        return org_id if isinstance(org_id, str) and len(org_id) == 18 and org_id.startswith("00D") else None
+        rows = evidence.query_rows(proc)
+        org_id = rows[0].get("Id") if len(rows) == 1 else None
+        return org_id if isinstance(org_id, str) and re.fullmatch(r"00D[A-Za-z0-9]{15}", org_id) else None
     except (subprocess.TimeoutExpired, OSError, ValueError, AttributeError):
         return None
 
@@ -361,7 +361,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, ValueError):
+        print("error: could not read or save QA data. Check the selected client and its files.", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -4,8 +4,8 @@ Connected mode lets an AI session do real delivery work for one client: read tha
 client's orgs, run check-only deploys and tests, capture a before-state, and prepare
 each change. Recognized org writes wait for the consultant: the session asks for an
 approval of one exact command, the consultant reads it and grants it from their own
-terminal, and the session may then run that command once. Each step is recorded in the
-client's change record for a second reviewer.
+terminal, and the session may then run that command once. Review the request and use in the
+client's change record. The approval log also draws on separate setup, launch and decision records.
 
 **Tier 1 (the default) protects against accidental actions, not code running as the
 agent account.** That account can read the signing key and replace local consumption
@@ -44,6 +44,7 @@ sandbox. The limits are listed below.
 | A `.cmd` launcher (Windows) | `sf apex get log -o dev --log-id %ID%`, `sf ... 'a&b'`, from PowerShell or Git Bash | `sf` on Windows is usually `sf.cmd`, and cmd.exe reads each argument again on its way to the program: it fills in `%NAME%` (with `x -o other` in the variable, the program gets a second org), a double quote inside an argument ends its quoting, and `&`, `\|`, `<`, `>`, `^` in a word without spaces are its own. An `sf` command with one of these is asked about, and refused when prompts are skipped. A `%NAME%` inside a longer quoted argument (`LIKE '%acme%'`) is asked about only when a variable of that name is set. A line that sets one itself is asked about for that: any assignment in a PowerShell line, and in Bash a variable set for the command or exported before it |
 | Text that names a command, in PowerShell | `echo "sf data query -q ... -o dev" # note` | a line of plain words and plain quotes is read the same by PowerShell and Bash, and text is text. When the line holds anything else (PowerShell's own quoting, an assignment, a brace, a parenthesis, a variable, a pipe, a comma, a character outside ASCII) and the text names `sf` or `torque`, the gate reads the text from that name; if that gives a route no other reading found, the consultant is asked, and the call is refused when prompts are skipped. A line with a write is not asked about this way: the write needs its approval |
 | Words the shell adds later | an `sf` or delegated Torque read with an unquoted `$VAR`, a brace expansion (its words are on the line, so they are also read as the command they make: `{sf,data,query,-o,dev}` is that query, and `-o dev {-o,other}` names two orgs and is refused), a glob that begins a word, or a double-quoted variable standing alone (`sf data query -q ... -o dev $MORE`); in PowerShell also a splatted `@MORE`, `--%` and a computed `(...)` argument; in Bash a string the shell may translate (`$"..."`); a command with a variable set for it (`X=1 sf ...`), after `export`, or after a statement that sets a variable the next commands read without `export` (`PATH=/x:$PATH; sf ...`, `HOME=/x; sf ...`, `read`, `printf -v`, `declare` or a `for` variable of such a name; an ordinary variable such as `x=5` does not count); `hash -p`, and a variable Bash runs commands from (`PS4`, `PROMPT_COMMAND`, `BASH_ENV`). The same for a variable set in passing: `${HOME:=x}`, arithmetic (`$[ HOME = 9 ]`, `${a[HOME=1]}`), `{HOME}>file`. A name counts as written (`tmp=...` is not `TMP`), except `path` and `cdpath`, which zsh ties to PATH and CDPATH | the read still has to pass (consent and data class), and the consultant is asked as well; refused when prompts are skipped. A write keeps needing an approval for its exact text, and a write beside something the gate can only ask about (`$r = sf project deploy start ...`, `env -C DIR sf project deploy start ...`) is refused: run the write on its own. In PowerShell a comma with a space beside it separates words for the program (`-q x, -o, other` reaches `sf` as `-q x -o other`), and the gate reads it that way |
+| A known name at another path, or found elsewhere | a program such as `sf` or `torque` started from another folder, also from `node_modules`, or after a variable that can choose the program or the code it loads | asked about: a file can carry any name. An org write is refused this way, and after any other variable set for it, even with an approval. What is refused under the plain name stays refused. Call `sf` and `torque` by their names, with nothing before them. The installed `torque` also counts at its full path |
 | A value evaluated a second time | `eval`, a string handed to `bash -c` or `Invoke-Expression`, `PS4` with `set -x`, a PowerShell method call; in Bash also a word given to `read`, `printf -v`, `unset`, `test -v` or `[[ ]]` with an array subscript, and a value expanded with `${y@P}`, `${x:y}` or `${!ref}` | asked about where the text is on the line: the gate reads every word once more with its quotes removed, so a command substitution written in pieces (`'a[$'"(sf ...)]"`) is seen with its org and data class. A value that is not on the line (read from a file, taken from the environment, set in an earlier call) is not seen. The gate reads command lines; it is not a sandbox. Give a session logins only for the orgs of its engagement |
 | Out of scope | another client's folder or `--client`, `torque client list`, an org not in the consent (whatever the route), an `sf` call without an explicit org | refused |
 | Prompts skipped | any org write, browser change or unchecked program while the session's permission mode is not `default`, `acceptEdits` or `plan` (`bypassPermissions`, `auto`, `dontAsk`, or a mode this version does not know) | refused, even with an approval, which stays unused |
@@ -100,9 +101,9 @@ org's own for a call to that org.
     the output of many commands;
   - values written into configuration: a list view or report filter, a field default, a
     custom label, a formula literal;
-  - how many records each object holds (`sf org list sobject record-counts`, and
-    `torque advisory impact` without `--where`, which also counts the child records that
-    point at the object), as plain numbers;
+  - object counts from `sf org list sobject record-counts` and `torque advisory impact`
+    without `--where` for updates and deletes. For deletes, impact also tries to get child counts.
+    Some counts can be unknown.
   - files Salesforce stores as metadata: documents, static resources, content assets, email
     templates. A retrieve brings back whatever was uploaded there;
   - who holds which permission: `torque advisory` evidence counts the assignments of a
@@ -129,8 +130,10 @@ org's own for a call to that org.
 
 ## Setting it up
 
-The workspace owner runs every step, in their own terminal (not through the AI session).
-Steps marked "present" check that a person is at a real terminal outside the session.
+Start with a workspace at `W`. If Acme is new, run `torque client add Acme --workspace W`.
+Have the agreement file ready and sign in to each agreed org with the Salesforce CLI.
+The workspace owner runs these steps in their own terminal. Steps marked "present" check
+that a person is at a real terminal outside the session.
 
 Each "present" step also prints a six-character code the owner types back.
 
@@ -152,8 +155,8 @@ Each "present" step also prints a six-character code the owner types back.
 4. Record the client's written agreement (present):
    `torque client consent record --workspace W --client Acme --agreed-on 2026-09-30 --evidence agreement.pdf --data metadata --data records --org acme-sbx --org acme-prod --suspend-contact "Named person"`.
    Torque keeps a copy of the agreement with its hash and resolves each org live, recording
-   its 18-character ID, whether it is production, and its My Domain address (browser
-   windows are bound to it; re-record a consent made before 2.0.0a15's review fixes).
+   its ID and kind. It saves the instance address when available. Browser windows need the
+   My Domain address. Re-record consent made before 2.0.0a15's review fixes or missing that address.
 5. Record the second reviewer's sign-off (present):
    `torque client consent sign-off --workspace W --client Acme --reviewer "Reviewer name"`.
    Until then the consent is pending and the gate refuses org access for the client.
@@ -192,10 +195,10 @@ Each "present" step also prints a six-character code the owner types back.
 
 ### Doctor probes
 
-Six probes run unbound, and with `--client` seven more run bound to that client. The
-bound ones bind the way a launched session does: doctor writes a `probe` launch record
-for its own process, runs the hook with `TORQUE_CLIENT` and `TORQUE_LAUNCH` naming it,
-and removes the record afterwards. The gate answer is the same under both permission
+Six probes run unbound. With `--client` and usable consent, seven more run bound to that client.
+Doctor writes a `probe` launch record for its own process and runs the hook with `TORQUE_CLIENT`
+and `TORQUE_LAUNCH` naming it. It tries to remove the record afterwards. Check its advice if
+cleanup fails. The gate answer is the same under both permission
 profiles; the last two columns show what the host then does under each.
 
 | Probe | Call | Gate answer | Interactive | Under `claude -p` (unattended) |
@@ -234,17 +237,23 @@ prove that account can run the hook.
 
 ## One write, start to finish (synthetic example)
 
-The session prepares a Flow change for the synthetic client Acme and validates it:
+Use an existing Flow in the local Salesforce project. Work from that project and replace `W`
+with the full workspace path. The session validates the change for the synthetic client Acme.
 
 ```sh
 sf project deploy validate -m Flow:Case_Escalation -o acme-prod        # allowed, logged
-torque change create --workspace . --client Acme --title "Escalation" --outcome "Cases escalate" --org acme-prod
-torque approval request --workspace . --client Acme --change chg-0123456789ab --org acme-prod \
+torque change create --workspace W --client Acme --title "Escalation" --outcome "Cases escalate" --org acme-prod
+```
+
+Check the validation result. Replace both sample IDs below with the change ID and the validation job ID.
+
+```sh
+torque approval request --workspace W --client Acme --change chg-0123456789ab --org acme-prod \
   --capture-before-metadata Flow:Case_Escalation --validated-job 0Af000000000001AAA \
   -- sf project deploy start -m Flow:Case_Escalation -o acme-prod
 ```
 
-Use the real change and validation IDs. Torque saves the current Flow and records the request.
+Torque retrieves the current Flow as a before-state and records the request.
 The session stops. Run the printed `torque approval grant` command in your own terminal.
 
 The grant re-derives the command details. Check the client, live org ID and kind,
@@ -252,8 +261,10 @@ command, folder, components, package namespaces, file digest and before-state.
 It reads the validation job live with `sf project deploy report`. A failed or unreadable
 validation does not prevent a grant. Read the result before deciding.
 
-`--audit-trail FILE` searches later Setup Audit Trail rows from `sf data query --json`
-for component names. A label without the API name can be missed. The consultant types back a six-character code. The approval is valid for
+Torque reads `--audit-trail FILE` only with a production before-state. It searches Setup Audit Trail rows
+from `sf data query --json` for component names after capture. For imported files, the
+search starts at import time. A label without the API name can be missed.
+The consultant types back a six-character code. The approval is valid for
 15 minutes. The session then runs exactly the printed command, from the same folder. The
 gate matches it, checks the approval's signature or owner, recomputes the file digest,
 claims the approval once, logs `approval_consume` with the hook's `session_id` and
@@ -274,13 +285,14 @@ the data files a `sf data import tree` plan names, the manifest, the project fil
 named component comes from (a bundle, such as an Aura or Lightning component, a static
 resource or an Experience bundle, binds every file in its folder; a component kept in a
 shared file, such as a custom label, workflow rule or sharing rule, binds that whole file;
-an object's child binds its object folder), the rest of a component when the command names
+a child can bind its own files and the parent definition without every sibling), the rest of a component when the command names
 one of its files (`-d classes/A.cls` also binds `A.cls-meta.xml`), the destructive manifests
 (the components they delete need no local file), every package folder for a deploy with no
 selector, the local bundle of an agent that is published or previewed, for a package version
 its package folder, the metadata folders and definition file its entry in `sfdx-project.json`
-names and the profiles in every package folder, and for an MCP call every file
-or folder its input names. Any other word of the command that names something on disk is
+names and the profiles in every package folder. For an MCP call, Torque finds
+files under recognized path keys. Compare the files listed in the view with the files the
+call uses, and do not approve it when one is missing: that file is not bound to the approval. Any other word of the command that names something on disk is
 bound as well (`--body @file`, `graphql --body FILE`, `--definition-file`, `--spec`), except
 after an option that takes a name or a value (`--name`, `--api-name`, `--values`), and so are
 the files the form data of a request file uploads. A command that
@@ -327,7 +339,7 @@ approval again (signature or owner, window, consent, change) and its files, and 
 when the alias now resolves to another org ID than the one approved. The claim is atomic:
 two runs racing for one approval get it once. If the wrapper cannot resolve the org at all,
 nothing runs and the approval is returned so the same command can be run again inside its
-window (at most three times, each logged). A recovery approval (`torque recover exec|run
+window (at most three returns, with a log entry when the log is writable). A recovery approval (`torque recover exec|run
 SNAPSHOT`, `jsc revert exec`, in any argument order) is read with the recovery's own
 parser and binds that snapshot's folder, every file in it, and the exact recovery operation
 it will run, which the grant screen shows. A recovery command the parser cannot read is
@@ -346,24 +358,24 @@ Browser windows and MCP writes require `--manual-recovery`. For a command,
 provide an independent before-state or a written recovery plan.
 
 - `--before-state PATH`: an earlier retrieve (a folder) or a record export, copied into the
-  change's evidence with a hash per file. Each exported record is also stored as
-  `records/Object__Id.json`, the form the grant checks a record write against: a JSON export
-  (`sf data query --json`, `sf data export tree`) names its objects; a CSV export needs
-  `--before-state-object OBJECT`. Its org is not verified, and the grant screen says so;
+  change's evidence with a hash per file. Torque also writes `records/Object__Id.json` for
+  recognized top-level rows. JSON needs `Id` or `id` and `attributes.type` or `--before-state-object OBJECT`.
+  A `referenceId` alone is insufficient. CSV needs an ID column (`Id`, `ID` or `id`) and
+  `--before-state-object OBJECT`. The grant screen marks the source org as unverified.
 - `--capture-before --metadata Type:Name` or `--capture-before --record Object:Id`
   (also `--capture-before-metadata` / `--capture-before-record`): read now, as its own
   recorded step, after the org is checked live against the consent; the capture records the
   org ID it read from (a record capture needs the `records` data class);
 - `--manual-recovery TEXT`: at least 40 characters.
 
-The grant checks a before-state against what the write changes: the components a deploy
+The grant compares the backup's paths with what the write changes, not the contents of the
+files. Open the backup and check that it holds the old values before you approve. Torque looks for what a deploy
 names (`--metadata`, a manifest, every file under `--source-dir`, and every component a
 pre- or post-destructive manifest deletes), or the record a single-record update or delete
-names. Each must have its content in the before-state (the definition file itself: the Apex
-source, not only its `-meta.xml`; an object's own `.object-meta.xml`, not only one of its
-fields; both files the recovery restores for Apex, its source and its `-meta.xml`; a
-Lightning component's JavaScript and `-meta.xml`; an Aura bundle's definition; a static
-resource's body and `-meta.xml`), or be declared new at grant
+names. Each needs matching files in the before-state. For an object, include its `.object-meta.xml`
+or `.object` file. Apex needs source and `-meta.xml`, a Lightning component needs JavaScript and
+`-meta.xml`, an Aura bundle needs its definition and a static resource needs its body and
+`-meta.xml`. Declare a new component at grant
 (`--new-component Type:Name`). A write whose changes Torque cannot list (anonymous Apex,
 bulk loads, a deploy with no selector) needs a manual recovery path instead. Capture before requesting. The check allows 60 seconds of clock skew.
 A different org or a changed copy blocks the grant. The snapshot a Torque wrapper takes inside the approved write never counts.
@@ -391,10 +403,10 @@ Once the page loads, the run reads the signed-in user's Username from the page i
 same-origin read) and compares it, ignoring case, with the alias's Salesforce CLI
 username; usernames are unique across Salesforce, so a match proves both the org and the
 user. A mismatch or an unreadable username stops a connected run before the flow starts.
-`torque browser ... --json` (which `torque qa` uses) prints an identity report per cell:
-the org and how it was verified, the admin before and after, the user after Login As, and
-whether the admin was restored. No session URL or session ID reaches the output, the run
-folder or the logs. Under a window a delegated approver granted, Torque's browser runs
+`torque browser browser` and `torque browser multiprofile` with `--json` give a report per cell.
+It includes the available org and user checks, including restoration after Login As. The report
+omits session URLs and session IDs. Review other output before sharing it.
+Under a window a delegated approver granted, Torque's browser runs
 headless only: the gate and the browser both refuse `--headed`, and a `DEBUG`, `PWDEBUG`
 or `DEBUG_FILE` setting that could print the session URL or force a visible browser is
 refused before the browser starts.
@@ -552,8 +564,9 @@ and the org, and it is not a sandbox. Known forms that are not refused:
   `--verify owner-uid --approver-uid $(id -u APPROVER)`; install Torque and authenticate the
   Salesforce CLI to the client's orgs in the approver account (the grant resolves orgs
   itself); give the approver read access to the workspace; and make each client's
-  `approvals/granted/` folder the approver's (`sudo chown APPROVER W/clients/acme/approvals/granted`
-  then `sudo chmod 755` on it). On macOS read access can be an inherited ACL, for example
+  `approvals/granted/` folder the approver's. If needed, create it first with
+  `mkdir -p W/clients/acme/approvals/granted`. Use `sudo chown APPROVER W/clients/acme/approvals/granted`
+  then `sudo chmod 755` on it. On macOS read access can be an inherited ACL, for example
   `chmod -R +a "APPROVER allow list,search,readattr,readextattr,readsecurity,read,file_inherit,directory_inherit" W`;
   on Linux use the equivalent `setfacl` entries. The grant is recorded in the change when the
   approval is used, if the approver cannot write the change record.

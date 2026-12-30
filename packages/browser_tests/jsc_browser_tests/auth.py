@@ -112,6 +112,7 @@ async def open_session(pw, admin_auth, *, cdp_endpoint: str | None = None,
         raise AuthError("connected mode: an attached (CDP) browser cannot be guarded; Torque launches its own "
                         "browser, whose requests it checks before they are sent")
     if cdp_endpoint:
+        page = None
         try:
             browser = await pw.chromium.connect_over_cdp(cdp_endpoint)
             if not browser.contexts:
@@ -120,7 +121,7 @@ async def open_session(pw, admin_auth, *, cdp_endpoint: str | None = None,
             if guard is not None:
                 from torque.browser_guard import install
                 await install(context, guard)
-            page = context.pages[0] if context.pages else await context.new_page()
+            page = await context.new_page()  # never navigate away from an operator's draft
             await page.goto(admin_auth.instance_url, wait_until="domcontentloaded", timeout=timeout)
             title = await page.title()
             if "login" in (title or "").lower():
@@ -128,6 +129,9 @@ async def open_session(pw, admin_auth, *, cdp_endpoint: str | None = None,
             return BrowserSession(page=page, channel="cdp", browser=browser,
                                   context=context, owns_browser=False)
         except Exception as exc:
+            if page is not None:
+                try: await page.close()
+                except Exception: pass
             # Connection URLs can also carry credentials. Never echo an attachment URL.
             raise AuthError(f"CDP session setup failed ({type(exc).__name__}); check the selected browser's authentication") from None
 
@@ -168,6 +172,9 @@ async def close_session(sess) -> None:
         try: await sess.context.close()
         except Exception: pass
         try: await sess.browser.close()
+        except Exception: pass
+    elif sess.channel == "cdp":
+        try: await sess.page.close()
         except Exception: pass
 
 

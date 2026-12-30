@@ -7,7 +7,17 @@ import sys
 import time
 
 from . import _common as c
-from .data_create import _get_record
+from .data_create import _get_record as _read_row
+from ..stale_detector import creation_digest
+
+
+def _get_record(target_org, sobject, record_id, *, tooling=False):
+    """An ID confirms identity but cannot back up a record being deleted."""
+    row = _read_row(target_org, sobject, record_id, tooling=tooling)
+    fields = {key.lower() for key in row or {}}
+    if not fields - {"id", "attributes"} or len(fields) != len(row):
+        return None
+    return row
 
 
 def run(args: argparse.Namespace) -> int:
@@ -41,9 +51,23 @@ def run(args: argparse.Namespace) -> int:
 
         # CRITICAL: must capture full row BEFORE delete (it's gone after)
         t0 = time.monotonic()
-        before_row = _get_record(args.target_org, args.sobject, args.record_id)
+        try:
+            before_row = _get_record(args.target_org, args.sobject, args.record_id,
+                                     **({"tooling": True} if args.use_tooling_api else {}))
+        except (c.IncompleteSubprocessOutput, c.RecordReadInterrupted):
+            if op != "revert":
+                raise
+            before_row = None
+        if op == "revert" and (not before_row or creation_digest(before_row) != ctx.creation_digest):
+            problem = (f"Undo stopped. Record {args.record_id} changed or could not be verified again. "
+                       "Check the record and preview the undo again before deleting it.")
+            ctx.manifest.update(snapshot_status="failed", mutation_succeeded=False)
+            ctx.update_phase("pre_snapshot", status="failed", error=problem)
+            ctx.save()
+            print(problem, file=sys.stderr)
+            return c.EXIT_STALE_REVERT_BLOCKED
         if before_row is None:
-            print(f"error: cannot pre-snapshot record {args.record_id} (not found or query failed)",
+            print(f"error: cannot pre-snapshot record {args.record_id} (no unambiguous field values returned)",
                   file=sys.stderr)
             ctx.manifest["snapshot_status"] = "failed"
             ctx.update_phase("pre_snapshot", status="failed", error="No matching record was captured.")
@@ -56,7 +80,7 @@ def run(args: argparse.Namespace) -> int:
             "external_id_field": None,
             "before_row": before_row,
             "after_row": None,
-            "delete_mode": "soft",  # sf data delete record is soft by default
+            "delete_mode": "tooling" if args.use_tooling_api else "soft",
             "fields_captured": list(before_row.keys()),
         }
         ctx.set_revert_capabilities()
@@ -76,21 +100,27 @@ def run(args: argparse.Namespace) -> int:
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd)
         duration = round(time.monotonic() - t0, 2)
         result_path = ctx.snap_dir / "underlying-result.json"
-        result_path.write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(result_path, stdout)
         interrupted = c.interrupted_record(ctx, exit_code, stderr, duration)
         if interrupted is not None:
             return interrupted
 
-        snapshot_status = "complete" if exit_code == 0 else "failed"
+        data = c.parse_sf_json_safely(stdout)
+        result = c.success_result(data) or {}
+        if exit_code or result.get("success") is False:
+            snapshot_status = "failed"
+        elif c.record_succeeded(data, args.record_id):
+            snapshot_status = "complete"
+        else:
+            snapshot_status = "partial"
         ctx.manifest["snapshot_status"] = snapshot_status
         ctx.update_phase("underlying_command",
             status=snapshot_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")],
         )
-        ctx.update_phase("post_finalize", status="complete", duration_seconds=0.0)
-        ctx.save()
-
-        return c.EXIT_SUCCESS if exit_code == 0 else c.EXIT_UNDERLYING_FAILED
+        ctx.update_phase("post_finalize", status="partial" if snapshot_status == "partial" else "complete",
+                         duration_seconds=0.0)
+        return c.finish_record_capture(ctx, snapshot_status, before_ok=True, after_ok=True)
 
     except (KeyboardInterrupt, c.RecordReadInterrupted):
         return c.interrupted_record(ctx)

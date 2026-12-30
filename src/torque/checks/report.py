@@ -65,7 +65,7 @@ def metadata_text(report: dict) -> str:
     current = None
     for f in report["findings"]:
         c = f["component"]
-        group = (c["type"], c["name"])
+        group = (c["type"], c["name"], f["file"])
         if group != current:
             current = group
             lines.append("")
@@ -96,7 +96,7 @@ def result_text(r) -> str:
     c = r.counts()
     kind = "check-only (validate or dry-run)" if r.check_only else ("real deploy" if r.check_only is False
                                                                     else "check-only or real: not stated")
-    if r.conflicting_components:
+    if r.conflicting_components or (r.detail and r.invalid_component_rows()):
         components = "Components: inconsistent or missing component identities or change states. Component counts are unknown."
     elif None in c.values():
         d = r.declared

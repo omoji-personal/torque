@@ -70,3 +70,97 @@ def test_a_tier_2_grant_from_another_account_stops_before_the_review(connected, 
         approval.grant(connected, "Acme", req["id"], presence=YES, confirm=lambda: asked.append(1) or True,
                        out=screen, resolve=lambda alias: resolved.append(alias) or ORG)
     assert screen.getvalue() == "" and asked == [] and resolved == []
+
+
+@pytest.mark.parametrize("options", [
+    [], ["--browser", "--purpose", "short"], [*WINDOW, "--minutes", "31"],
+    ["--browser", "--purpose", "Acme update", "--mcp", "mcp__acme__update"],
+    [*WINDOW, "--input", "{}"], [*WINDOW, "--validated-job", "--bad=value"],
+    [*WINDOW, "--validated-job", "bad job"], ["--", "sf", "apex", "run", "-f", "missing.apex", "-o", "acme-sbx"],
+    ["--mcp", "mcp__acme__update", "--input", "{not a JSON object"],
+    ["--mcp", "mcp__acme__update", "--input", "[]"],
+    ["--mcp", "mcp__acme__update", "--input", '{"org":"beta","org":"acme-sbx"}'],
+    ["--mcp", "mcp__acme__update", "--input", "[" * 1500 + "]" * 1500],
+    [*WINDOW, "--", "sf", "apex", "run", "-o", "acme-sbx"],
+])
+def test_incomplete_request_cannot_save_a_before_state(connected, tmp_path, monkeypatch, options):
+    cid = changes.create_change(connected, "Acme", "Layout", "Cases show Tier", [], "acme-sbx")["id"]
+    source = tmp_path / "before"
+    source.mkdir()
+    (source / "acme.cls").write_text("class Acme {}", encoding="utf-8")
+    lookups = []
+    monkeypatch.setattr("jsc_revert.org_detect.resolve_org", lambda alias, **kw: lookups.append(alias) or ORG)
+    code = cli.main(["approval", "request", "--workspace", str(connected), "--client", "Acme", "--change", cid,
+                     "--org", "acme-sbx", "--before-state", str(source), *options])
+    assert code == 2
+    assert not changes.get_change(connected, "Acme", cid)["events"]
+    assert not lookups
+
+
+def test_capture_metadata_uses_the_data_classes_for_this_org(connected, monkeypatch):
+    import json
+    from torque import before_state
+    path = connected / "clients/acme/consent.json"
+    item = json.loads(path.read_text(encoding="utf-8"))
+    item["data_allowed"] = ["records"]
+    path.write_text(json.dumps(item), encoding="utf-8")
+    cid = changes.create_change(connected, "Acme", "Layout", "Cases show Tier", [], "acme-sbx")["id"]
+    resolved = []
+    monkeypatch.setattr("jsc_revert.org_detect.resolve_org", lambda alias, **kw: resolved.append(alias) or ORG)
+    captures = []
+    monkeypatch.setattr(before_state, "capture_metadata", lambda *a, **kw: captures.append(a))
+    code = cli.main(["approval", "request", "--workspace", str(connected), "--client", "Acme", "--change", cid,
+                     "--org", "acme-sbx", "--capture-before-metadata", "Flow:Acme", *WINDOW])
+    assert not captures and code == 2
+    assert not resolved
+
+
+def test_status_reports_a_denial_without_wait(connected, capsys):
+    cid = changes.create_change(connected, "Acme", "Layout", "Cases show Tier", [], "acme-sbx")["id"]
+    req = approval.create_request(connected, "Acme", cid, "acme-sbx", browser_minutes=20,
+                                  purpose="Change the case layout", resolve=lambda _: ORG)
+    approval.deny(connected, "Acme", req["id"], "Acme change postponed", presence=YES, confirm=lambda: True)
+    base = ["approval", "status", req["id"], "--workspace", str(connected), "--client", "Acme"]
+    assert cli.main(base) == 0
+    out = capsys.readouterr().out
+    assert "denied" in out.lower() and "Not granted yet" not in out
+
+
+@pytest.mark.parametrize("action", ["list", "status", "log"])
+def test_approval_text_keeps_each_record_on_its_own_line(connected, capsys, action):
+    cid = changes.create_change(connected, "Acme", "Layout", "Cases show Tier", [], "acme-sbx")["id"]
+    req = approval.create_request(connected, "Acme", cid, "acme-sbx", browser_minutes=20,
+                                  purpose="Change the case layout\nAcme\tupdate", resolve=lambda _: ORG)
+    extra = [req["id"]] if action == "status" else []
+    assert cli.main(["approval", action, *extra, "--workspace", str(connected), "--client", "Acme"]) == 0
+    out = capsys.readouterr().out
+    assert r"layout\nAcme\tupdate" in out
+
+
+def test_valid_before_import_still_records_the_request(connected, monkeypatch, tmp_path):
+    cid = changes.create_change(connected, "Acme", "Layout", "Cases show Tier", [], "acme-sbx")["id"]
+    source = tmp_path / "before"
+    source.mkdir()
+    (source / "acme.cls").write_text("class Acme {}", encoding="utf-8")
+    lookups = []
+    monkeypatch.setattr("jsc_revert.org_detect.resolve_org", lambda alias, **kw: lookups.append(alias) or ORG)
+    assert cli.main(["approval", "request", "--workspace", str(connected), "--client", "Acme", "--change", cid,
+                     "--org", "acme-sbx", "--before-state", str(source), *WINDOW]) == 0
+    before, req = changes.get_change(connected, "Acme", cid)["events"]
+    assert before["kind"] == "before_state" and req["before_state_event"] == before["id"]
+    assert lookups == ["acme-sbx"]
+
+
+@pytest.mark.parametrize("options", [
+    ["--before-state-object", "Acme__c"],
+    ["--before-state", ""], ["--before-state", " "],
+    ["--mcp", ""],
+])
+def test_request_does_not_discard_explicit_input(connected, monkeypatch, options):
+    cid = changes.create_change(connected, "Acme", "Acme", "Beta")["id"]
+    lookups = []
+    monkeypatch.setattr("jsc_revert.org_detect.resolve_org", lambda alias, **kw: lookups.append(alias) or ORG)
+    code = cli.main(["approval", "request", "--workspace", str(connected), "--client", "Acme", "--change", cid,
+                     "--org", "acme-sbx", *WINDOW, *options])
+    assert code == 2 and not lookups
+    assert not changes.get_change(connected, "Acme", cid)["events"]

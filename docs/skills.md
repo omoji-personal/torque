@@ -31,8 +31,8 @@ after the recipes, one line each.
   ("read the `salesforce-flow` skill first").
 - `torque workflows` ends with the eight skills, one line each. `torque workflows show NAME`
   prints a skill and `torque workflows show NAME/REFERENCE` one of its references (for
-  example `salesforce-flow/gotchas`), from the selected workspace's copy when `--workspace`
-  names one, otherwise from the installed package.
+  example `salesforce-flow/gotchas`). Torque looks first in the workspace selected by `--workspace`
+  or, if omitted, `TORQUE_WORKSPACE`. Without a local copy it prints the installed one.
 
 ## How to read them
 

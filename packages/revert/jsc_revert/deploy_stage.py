@@ -18,17 +18,17 @@ def cleanup(manifest: dict) -> None:
     if manifest.get('snapshot_status') not in ('complete', 'failed', 'applied_partial', 'abandoned'):
         return
     value = manifest.get('payload', {}).get('staged_project')
-    if not value:
+    if not isinstance(value, str) or not value:
         return
     stage = Path(value)
     try:
         # Validate the resolved deletion target before recursive removal. Never
         # remove report_cwd: it may be an ordinary caller-owned SFDX project.
-        if (not stage.is_absolute() or stage.is_symlink() or not stage.name.startswith('tqds-')
+        if (not stage.is_absolute() or not stage.is_dir() or bundle.is_link(stage) or not stage.name.startswith('tqds-')
                 or stage.resolve().parent != Path(tempfile.gettempdir()).resolve()):
             return
         marker = stage / '.torque-stage.json'
-        if not stage.exists():
+        if not marker.is_file() or bundle.is_link(marker):
             return
         if json.loads(marker.read_text(encoding='utf-8')) != {'snapshot_id': manifest['snapshot_id']}:
             return

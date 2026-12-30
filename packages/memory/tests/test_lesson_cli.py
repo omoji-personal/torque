@@ -2,6 +2,7 @@
 and exits with a code that says what happened."""
 import io
 import json
+from contextlib import redirect_stdout
 
 import pytest
 
@@ -61,6 +62,32 @@ def test_add_then_find_show_list_and_search(run, workspace):
     assert saved["id"] in run("search", "sf project deploy")[1]
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_lesson_saved_on_a_legacy_console(workspace, scopes, monkeypatch, as_json):
+    monkeypatch.setenv("TORQUE_WORKSPACE", str(workspace / "clients" / "alpha"))
+    title = "Acmé 東京 🧭"
+    args = ["add", "Check the field", "--title", title] + (["--json"] if as_json else [])
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252", write_through=True) as out:
+        with redirect_stdout(out):
+            code = cli.main(args)
+        shown = out.buffer.getvalue().decode(out.encoding)
+    assert [item.title for item in storage.load(scopes("alpha"))] == [title]
+    assert code == 0
+    if as_json:
+        assert json.loads(shown)["title"] == title
+    else:
+        assert "Saved" in shown and "Acmé" in shown
+
+
+def test_missing_lesson_is_still_json_on_a_legacy_console(workspace, monkeypatch):
+    monkeypatch.setenv("TORQUE_WORKSPACE", str(workspace / "clients" / "alpha"))
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252", write_through=True) as out:
+        with redirect_stdout(out):
+            assert cli.main(["show", "Acme東京", "--json"]) == 1
+        error = json.loads(out.buffer.getvalue().decode(out.encoding))
+    assert error["exit_code"] == 1 and "Acme東京" in error["error"]
+
+
 def test_several_words_are_one_text_and_stdin_is_read_only_when_asked(run):
     code, out, _ = run("capture", "always", "retrieve", "first")
     assert code == 0 and "Saved L-" in out and "Always retrieve first" in out
@@ -72,6 +99,71 @@ def test_several_words_are_one_text_and_stdin_is_read_only_when_asked(run):
     assert code == 0 and "Read it as the text" in out
     assert run("add", "   ")[0] == 2
     assert len(storage.load(storage.scopes_from_env())) == 2
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_lesson_stdin_uses_utf8_on_a_legacy_console(run, monkeypatch, scopes, encoding):
+    text = "Review Acmé 東京."
+    stream = io.TextIOWrapper(io.BytesIO(text.encode(encoding)), encoding="cp1252")
+    monkeypatch.setattr("sys.stdin", stream)
+    assert run("add", "-")[0] == 0
+    assert [item.body for item in storage.load(scopes())] == [text]
+    assert not stream.buffer.closed
+
+
+@pytest.mark.parametrize("raw", [b"Check Acm\xe9", b"\xef\xbb"], ids=["wrong-encoding", "partial-bom"])
+def test_invalid_utf8_on_lesson_stdin_saves_nothing(run, monkeypatch, scopes, raw):
+    stream = io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252")
+    monkeypatch.setattr("sys.stdin", stream)
+    code, _, err = run("add", "-")
+    assert code == 2 and "standard input" in err and "UTF-8" in err
+    assert "Traceback" not in err and not stream.buffer.closed
+    assert storage.load(scopes()) == []
+
+
+@pytest.mark.parametrize("option", ["--from-file", "--body-file"])
+def test_lesson_file_with_only_a_bom_is_empty(run, tmp_path, scopes, option):
+    path = tmp_path / "note.md"
+    path.write_bytes("".encode("utf-8-sig"))
+    code, _, err = run("add", option, str(path), "--title", "Review totals")
+    assert code == 2 and "nothing to save" in err
+    assert storage.load(scopes()) == []
+
+
+def test_a_truncated_bom_is_not_an_empty_body_file(run, tmp_path, scopes):
+    path = tmp_path / "note.md"
+    path.write_bytes(b"\xef\xbb")
+    code, _, err = run("add", "Review totals", "--body-file", str(path))
+    assert code == 2 and "UTF-8" in err
+    assert storage.load(scopes()) == []
+
+
+def test_lesson_files_with_a_bom_keep_the_host_title_and_body(run, tmp_path, scopes):
+    note = tmp_path / "note.md"
+    note.write_text("---\ndescription: Review Acmé\n---\nRead both rows.", encoding="utf-8-sig")
+    body = tmp_path / "body.md"
+    body.write_text("Compare totals.", encoding="utf-8-sig")
+    code, out, _ = run("add", "--from-file", str(note), "--body-file", str(body), "--json")
+    assert code == 0
+    [saved] = storage.load(scopes())
+    assert saved.title == "Review Acmé"
+    assert saved.body == "Compare totals.\n\nRead both rows."
+    assert json.loads(out)["masked"] == {}
+
+
+def test_lesson_file_limit_counts_utf8_bytes_after_the_bom(tmp_path, scopes, monkeypatch):
+    monkeypatch.setattr(storage, "MAX_BYTES", 4)
+    path = tmp_path / "note.md"
+    path.write_text("éé", encoding="utf-8-sig")
+    assert cli._file_text(str(path), scopes()) == "éé"
+    path.write_text("ééx", encoding="utf-8-sig")
+    with pytest.raises(cli.LessonError, match="exceeds"):
+        cli._file_text(str(path), scopes())
+    path.write_bytes(("\r\n" * 4).encode("utf-8-sig"))
+    assert cli._file_text(str(path), scopes()) == "\n" * 4
+    path.write_bytes(("\r\n" * 4 + "x").encode("utf-8-sig"))
+    with pytest.raises(cli.LessonError, match="exceeds"):
+        cli._file_text(str(path), scopes())
 
 
 def test_a_lesson_needs_somewhere_to_live(run):

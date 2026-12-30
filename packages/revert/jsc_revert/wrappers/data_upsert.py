@@ -15,7 +15,8 @@ import time
 from . import _common as c
 from jsc_common.soql import soql_literal
 from .data_update import _query_record
-from ..update_fields import parse_assignments
+from .. import evidence_json
+from ..update_fields import captures_values, parse_assignments
 
 PRE_FOUND = "found"
 PRE_NOT_FOUND = "not_found"
@@ -45,9 +46,11 @@ def _sf_value(value: str):
     """Preserve the CLI's boolean and JSON relationship-value conversions."""
     if "{" in value and "}" in value:
         try:
-            return json.loads(value)
+            return evidence_json.loads(value)
+        except json.JSONDecodeError:
+            pass  # Plain text can contain braces.
         except ValueError:
-            pass
+            raise ValueError("Invalid or ambiguous JSON in --values") from None
     if value.strip().lower() in {"true", "false"}:
         return value.strip().lower() == "true"
     return value
@@ -77,6 +80,8 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError("Invalid sObject API name")
         values = _parse_values(args.values)
         field, value = _merge_external_id(args.external_id, values)
+        record = {key: _sf_value(item) for key, item in values.items() if key != field}
+        record[field] = value  # The external-ID assignment is a literal key.
     except ValueError as exc:
         print(f"error: {exc}; nothing was run", file=sys.stderr)
         return 2
@@ -90,7 +95,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
-        pre_result, before_row, before_id = _query_by_external_id_tagged(args.target_org, args.sobject, field, value)
+        pre_result, before_row, before_id = _query_by_external_id_tagged(
+            args.target_org, args.sobject, field, value, record)
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject, "external_id_field": field, "external_id_value": value,
             "pre_query_result": pre_result, "before_row": before_row, "before_record_id": before_id,
@@ -100,16 +106,13 @@ def run(args: argparse.Namespace) -> int:
         ctx.set_revert_capabilities()
         ctx.update_phase("pre_snapshot", status="failed" if pre_result == PRE_ERROR else "complete",
                          duration_seconds=round(time.monotonic() - t0, 2))
-        ctx.save()
         if pre_result == PRE_ERROR:
-            ctx.manifest["snapshot_status"] = "failed"
-            ctx.save()
-            print("error: upsert lookup is indeterminate; nothing was written. Fix capture before retrying.", file=sys.stderr)
-            return c.EXIT_PRESNAP_FAILED_PROD
+            missing = [name for name, item in record.items() if not captures_values(before_row, {name: item})]
+            # Without the lookup nobody can say whether this would insert or update.
+            return c.incomplete_before(ctx, 0, 1, missing, every_org=True)
+        ctx.save()
 
         request = ctx.snap_dir / "upsert-request.json"
-        record = {key: _sf_value(item) for key, item in values.items() if key != field}
-        record[field] = value  # The external-ID assignment is a literal key.
         c.bundle.atomic_write_json(request, {"allOrNone": True, "records": [
             {"attributes": {"type": args.sobject}, **record}]})
         cmd = ["sf", "api", "request", "rest",
@@ -119,29 +122,41 @@ def run(args: argparse.Namespace) -> int:
         t0 = time.monotonic()
         code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=60)
         raw_path = ctx.snap_dir / "underlying-result.json"
+        envelope = c.parse_sf_json_safely(stdout)
+        response = envelope.get("result") if isinstance(envelope, dict) else None
+        if isinstance(response, dict) and "headers" in response:
+            response.pop("headers")
+            stdout = json.dumps(envelope)
         c.bundle.atomic_write_text(raw_path, stdout)
         duration = round(time.monotonic() - t0, 2)
         interrupted = c.interrupted_record(ctx, code, stderr, duration)
         if interrupted is not None:
             return interrupted
         result = _upsert_result(stdout)
-        succeeded = code == 0 and result is not None and result.get("success") is True
+        succeeded = (code == 0 and result is not None and result.get("success") is True
+                     and result.get("errors", []) == [])
         status = "complete" if succeeded else "failed" if code > 0 or (result and result.get("success") is False) else "partial"
         ctx.update_phase("underlying_command", status=status, exit_code=code,
                          duration_seconds=duration, raw_artifact_paths=[str(raw_path)])
         after_id = result.get("id") if succeeded else None
         if not isinstance(after_id, str) or not _RECORD_ID.fullmatch(after_id):
             after_id = None
-        after_row = _query_record_by_id(args.target_org, args.sobject, after_id) if after_id else None
-        ctx.manifest["payload"].update(after_row=after_row, after_record_id=after_id,
+        ctx.manifest["payload"].update(after_record_id=after_id,
             upsert_mode=("insert" if result.get("created") else "update") if succeeded and type(result.get("created")) is bool else None)
-        if after_id and ((before_id and before_id[:15] != after_id[:15])
-                         or (not before_id and result.get("created") is False)):
+        ctx.manifest["snapshot_status"] = "partial"
+        ctx.save()
+        after_row = _query_record_by_id(args.target_org, args.sobject, after_id) if after_id else None
+        ctx.manifest["payload"]["after_row"] = after_row
+        if after_id and (type(result.get("created")) is not bool
+                         or (before_id and before_id[:15] != after_id[:15])
+                         or (pre_result == PRE_FOUND and result.get("created") is True)
+                         or (pre_result == PRE_NOT_FOUND and result.get("created") is False)):
             ctx.update_phase("post_finalize", status="partial",
-                             error="No matching before-state for the record written by the upsert.")
+                             error="Cannot confirm the upsert mode and matching before-state.")
             return c.finish_record_capture(ctx, status, before_ok=False, after_ok=False)
-        ctx.update_phase("post_finalize", status="complete" if after_row is not None else "failed")
-        return c.finish_record_capture(ctx, status, before_ok=True, after_ok=after_row is not None)
+        after_ok = captures_values(after_row, record)
+        ctx.update_phase("post_finalize", status="complete" if after_ok else "failed")
+        return c.finish_record_capture(ctx, status, before_ok=True, after_ok=after_ok)
     except (KeyboardInterrupt, c.RecordReadInterrupted):
         return c.interrupted_record(ctx)
     finally:
@@ -150,13 +165,12 @@ def run(args: argparse.Namespace) -> int:
 
 def _upsert_result(stdout: str) -> dict | None:
     try:
-        data = json.loads(stdout)
-        response = data["result"]
-        if data.get("status", 0) != 0 or response.get("statusCode") != 200:
+        response = c.success_result(c.parse_sf_json_safely(stdout))
+        if response is None or type(response.get("statusCode")) is not int or response["statusCode"] != 200:
             return None
         body = response.get("body")
         if isinstance(body, str):
-            body = json.loads(body)
+            body = c.parse_sf_json_safely(body)
         if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict):
             return body[0]
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -164,21 +178,19 @@ def _upsert_result(stdout: str) -> dict | None:
     return None
 
 
-def _query_by_external_id_tagged(target_org, sobject, field, value):
+def _query_by_external_id_tagged(target_org, sobject, field, value, submitted=None):
     if not isinstance(field, str) or not _FIELD.fullmatch(field) or not _FIELD.fullmatch(sobject) or value is None:
         return PRE_ERROR, None, None
     safe_value = soql_literal(value)
     command = ["sf", "data", "query", "--target-org", target_org, "--query",
                f"SELECT FIELDS(ALL) FROM {sobject} WHERE {field}='{safe_value}' LIMIT 2", "--json"]
-    code, stdout, stderr = c.run_sf_subprocess(command, timeout_seconds=30)
-    c.check_record_read(code, stderr)
-    if code != 0:
+    stdout = c.query_before(command, timeout_seconds=30)
+    if stdout is None:
         return PRE_ERROR, None, None
     try:
-        data = json.loads(stdout)
-        result = data["result"]
+        result = c.read_result(c.parse_sf_json_safely(stdout))
         records = result["records"]
-        if (data.get("status", 0) != 0 or result.get("done") is not True
+        if (result.get("nextRecordsUrl") or result.get("done") is not True
                 or not isinstance(records, list) or type(result.get("totalSize")) is not int
                 or result["totalSize"] != len(records) or len(records) > 1):
             return PRE_ERROR, None, None
@@ -186,9 +198,15 @@ def _query_by_external_id_tagged(target_org, sobject, field, value):
             return PRE_NOT_FOUND, None, None
         row = records[0]
         rid = row.get("Id")
-        if not isinstance(rid, str) or not _RECORD_ID.fullmatch(rid):
+        if not c.matches_object(row, sobject):
             return PRE_ERROR, None, None
-        return PRE_FOUND, row, rid
+        keys = [v for k, v in row.items() if k.lower() == field.lower()]
+        if (not isinstance(rid, str) or not _RECORD_ID.fullmatch(rid) or len(keys) != 1
+                # Salesforce matches an external ID in any case unless its field is case-sensitive.
+                or type(keys[0]) not in (str, int, float) or str(keys[0]).lower() != str(value).lower()):
+            return PRE_ERROR, None, None
+        # Keep a matching but incomplete row for review and column diagnostics.
+        return (PRE_FOUND if captures_values(row, submitted or {}) else PRE_ERROR), row, rid
     except (ValueError, KeyError, TypeError, AttributeError):
         return PRE_ERROR, None, None
 

@@ -44,6 +44,8 @@ PS_TIMEOUT = 2
 # it refuses, are each host's own lists in hosts.py.
 BINDING_FIELDS = ("schema", "id", "workspace", "client", "nonce", "created_at", "expires_at", "approver",
                   "approver_uid", "approver_kind", "approver_model")
+# A pipe must not wait for a writer before fstat can reject it.
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
 def _ps(argv: list[str]) -> str:
@@ -258,7 +260,7 @@ def _read_binding(path: Path, approver: int) -> dict:
     if not stat.S_ISDIR(folder.st_mode) or approval._owner_mismatch(folder, approver):
         raise _refuse("binding-invalid", invalid)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, _READ_FLAGS)
     except OSError:
         raise _refuse("binding-invalid", f"the launch binding {path.stem} is a link or cannot be read") from None
     try:
@@ -430,7 +432,7 @@ def _read_record(path: Path) -> dict | None:
     """A launch record read once through a descriptor that does not follow a link;
     None when it is missing, a link, not a regular file or not a JSON object."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, _READ_FLAGS)
     except OSError:
         return None
     try:
@@ -518,6 +520,8 @@ def verify_launch(root, env, *, getpid=None, getppid=None, run=None, now=None) -
     if record is None:
         return None, "no readable launch record for this client (a link is not read)"
     via, kind = record.get("via"), record.get("kind")
+    if not isinstance(via, str):
+        return None, "malformed launch record"
     kinds, prefix = _VIA_KINDS.get(via, ((), None))
     if record.get("schema") != LAUNCH_SCHEMA or record.get("id") != launch_id or record.get("client") != slug \
             or record.get("workspace") != str(root) or kind not in kinds or not launch_id.startswith(prefix):

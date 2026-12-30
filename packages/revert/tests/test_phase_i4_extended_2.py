@@ -35,6 +35,14 @@ def _run_cli(args: list[str], env_overrides: dict | None = None) -> tuple[int, s
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def _poll_with_report(entry, snap_dir, report):
+    from jsc_revert import manifest as mf, post_deploy_polling as pdp, tool_launch
+
+    with patch.object(mf, "load_by_id", return_value=(snap_dir, {})), \
+            patch.object(tool_launch, "run", side_effect=report):
+        return pdp._poll_one(entry)
+
+
 def main() -> int:
     failures = 0
     tests = []
@@ -336,9 +344,7 @@ def main() -> int:
                          command[command.index("--method") + 1] == "GET"))
                 assert command[command.index("--target-org") + 1] == entry["alias"]
                 return subprocess.CompletedProcess(command, 1, '{"status":1}', "offline report unavailable")
-            with patch.object(mf, "load_by_id", return_value=(snap_dir, {})), \
-                    patch.object(subprocess, "run", side_effect=report):
-                result = pdp._poll_one(entry)
+            result = _poll_with_report(entry, snap_dir, report)
             observations = entry.get("observation_paths", [])
             check(f"F-PDP-EVIDENCE {entry['operation_type']} stores the report before classifying",
                   bool(observations) and json.loads(Path(observations[0]).read_text(encoding="utf-8"))["stdout"] == payload)

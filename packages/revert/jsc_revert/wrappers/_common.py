@@ -25,6 +25,7 @@ import json
 from contextvars import ContextVar
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -35,9 +36,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ..job_outcomes import package_outcome
+from ..job_outcomes import package_outcome, package_response
 from ..metadata_scope import captured_source_relative
-from .. import bundle, manifest as mf, org_detect, org_sequence, revert_capabilities, tool_launch
+from .. import bundle, evidence_json, manifest as mf, org_detect, org_sequence, revert_capabilities, tool_launch
 
 
 EXIT_SUCCESS = 0
@@ -78,7 +79,7 @@ def _config_mode(path: Path, selected_client: bool = False):
             raise IndeterminateScope(f"{config_path} is missing")
         return None
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = json.loads(config_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise IndeterminateScope(f"{config_path} cannot be read ({exc})") from exc
     if not isinstance(config, dict):
@@ -265,6 +266,7 @@ class WrapperContext:
         self._lock_path = None
         self._lease_mutex = threading.Lock()
         self._borrowed_lease = False
+        self.creation_digest = None
 
     def resolve_org(self, earlier_deploy: str = "") -> int:
         """Resolve target org. Returns 0 on success, error code otherwise."""
@@ -298,6 +300,7 @@ class WrapperContext:
                 return EXIT_CONCURRENCY_CONFLICT
             self.lock_state = state
             self._borrowed_lease = True
+            self.creation_digest = parent.get("creation_digest")
             self._active_token = _ACTIVE_WRAPPER.set(self)
             return 0
         try:
@@ -411,6 +414,63 @@ def _stdout_to_str(x) -> str:
         return ""
 
 
+def success_result(data):
+    """Accept omitted legacy status, but any supplied status must be integer zero."""
+    if isinstance(data, dict) and type(data.get("status", 0)) is int and data.get("status", 0) == 0:
+        result = data.get("result")
+        if isinstance(result, dict):
+            return result
+    return None
+
+
+def _read_ok(part: dict) -> bool:
+    status = part.get("status", 0)
+    return ((type(status) is int and status == 0 or status == "Succeeded")
+            and part.get("success", True) is True and part.get("done", True) is True
+            and not any(part.get(key) for key in ("errors", "error", "errorCode", "messages", "nextRecordsUrl")))
+
+
+def read_result(data):
+    """A CLI read can return a row or page alongside an explicit failure."""
+    result = success_result(data)
+    if result is None or not _read_ok(data) or not _read_ok(result):
+        return None
+    return result
+
+
+def matches_object(row: dict, sobject: str) -> bool:
+    attributes = row.get("attributes", {})
+    return (_read_ok(row) and isinstance(attributes, dict) and isinstance(attributes.get("type", sobject), str)
+            and attributes.get("type", sobject).casefold() == sobject.casefold())
+
+
+def incomplete_before(ctx, count: int, requested: int, columns, *, every_org: bool = False) -> int:
+    """Report coverage without printing input rows, external keys or CLI errors. Production stops;
+    a sandbox goes on with a partial backup, unless the write needs the answer (`every_org`)."""
+    names = sorted({name for name in columns if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", name, re.ASCII)})
+    result = "short" if count < requested else "inconsistent"
+    problem = f"before-state capture {result} ({count}/{requested} rows). "
+    problem += ("Missing or unverified columns include " + ", ".join(names) + "."
+                if names else "Check the input fields.")
+    ctx.update_phase("pre_snapshot", error=problem)
+    if ctx.org.is_production or every_org:
+        ctx.manifest.update(snapshot_status="failed", mutation_succeeded=False)
+        ctx.save()
+        print(f"error: {problem} Nothing was written.", file=sys.stderr)
+        return EXIT_PRESNAP_FAILED_PROD
+    print(f"warning: {problem} Proceeding in nonproduction with a partial backup.", file=sys.stderr)
+    return 0
+
+
+def record_succeeded(data, target):
+    from .data_create import _RECORD_ID
+    result = success_result(data)
+    if result is None or result.get("success") is not True or result.get("errors", []) != []:
+        return False
+    rid = result.get("id", target)
+    return isinstance(rid, str) and bool(_RECORD_ID.fullmatch(rid)) and rid[:15] == target[:15]
+
+
 def finish_record_capture(ctx, mutation_status: str, *, before_ok: bool, after_ok: bool) -> int:
     """Keep mutation success separate from full capture success and retry advice."""
     succeeded = mutation_status == "complete"
@@ -443,9 +503,24 @@ def check_record_read(code: int, stderr: str) -> None:
     # The same read helpers also serve standalone inspection and undelete. A lookup that
     # only timed out (-1) is a missing answer, which each caller handles as before.
     ctx = _ACTIVE_WRAPPER.get()
-    if ctx and code != -1 and ctx.operation_type in ("data_record_create", "data_record_delete", "data_record_update",
-                                     "data_record_upsert") and _interrupted(code, stderr):
+    if not ctx or code == -1 or not _interrupted(code, stderr):
+        return
+    if ctx.operation_type in ("data_record_create", "data_record_delete", "data_record_update",
+                              "data_record_upsert", "data_bulk_update", "data_bulk_upsert"):
         raise RecordReadInterrupted(code)
+    if (ctx.operation_type == "revert" and ctx.manifest
+            and ctx.manifest["phases"]["pre_snapshot"].get("status") == "pending"):
+        raise RecordReadInterrupted(code)
+
+
+def query_before(command: list[str], timeout_seconds: int) -> str | None:
+    """An unreadable query is a failed backup. Cancellation must stop even a sandbox write."""
+    try:
+        code, stdout, stderr = run_sf_subprocess(command, timeout_seconds=timeout_seconds)
+    except IncompleteSubprocessOutput:
+        return None
+    check_record_read(code, stderr)
+    return stdout if code == 0 else None
 
 
 def interrupted_record(ctx, code: int | None = None, stderr: str = "", duration: float = 0.0) -> int | None:
@@ -560,12 +635,20 @@ def stage_source_project(source_dirs: list[str]) -> tuple[str, list[str]]:
          "namespace": ""})
     pkg = stage / "force-app"
     pkg.mkdir(parents=True, exist_ok=True)   # must EXIST, not just be declared
+    def check_links(directory, names):
+        if any(bundle.is_link(Path(directory) / name) for name in names):
+            raise ValueError("Deployment source contains a link. Select the intended files directly.")
+        return set()
+
     def private_copy(source, destination):
+        if Path(destination).exists():
+            raise ValueError("Multiple deployment sources have the same destination. Resolve the overlap first.")
         bundle.atomic_write_bytes(pathlib.Path(destination), pathlib.Path(source).read_bytes())
         return destination
     try:
         for sd in source_dirs:
             src = pathlib.Path(sd)
+            check_links(src.parent, [src.name])
             if src.is_file():
                 # A field-only restore must keep its objects/<name>/fields path
                 # without importing the parent object or neighboring fields.
@@ -579,9 +662,10 @@ def stage_source_project(source_dirs: list[str]) -> tuple[str, list[str]]:
             for item in src.iterdir():
                 if item.name.startswith("."):
                     continue          # .retrieve-result.json is forensics, not source
+                check_links(src, [item.name])
                 dest = pkg / item.name
                 if item.is_dir():
-                    shutil.copytree(item, dest, dirs_exist_ok=True, copy_function=private_copy)
+                    shutil.copytree(item, dest, dirs_exist_ok=True, copy_function=private_copy, ignore=check_links)
                 else:
                     private_copy(item, dest)
     except Exception:
@@ -617,11 +701,11 @@ def csv_line_ending(path: Path) -> str:
 
 def parse_sf_json_safely(stdout: str) -> dict | None:
     """Parse sf --json output. Returns None on parse failure."""
-    if not stdout.strip():
+    if not isinstance(stdout, str) or not stdout.strip():
         return None
     try:
-        return json.loads(stdout)
-    except json.JSONDecodeError:
+        return evidence_json.loads(stdout)
+    except ValueError:
         return None
 
 
@@ -630,7 +714,7 @@ def installed_packages(target_org: str) -> list[dict] | None:
     cmd = ["sf", "package", "installed", "list", "--target-org", target_org, "--json"]
     code, stdout, _ = run_sf_subprocess(cmd, timeout_seconds=60)
     data = parse_sf_json_safely(stdout)
-    if code or not isinstance(data, dict) or data.get("status", 0) != 0:
+    if code or not isinstance(data, dict) or type(data.get("status", 0)) is not int or data.get("status", 0) != 0:
         return None
     rows = data.get("result")
     if not isinstance(rows, list) or not all(
@@ -638,14 +722,23 @@ def installed_packages(target_org: str) -> list[dict] | None:
         and (row.get("SubscriberPackageId") or row.get("Id")) for row in rows
     ):
         return None
+    if any("SubscriberPackageVersionId" in row and (
+            not isinstance(row["SubscriberPackageVersionId"], str) or not row["SubscriberPackageVersionId"].strip())
+            for row in rows):
+        return None
+    identifiers = [row.get("SubscriberPackageId") or row["Id"] for row in rows]
+    if len({item[:15] for item in identifiers}) != len(rows):
+        return None
     return rows
 
 
 def package_difference(current, previous):
     if current is None or previous is None:
         return None
-    ids = {row.get("SubscriberPackageId") or row.get("Id") for row in previous}
-    return [row for row in current if (row.get("SubscriberPackageId") or row.get("Id")) not in ids][:10]
+    def identity(row):
+        return (row.get("SubscriberPackageId") or row.get("Id"), row.get("SubscriberPackageVersionId"))
+    ids = {identity(row) for row in previous}
+    return [row for row in current if identity(row) not in ids]
 
 
 def package_request(stdout: str, code: int):
@@ -653,8 +746,7 @@ def package_request(stdout: str, code: int):
     result = data.get("result") if isinstance(data, dict) else None
     if not isinstance(result, dict):
         result = {}
-    status = result.get("Status") or result.get("status")
-    outcome = package_outcome(status, code)
+    status, outcome = package_response(data, code)
     if outcome == "partial" and status is None and code > 0 and not _interrupted(code, "") \
             and isinstance(data, dict) and data.get("message"):
         outcome = "failed"      # the CLI refused the request and says why
@@ -669,16 +761,45 @@ def _outcome_exit(status: str) -> int:
             "abandoned": EXIT_UNDERLYING_FAILED}.get(status, EXIT_POST_FINALIZE_FAILED)
 
 
-def classify_deploy_status(sf_json, exit_code: int) -> tuple[str, int]:
+def deployment_report(target_org: str, job_id: str, timeout_seconds: int = 30) -> dict:
+    """Return a usable report for this job only. An empty mapping means unknown."""
     from ..job_outcomes import deploy_outcome
-    status, _ = deploy_outcome(sf_json, exit_code)
+    command = ["sf", "project", "deploy", "report", "--target-org", target_org, "--job-id", job_id, "--json"]
+    code, stdout, _ = run_sf_subprocess(command, timeout_seconds=timeout_seconds)
+    data = parse_sf_json_safely(stdout)
+    result = data.get("result") if isinstance(data, dict) else None
+    if (code or not isinstance(result, dict) or type(data.get("status", 0)) is not int
+            or data.get("status", 0) or not isinstance(result.get("status"), str)
+            or not result["status"] or not result.get("id")
+            or deploy_outcome(data, code, job_id)[0] == "partial"):
+        return {}
+    return result
+
+
+def classify_deploy_status(sf_json, exit_code: int, *, expected_job_id=None) -> tuple[str, int]:
+    from ..job_outcomes import deploy_outcome
+    status, _ = deploy_outcome(sf_json, exit_code, expected_job_id)
+    if status == "partial":
+        print("Deploy outcome unknown. Check the requested job before retrying.", file=sys.stderr)
     return status, _outcome_exit(status)
 
 
-def classify_bulk_status(sf_json, exit_code: int, *, expected_job_id=None) -> tuple[str, int, str | None]:
+def classify_bulk_status(sf_json, exit_code: int, *, expected_job_id=None, payload=None) -> tuple[str, int, str | None]:
     from ..job_outcomes import bulk_outcome
-    status, job_id = bulk_outcome(sf_json, exit_code, expected_job_id)
+    status, job_id = bulk_outcome(sf_json, exit_code, expected_job_id, payload=payload)
     return status, _outcome_exit(status), job_id
+
+
+def record_bulk_submission(ctx, sf_json, exit_code: int):
+    """Leave a durable job reference even if collecting results is interrupted."""
+    status, _, job_id = classify_bulk_status(sf_json, exit_code, payload=ctx.manifest.get("payload"))
+    if job_id:
+        ctx.manifest["payload"]["bulk_job_id"] = job_id
+        ctx.manifest["snapshot_status"] = "pending_finalize_required" if status == "pending_finalize_required" else "partial"
+        ctx.update_phase("underlying_command", status=status, exit_code=exit_code,
+                         raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")])
+        ctx.save()
+    return capture_bulk_outcome(ctx, sf_json, exit_code)
 
 
 def capture_bulk_outcome(ctx, sf_json, exit_code: int) -> tuple[str, int, str | None]:
@@ -687,7 +808,7 @@ def capture_bulk_outcome(ctx, sf_json, exit_code: int) -> tuple[str, int, str | 
     This is an exact-job read, never a mutation retry. CLI result CSVs and raw
     output stay in this private snapshot, including on partial application.
     """
-    outcome = classify_bulk_status(sf_json, exit_code)
+    outcome = classify_bulk_status(sf_json, exit_code, payload=ctx.manifest.get("payload"))
     status, _, job_id = outcome
     if not job_id or status not in ("partial", "pending_finalize_required"):
         return outcome
@@ -698,7 +819,8 @@ def capture_bulk_outcome(ctx, sf_json, exit_code: int) -> tuple[str, int, str | 
     bundle.atomic_write_json(path, {"command": command, "exit_code": code,
                                     "stdout": stdout, "stderr": stderr})
     ctx.manifest["payload"]["result_observation"] = str(path)
-    observed = classify_bulk_status(parse_sf_json_safely(stdout), code, expected_job_id=job_id)
+    observed = classify_bulk_status(parse_sf_json_safely(stdout), code, expected_job_id=job_id,
+                                    payload=ctx.manifest["payload"])
     if observed[0] in ("complete", "applied_partial", "failed"):
         return observed
     # A failed upload may have no result CSV. Read the same job's REST status;
@@ -716,7 +838,7 @@ def capture_bulk_outcome(ctx, sf_json, exit_code: int) -> tuple[str, int, str | 
         stdout = json.dumps(parsed)
     bundle.atomic_write_json(path, {"command": command, "exit_code": code, "stdout": stdout, "stderr": stderr})
     ctx.manifest["payload"]["job_observation"] = str(path)
-    final = classify_bulk_status(parsed, code, expected_job_id=job_id)
+    final = classify_bulk_status(parsed, code, expected_job_id=job_id, payload=ctx.manifest["payload"])
     # A transient read failure cannot erase the original submitted job identity.
     return final if final[0] in ("complete", "applied_partial", "failed") else outcome
 

@@ -8,6 +8,8 @@ a review CSV; manual recovery uses the separate null-restoring replay CSV.
 from __future__ import annotations
 
 import argparse
+import csv
+import re
 import sys
 import time
 from pathlib import Path
@@ -43,15 +45,16 @@ def run(args: argparse.Namespace) -> int:
 
         try:
             record_ids, fields = _parse_bulk_csv(input_path)
-        except (ValueError, OSError, UnicodeError) as exc:
+        except (ValueError, OSError, csv.Error) as exc:
             ctx.manifest['snapshot_status'] = 'failed'
             ctx.update_phase('pre_snapshot', status='failed', error=str(exc))
             ctx.save()
             print(f'error: before-state capture failed: {exc}', file=sys.stderr)
             return c.EXIT_PRESNAP_FAILED_PROD if ctx.org.is_production else c.EXIT_PRESNAP_FAILED_SANDBOX
         before_csv_path = ctx.snap_dir / "before.csv"
+        missing = set()
         before_count = _bulk_query_before(
-            args.target_org, args.sobject, record_ids, fields, before_csv_path
+            args.target_org, args.sobject, record_ids, fields, before_csv_path, missing=missing
         )
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject,
@@ -69,21 +72,11 @@ def run(args: argparse.Namespace) -> int:
             status="failed" if not before_count else "partial" if before_count < len(record_ids) else "complete",
             duration_seconds=round(time.monotonic() - t0, 2),
         )
-        ctx.save()
-
-        # Codex-R1-P1-05: fail-closed in production if paging short
-        if ctx.org.is_production and before_count < len(record_ids):
-            print(
-                f"error: before-state capture short ({before_count}/{len(record_ids)} rows) "
-                f"on production org {ctx.org.alias!r}; refusing bulk update without "
-                f"complete forensic CSV.",
-                file=sys.stderr,
-            )
-            return c.EXIT_PRESNAP_FAILED_PROD
-
         if before_count < len(record_ids):
-            print(f'warning: before-state capture short ({before_count}/{len(record_ids)} rows); '
-                  'proceeding in nonproduction without complete recovery evidence.', file=sys.stderr)
+            rc = c.incomplete_before(ctx, before_count, len(record_ids), missing or fields)
+            if rc:
+                return rc
+        ctx.save()
 
         # ── Underlying ────────────────────────────────────────────────────
         t0 = time.monotonic()
@@ -101,13 +94,13 @@ def run(args: argparse.Namespace) -> int:
                "--json"]
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=timeout_s)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
         c.bundle.atomic_write_json(ctx.snap_dir / "underlying-command.json",
             {"command": cmd, "exit_code": exit_code, "stdout": stdout, "stderr": stderr})
         sf_json = c.parse_sf_json_safely(stdout)
 
         # Codex-R1-P1-04: bulk-specific classifier (not deploy classifier)
-        snap_status, wrapper_exit, job_id = c.capture_bulk_outcome(ctx, sf_json, exit_code)
+        snap_status, wrapper_exit, job_id = c.record_bulk_submission(ctx, sf_json, exit_code)
         ctx.manifest["payload"]["bulk_job_id"] = job_id
         ctx.manifest["snapshot_status"] = snap_status
         ctx.update_phase("underlying_command",
@@ -124,10 +117,14 @@ def run(args: argparse.Namespace) -> int:
             status="complete",
             duration_seconds=0.0,
         )
+        if snap_status == "complete" and before_count < len(record_ids):
+            return c.finish_record_capture(ctx, snap_status, before_ok=False, after_ok=True)
         ctx.save()
 
         return wrapper_exit
 
+    except c.RecordReadInterrupted:
+        return c.interrupted_record(ctx)
     finally:
         ctx.release_lock()
 
@@ -142,14 +139,9 @@ PAGE_SIZE = 200  # SOQL IN clause safe size; well under 1000-element platform li
 
 def _bulk_query_before(
     target_org: str, sobject: str, record_ids: list[str],
-    fields: list[str], out_path: Path,
+    fields: list[str], out_path: Path, *, missing: set[str] | None = None,
 ) -> int:
-    """Bulk-query before-state of EVERY id; write as CSV. Returns count written.
-
-    Codex-R1-P1-05 closure: page through all input IDs (no silent 1000 cap).
-    Fail-closed (returns 0) if any chunk fails — caller's prod-fail-closed
-    gate then refuses the operation.
-    """
+    """Read by page and count only verified rows. Production requires every input Id."""
     if not record_ids or not fields:
         return 0
     field_list = ",".join(_bulk_csv.capture_fields(fields))
@@ -161,20 +153,20 @@ def _bulk_query_before(
         cmd = ["sf", "data", "query",
                "--target-org", target_org,
                "--query", query, "--json"]
-        code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=180)
-        if code != 0:
-            return 0  # fail-closed
-        chunk_records = _bulk_csv.query_records(stdout)
+        stdout = c.query_before(cmd, timeout_seconds=180)
+        chunk_records = _bulk_csv.query_records(stdout, sobject=sobject) if stdout else None
         if chunk_records is None:
-            return 0
+            break
         # Count each requested record once. The caller compares the count with the
         # input: production stops when it is short, a sandbox keeps what was found.
         wanted = {rid[:15] for rid in chunk}
         found = {}
         for row in chunk_records:
-            if isinstance(row.get("Id"), str) and row["Id"][:15] in wanted:
-                found.setdefault(row["Id"][:15], row)
+            rid = row.get("Id")
+            if isinstance(rid, str) and re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", rid) and rid[:15] in wanted:
+                if found.setdefault(rid[:15], row) != row:
+                    return 0
         all_records.extend(found.values())
     if not all_records:
         return 0
-    return len(all_records) if _bulk_csv.write_capture(out_path, fields, all_records) else 0
+    return _bulk_csv.write_capture(out_path, fields, all_records, missing=missing)

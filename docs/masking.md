@@ -30,14 +30,28 @@ Linux. An Intel Mac is not supported by current versions of `torch`.
 
 ## Set it up once
 
+Choose the command for your installation. With pipx, add the packages to Torque's environment.
+
 ```sh
-# Torque installed with pipx: add the packages to the same place
 pipx inject torque-salesforce "gliner>=0.2.30,<0.2.31" "gliner2>=2.2,<2.3" "onnxruntime>=1.20,<2" \
   "torch>=2.6,<2.16" "transformers>=5.0,<5.23"
-# Torque from a source folder
-python -m pip install '.[mask]'
+```
 
-torque mask setup          # says what it would load, from where, and loads nothing
+For a source install, run this in the source folder with the environment active.
+
+```sh
+python -m pip install '.[mask]'
+```
+
+Preview the download first. This prints the sources and sizes and exits with code 2.
+
+```sh
+torque mask setup
+```
+
+If you want the two models, download them and check the installation.
+
+```sh
 torque mask setup --yes    # loads the two models
 torque mask status
 ```
@@ -49,7 +63,8 @@ Set `TORQUE_MASK_MODELS` to choose the model folder.
 ## Make a copy
 
 So that the original never passes through the assistant, use your own terminal. Run this from
-the workspace folder (`.`). Replace `NAME` with the client slug.
+the workspace folder (`.`). Replace `NAME` with the client slug. Keep the original
+documents, copies and answer outside other clients' and initiatives' folders.
 
 ```sh
 torque mask copy intake.txt reply.txt --workspace . --client NAME
@@ -57,8 +72,11 @@ torque mask copy intake.txt reply.txt --workspace . --client NAME
 
 - Copies start at `clients/NAME/masked/RUN/document-1.txt`. For `--out FOLDER`, choose
   an existing folder the [build-only](ai-access.md) session can read.
-- In one run, matching names share a placeholder even for different people.
-- The list of replacements stays in `clients/NAME/masked/RUN/private/`, readable only by you.
+- In one run, matching names share a placeholder even for different people. Restore uses
+  the first spelling for all of them. Recognised Salesforce IDs keep their case,
+  even inside a web address or a phrase from your word list.
+- `clients/NAME/masked/RUN/private/replacements.json` holds the values and original file paths.
+  On Windows, you, SYSTEM and Administrators have access. On macOS and Linux the file mode is `0600`.
 - The screen shows counts and paths. It never shows a value or the name of your file, because
   an assistant that runs the command reads the screen too.
 
@@ -71,8 +89,15 @@ Lines starting with `#` are comments.
 torque mask restore answer.txt --run RUN --workspace . --client NAME
 ```
 
-Use the original run ID and a UTF-8 answer. Open the private result yourself and check it for
-unknown placeholders. The assistant doesn't need it.
+Use the original run ID and a UTF-8 answer. Keep the original replacement list with
+its run. Restore stops if the list is linked, belongs to a different run or gives a
+placeholder two values. Restore leaves unknown placeholders in place and counts those
+of a type Torque uses. A saved `ADDRESS_001` does not match `ADDRESS_0012`. It does match
+inside a longer word: `BILLING_ADDRESS_001` becomes `BILLING_` and the saved address. Check
+such places in the result.
+Earlier runs could put a plain number right after a placeholder. Their lists still
+let restore read trailing digits as plain text. Open the private result yourself and
+check it. The assistant doesn't need it.
 
 ## What it finds
 

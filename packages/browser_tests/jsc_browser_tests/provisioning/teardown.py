@@ -41,7 +41,8 @@ def carrier_scope(registry):
 class MissingCount(ValueError):
     """Other objects may still have observed survivors."""
 
-    def __init__(self, objects, survivors):
+    def __init__(self, objects, survivors, *, query_failed=False):
+        self.query_failed = query_failed
         super().__init__("No valid cleanup count for " + ", ".join(objects) + ".")
         self.survivors = survivors
 
@@ -56,10 +57,16 @@ def verify_zero_leak(sf, runid: str, objects: list[str]) -> dict[str, int]:
     """
     leaks = {}
     missing = []
+    query_failed = False
     for obj in objects:
-        rows = sf.query(
-            f"SELECT COUNT(Id) c FROM {obj} WHERE Name LIKE '{runid}-%'", all_rows=True,
-        )
+        try:
+            rows = sf.query(
+                f"SELECT COUNT(Id) c FROM {obj} WHERE Name LIKE '{runid}-%'", all_rows=True,
+            )
+        except Exception:
+            query_failed = True
+            missing.append(obj)
+            continue
         row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
         count = row.get("c") if isinstance(row, dict) else None
         if type(count) is not int or count < 0:
@@ -67,5 +74,5 @@ def verify_zero_leak(sf, runid: str, objects: list[str]) -> dict[str, int]:
         elif count:
             leaks[obj] = count
     if missing:
-        raise MissingCount(missing, leaks)
+        raise MissingCount(missing, leaks, query_failed=query_failed)
     return leaks

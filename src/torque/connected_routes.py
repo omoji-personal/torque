@@ -16,6 +16,8 @@ from functools import lru_cache, wraps
 import os
 import re
 import shlex
+import shutil
+import sys
 
 from . import gate as g
 
@@ -2116,7 +2118,7 @@ def _segment(words: list[str], depth: int) -> list[Route]:
 
 def _segment_words(words: list[str], depth: int) -> list[Route]:
     had_assignment = False
-    questions = []
+    questions, given = [], []
     if words and _is_keyword(words[0]) and words[0] in ("for", "select", "case"):
         return [Route("local", None, " ".join(words[:5]))]
     while words and ((_is_keyword(words[0]) and not had_assignment) or _is_assignment(words[0])
@@ -2138,34 +2140,161 @@ def _segment_words(words: list[str], depth: int) -> list[Route]:
                 questions.append(Route("unverifiable", None, str(name) + " (defines what this command name runs)"))
             words = words[1:] if getattr(words[0], "function", False) else words[2:]
             continue
-        had_assignment = had_assignment or _is_assignment(words[0])
+        if _is_assignment(words[0]):
+            had_assignment = True
+            given.append(words[0])
         words = words[1:]
     if not words:
         return questions + ([] if not had_assignment else [Route("local", None, "")])
     if words[0] == "[[" and not had_assignment and not getattr(words[0], "quoted", False):
         return questions + [Route("local", None, " ".join(words[:5]))]
-    routes = questions + _segment_core(words, depth)
+    routes = questions + _with_loading(given, lambda: _segment_core(words, depth))
     if had_assignment:
         # A variable set for one command (HOME, SF_*) can point an alias at another org.
         routes = _asked_as_well(routes, " (with a variable assignment)")
     return routes
 
 
+def _with_loading(given: list[str], read, files: bool = False) -> list[Route]:
+    """What `read` returns while the variables these assignments set are in place. With `files`
+    the command is started by a program, which knows no shell builtins."""
+    names = _loading_names(given, [str(word).split("=", 1)[0] for word in given])
+    token = _LOADING.set(_LOADING.get() | names | ({_FILES_ONLY} if files else set()))
+    try:
+        return read()
+    finally:
+        _LOADING.reset(token)
+
+
 def _asked_as_well(routes: list[Route], note: str) -> list[Route]:
     """The routes of a command the gate cannot fully check (a variable is set for it).
-    A read keeps its route, so the consent's data classes still have to cover it,
-    and gets an `unverifiable` route beside it: the consultant is asked. A write
-    becomes `unverifiable` alone, as before: an approval was granted for the org
-    the alias named without the variable, so it cannot stand for this call."""
+    Each keeps its route and gets an `unverifiable` route beside it. For a read the
+    consent's data classes still have to cover it, and the consultant is asked. An org
+    write is refused with the two together: its approval was granted for the org the
+    alias named without the variable, and a yes to the question cannot replace it."""
     out = []
     for route in routes:
-        if route.kind in ("read", "check_only"):
+        if route.kind in ("read", "check_only", "org_write"):
             out.append(route)
         if route.kind in ("read", "check_only", "org_write", "browser_write"):
             out.append(Route("unverifiable", route.org, route.detail + note, route.client))
         else:
             out.append(route)
     return out
+
+
+_OTHER_PROGRAM_NOTE = " (a program at this path, not the installed one)"
+_SYSTEM_FOLDERS = ("/bin", "/usr/bin", "/sbin", "/usr/sbin")
+
+
+def _place(path: str) -> str:
+    """One spelling for a path, so that two of them can be compared."""
+    if _WINDOWS:
+        path = re.sub(r"\A/([a-zA-Z])(?=/|\Z)", r"\1:", path)  # Git Bash writes C:\ as /c/
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _program_place(path: str) -> str:
+    place = _place(path)
+    return re.sub(r"\.(?:cmd|exe|bat|ps1)\Z", "", place, flags=re.IGNORECASE) if _WINDOWS else place
+
+
+@lru_cache(maxsize=128)
+def _installed_places(names: tuple[str, ...], _path: str) -> frozenset:
+    found = [place for place in map(shutil.which, names) if place and os.path.isabs(place)]
+    if g.CONSOLE_SCRIPTS.keys() & set(names) or g.PY_LAUNCHER_RE.match(names[0]):
+        # The installation this gate itself runs from, and a checkout's own start file.
+        checkout = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bin")
+        found += [os.path.join(os.path.dirname(sys.executable), name) for name in names]
+        found += [os.path.join(checkout, "torque")] if "torque" in names else []
+    return frozenset(_program_place(place) for name in found for place in (name, os.path.realpath(name)))
+
+
+def _is_installed(word: str) -> bool:
+    """A program named by its name alone, which the shell looks up on PATH, or by the full path
+    of the installed one. A file of the same name anywhere else, a project's own copy or a link
+    to the program included, can hold anything: this module reads command lines, not files."""
+    if not re.search(r"[/\\]", word) or re.fullmatch(r"@salesforce/cli(?:@[^/\\]*)?", word, re.IGNORECASE):
+        return True
+    if re.fullmatch(r"/(?:usr/)?s?bin/[^/\\]+", word):
+        return True
+    path = str(word) if getattr(word, "quoted", False) else os.path.expanduser(word)
+    if not os.path.isabs(re.sub(r"\A/([a-zA-Z])(?=/)", r"\1:", path) if _WINDOWS else path):
+        return False
+    names = ("sf", "sfdx") if g._is_sf_token(word) else (g._written_name(word),)
+    return _program_place(path) in _installed_places(names, os.environ.get("PATH") or "")
+
+
+# Variables that choose the program a name runs, or code that any program loads before its own ...
+_LOADS_ANY = re.compile(r"(?:PATH|path|PATHEXT|(?:LD|DYLD)_\w+|\$)\Z")
+# ... and those that choose code or plugins for Node, Python, the Salesforce CLI and Torque.
+_LOADS_THEIRS = re.compile(r"(?:HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|PYTHON\w+|"
+                           r"(?:NODE|XDG|SF|SFDX|TORQUE|JSC|OPENSSL)_\w+)\Z")
+# Names of those families that choose no code: messages, logs, waiting, the workspace and the client.
+_LOADS_NOTHING = re.compile(r"(?:PYTHON(?:DONTWRITEBYTECODE|UNBUFFERED|UTF8|IOENCODING|HASHSEED)|"
+                            r"TORQUE_(?:WORKSPACE|CLIENT|EXTERNAL_AI|GEMINI_MODELS)|"
+                            r"NODE_(?:ENV|NO_WARNINGS|DISABLE_COLORS|NO_READLINE)|"
+                            r"(?:SF|SFDX)_(?:LOG_LEVEL|DISABLE_\w+|AUTOUPDATE_DISABLE|JSON_TO_STDOUT|HIDE_\w+|"
+                            r"SKIP_NEW_VERSION_CHECK|USE_PROGRESS_BAR|ORG_API_VERSION))\Z")
+_LOADS_NOTE = " (after a variable that chooses the program or the code it loads)"
+_USUAL_FOLDERS = {*_SYSTEM_FOLDERS, "/usr/local/bin", "/usr/local/sbin", "/opt/homebrew/bin", "/opt/homebrew/sbin"}
+# What the shell runs itself, wherever PATH points, unless a program such as env starts it.
+_BUILTINS = {"cd", "pushd", "popd", "dirs", "echo", "printf", "pwd", "test", "[", "[[", "true", "false", ":", "export",
+             "unset", "set", "shift", "read", "exit", "return", "local", "declare", "typeset", "readonly", "alias",
+             "unalias", "hash", "wait", "jobs", "fg", "bg", "kill", "type", "history", "command", "builtin", "exec"}
+_SHELL_WRAPPERS = {"command", "builtin", "noglob", "nocorrect"}   # the shell's own: a builtin stays one behind them
+_FILES_ONLY = "(files only)"
+_LOADING: ContextVar[frozenset] = ContextVar("torque_loading_names", default=frozenset())
+
+
+def _usual_path(words: list[str]) -> bool:
+    """These words give PATH only the usual folders, those this session already looks in, and itself."""
+    usual = {_place(place) for place in (*_USUAL_FOLDERS, *(os.environ.get("PATH") or "").split(os.pathsep))
+             if os.path.isabs(place) or place in _USUAL_FOLDERS}
+    home, places = os.path.expanduser("~") if "HOME" not in _LOADING.get() else "", []
+    for word in words:
+        name, given, value = str(word).partition("=")
+        if name != "PATH":
+            continue
+        if not given:
+            # `export PATH` hands on what is there. read, unset and printf -v change it.
+            places.append("$PATH" if words[0] in ("export", "readonly", "declare", "typeset") else "")
+        elif "$" in "".join(c for c in _raw(word) if c not in _FILLED_MARKS and c != "$").translate(_UNMASK):
+            places.append("")           # a `$` in single quotes is part of a folder's name
+        else:
+            places += value.split(":")
+    return bool(places) and all(
+        place in ("$PATH", "${PATH}") or place != "" and _place(
+            re.sub(r"\A(?:~|\$HOME|\$\{HOME\})(?=/)", lambda _: home or "?", place)) in usual for place in places)
+
+
+def _loading_names(words: list[str], names: list[str]) -> frozenset:
+    """Those of the names these words set that choose a program or its code."""
+    if "$" in names:
+        # A name the shell builds, or only a value it fills in after a plain `NAME=`.
+        plain = [_NAME_AT_START.fullmatch(_raw(word).partition("=")[0]) for word in words if "=" in _raw(word)]
+        built = [word for word in words if (_filled(word) or _LOOSE_CHARS & set(_raw(word)))
+                 and not ("=" in _raw(word) and _NAME_AT_START.fullmatch(_raw(word).partition("=")[0]))]
+        names = [name for name in names if name != "$" or built] + [name.group(1) for name in plain if name]
+    found = {"PATH" if _WINDOWS and name == "Path" else name for name in names}
+    found = {name for name in found if (_LOADS_ANY.match(name) or _LOADS_THEIRS.match(name))
+             and not _LOADS_NOTHING.match(name)}
+    if "PATH" in found and _usual_path(words):
+        found.discard("PATH")
+    if "path" in found and (_WINDOWS or os.path.basename(os.environ.get("SHELL") or "") in ("bash", "sh", "dash")):
+        found.discard("path")           # zsh ties `path` to PATH; these shells do not
+    return frozenset(found)
+
+
+def _loads_code(first: str) -> bool:
+    """A variable set before this command can make it run other code than its name says."""
+    names, name = _LOADING.get(), _basename(first)
+    if not names - {_FILES_ONLY} or name in _BUILTINS and _FILES_ONLY not in names:
+        return False
+    if any(_LOADS_ANY.match(found) for found in names):
+        return True
+    return g._is_sf_token(first) or name in g.CONSOLE_SCRIPTS or name in ("node", "nodejs") \
+        or bool(g.PY_LAUNCHER_RE.match(name))
 
 
 _ADDS_WORDS_NOTE = " (the shell adds words to it at run time)"
@@ -2231,6 +2360,24 @@ def _torque_routes(words: list[str], rest: list[str], detail: str) -> list[Route
 
 
 def _segment_core(words: list[str], depth: int) -> list[Route]:
+    """The routes of one command. A program at a path of its own is judged by its name, so a
+    refusal and the consent a read needs still count, and asked about."""
+    routes = _named_program(words, depth)
+    if any(route.kind == "unverifiable" or route.kind in REFUSED_KINDS for route in routes):
+        return routes
+    if not _is_installed(words[0]):
+        note = _OTHER_PROGRAM_NOTE
+    elif all(route.kind == "local" for route in routes) and _loads_code(words[0]):
+        note = _LOADS_NOTE
+    else:
+        return routes
+    # A write stays a write: a yes to the question never stands in for its approval. A local
+    # command that names a client or a workspace keeps its route, which decides whose it is.
+    return [Route("unverifiable", None, " ".join(words[:5]) + note),
+            *(route for route in routes if route.kind != "local" or route.client or route.workspace)]
+
+
+def _named_program(words: list[str], depth: int) -> list[Route]:
     first = words[0]
     head, rest = _basename(first), words[1:]
     # The mark keeps a cut line from reading as if its last word were the problem, and a
@@ -2242,7 +2389,7 @@ def _segment_core(words: list[str], depth: int) -> list[Route]:
     if "$" in first or "`" in first:
         return [Route("unverifiable", None, detail + " (command built at run time)")]
     if head == "env":
-        i, unknown = 0, False
+        i, unknown, looked_up = 0, False, []
         while i < len(rest) and (rest[i].startswith("-") or _ASSIGN_RE.match(rest[i])):
             if rest[i] == "--":             # the end of env's options: assignments may follow, then the command
                 i += 1
@@ -2262,6 +2409,9 @@ def _segment_core(words: list[str], depth: int) -> list[Route]:
                 for at, letter in enumerate(word[1:]):
                     if letter == "S":
                         return [Route("unverifiable", None, detail)]
+                    if letter == "P":
+                        # `env -P DIR name` looks for the program there.
+                        looked_up.append("PATH=" + (word[at + 2:] or "".join(map(str, rest[i + 1:i + 2]))))
                     if "-" + letter in _ENV_VALUES:
                         took = 1 if at + 2 < len(word) else 2
                         break
@@ -2274,8 +2424,9 @@ def _segment_core(words: list[str], depth: int) -> list[Route]:
         inner = rest[i:]
         if not inner:
             return [Route("local", None, detail)]
-        assigned = any(_ASSIGN_RE.match(w) for w in rest[:i])
-        routes = _segment_core(inner, depth)
+        given = [*looked_up, *(w for w in rest[:i] if _ASSIGN_RE.match(w))]
+        assigned = bool(given)          # `-P` too chooses the program, as a variable would
+        routes = _with_loading(given, lambda: _segment_core(inner, depth), files=True)
         if assigned:
             routes = _asked_as_well(routes, " (with a variable assignment)")
         if unknown:
@@ -2356,7 +2507,8 @@ def _segment_core(words: list[str], depth: int) -> list[Route]:
                 w.startswith("-") and not w.startswith("--") and set("vV") & set(w[1:])
                 for w in rest[:_wrapper_options(head, rest)[0]]):
             return [Route("local", None, detail)]
-        routes = _segment_core(inner, depth) if inner else [Route("local", None, detail)]
+        routes = _with_loading([], lambda: _segment_core(inner, depth), files=head not in _SHELL_WRAPPERS) \
+            if inner else [Route("local", None, detail)]
         if _wrapper_options(head, rest)[1]:
             routes = [Route("unverifiable", None, detail + f" (an option of `{head}` the gate does not know)"),
                       *routes]
@@ -2612,7 +2764,7 @@ def _exports(words: list[str]) -> bool:
 _NET_KINDS = (*REFUSED_KINDS, "admin", "read", "check_only", "org_write", "browser_write", "no_org")
 
 
-_BASH_READINGS: ContextVar[dict[tuple[str, int, bool], list[Route]] | None] = ContextVar(
+_BASH_READINGS: ContextVar[dict[tuple[str, int, bool, frozenset], list[Route]] | None] = ContextVar(
     "torque_bash_readings", default=None)
 
 
@@ -2626,14 +2778,18 @@ def _bounded_bash(reader):
             readings = {}
             token = _BASH_READINGS.set(readings)
         try:
-            key = (command, _depth, _net)
+            key = (command, _depth, _net, _LOADING.get())
             if key not in readings:
                 refused = [Route("admin", None, "Bash command exceeds the reader's complexity limit")]
                 if len(readings) >= 128:
                     return refused
                 readings[key] = refused
                 try:
-                    readings[key] = reader(command, _depth, _net)
+                    loading = _LOADING.set(_LOADING.get())  # what a line sets ends with it
+                    try:
+                        readings[key] = reader(command, _depth, _net)
+                    finally:
+                        _LOADING.reset(loading)
                 except RecursionError:
                     pass
             return list(readings[key])
@@ -2690,6 +2846,11 @@ def classify_bash(command: str, _depth: int = 0, _net: bool = True) -> list[Rout
     if _BASH_RUNS & set(passing):
         routes.append(Route("unverifiable", None, "${" + sorted(_BASH_RUNS & set(passing))[0]
                             + "...} (Bash runs commands from this variable)"))
+    _LOADING.set(_LOADING.get() | _loading_names([], passing))
+    if any(words and _is_keyword(words[0]) and words[0] in ("for", "while", "until", "select") for words in segments):
+        # A loop runs its first commands once more after what its last ones set.
+        for words in segments:
+            _LOADING.set(_LOADING.get() | _loading_names(words, _assigned_names(words)))
     joined = _split(command or "", _join=True)
     for words in segments:
         found = _segment(words, _depth)
@@ -2704,6 +2865,11 @@ def classify_bash(command: str, _depth: int = 0, _net: bool = True) -> list[Rout
             # assignment to a variable that is exported already (`PATH=/x:$PATH; sf ...`
             # runs another sf, `HOME=/x; sf ...` reads other aliases; checked in real Bash).
             found = _asked_as_well(found, exported)
+        # The whole text is searched last: a long here-document has hundreds of lines, and almost none sends anything.
+        if any("$" in word for word in words) and any(_basename(word) in NETWORK for word in words) and SF_HOSTS.search(text):
+            # The address stands in a variable or a loop: asked about like the address itself.
+            found = [*found, Route("unverifiable", None, " ".join(words[:3])
+                                   + " (the line names a Salesforce host, and a variable can hand it to this request)")]
         routes.extend(found)
         pieces = [_brace_expand(getattr(word, "written", _raw(word))) for word in words]
         if any(made != [getattr(word, "written", _raw(word))] for made, word in zip(pieces, words)):
@@ -2717,6 +2883,7 @@ def classify_bash(command: str, _depth: int = 0, _net: bool = True) -> list[Rout
             counted = {(route.kind, route.org) for route in routes if route.kind in ("org_write", "browser_write", "admin")}
             routes.extend(route for route in made if route.kind != "local" and (route.kind, route.org) not in counted)
         names = _assigned_names(words)
+        _LOADING.set(_LOADING.get() | _loading_names(words, names))
         if _BASH_RUNS & set(names):
             routes.append(Route("unverifiable", None, " ".join(words[:5]) + " (Bash runs commands from this variable)"))
         if not exported and _exports(words):

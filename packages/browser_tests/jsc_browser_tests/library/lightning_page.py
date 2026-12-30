@@ -169,13 +169,18 @@ class LightningPage:
         t0 = time.monotonic()
         url = f"{self.instance_url}/lightning/r/{object_api}/{record_id}/view"
         try:
-            await self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            response = await self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
             await self._wait_lightning_ready()
+            parts = urllib.parse.urlsplit(self.page.url).path.strip("/").split("/")
+            if (getattr(response, "status", 0) >= 400 or len(parts) != 5
+                    or parts[:2] != ["lightning", "r"] or parts[-1] != "view"
+                    or parts[2].casefold() != object_api.casefold() or parts[3][:15] != record_id[:15]):
+                raise ValueError("The requested record URL did not load")
             return StepResult(
                 step_name=f"goto_record:{object_api}:{record_id[:6]}",
                 status="PASS", fidelity="USER_FIDELITY",
                 duration_seconds=time.monotonic() - t0,
-                detail=f"current URL: {self.page.url}",
+                detail="Requested path reached and Lightning shell visible",
             )
         except Exception as e:
             return StepResult(
@@ -196,13 +201,16 @@ class LightningPage:
         t0 = time.monotonic()
         url = f"{self.instance_url}/lightning/setup/{setup_slug.lstrip('/')}"
         try:
-            await self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            response = await self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
             await self._wait_lightning_ready()
+            if (getattr(response, "status", 0) >= 400 or
+                    urllib.parse.urlsplit(self.page.url).path.rstrip("/") != urllib.parse.urlsplit(url).path.rstrip("/")):
+                raise ValueError("The requested Setup URL did not load")
             return StepResult(
                 step_name=f"goto_setup:{setup_slug.split('/')[0]}",
                 status="PASS", fidelity="USER_FIDELITY",
                 duration_seconds=time.monotonic() - t0,
-                detail=f"current URL: {self.page.url}",
+                detail="Requested path reached and Lightning shell visible",
             )
         except Exception as e:
             return StepResult(
@@ -234,7 +242,7 @@ class LightningPage:
         step = f"click_subtab:{name}"
 
         strategies = [
-            ("get_by_role(link)", lambda: self.page.get_by_role("link", name=name)),
+            ("get_by_role(link)", lambda: self.page.get_by_role("link", name=name, exact=True)),
             ("get_by_text(exact)",
              lambda: self.page.get_by_text(name, exact=True).first),
             ("a[title]",
@@ -289,8 +297,8 @@ class LightningPage:
 
         # Strategy 1: get_by_label (Lightning form fields)
         strategies = [
-            ("get_by_label", lambda fr: fr.get_by_label(label).first),
-            ("get_by_placeholder", lambda fr: fr.get_by_placeholder(label).first),
+            ("get_by_label", lambda fr: fr.get_by_label(label, exact=True).first),
+            ("get_by_placeholder", lambda fr: fr.get_by_placeholder(label, exact=True).first),
         ]
         for sname, builder in strategies:
             try:
@@ -352,7 +360,8 @@ class LightningPage:
 
         strategies = [
             ("get_by_role(button)",
-             lambda fr: fr.get_by_role("button", name=name).first),
+             # An edit page shows Save above and below the form: the first one is used.
+             lambda fr: fr.get_by_role("button", name=name, exact=True).first),
             ("input[value]",
              lambda fr: fr.locator(f"input[value={name!r}]").first),
         ]
@@ -368,8 +377,13 @@ class LightningPage:
                 clicked = True
                 used = sname
                 break
-            except Exception:
-                continue
+            except Exception as exc:
+                # A click timeout can occur after the action has already taken effect.
+                return StepResult(
+                    step_name=step, status="FAIL", fidelity=FIDELITY_LAYER_2_FALLBACK,
+                    duration_seconds=time.monotonic() - t0,
+                    detail=f"Click outcome unknown ({type(exc).__name__}). Check before retrying.",
+                )
 
         if not clicked:
             return StepResult(
@@ -406,13 +420,13 @@ class LightningPage:
         and walk iframes for both.
         """
         t0 = time.monotonic()
-        step = f"set_combobox:{label}={option}"
+        step = f"set_combobox:{label}"
 
         # Strategy A: classic <select> in any frame
         async def try_classic_select():
             for fr in [self.page.main_frame] + list(self.page.frames):
                 try:
-                    sel = fr.get_by_label(label).first
+                    sel = fr.get_by_label(label, exact=True).first
                     if await sel.count() > 0:
                         # Check it's a <select>
                         tag = await sel.evaluate("el => el.tagName")
@@ -432,11 +446,11 @@ class LightningPage:
 
         # Strategy B: Lightning lightning-combobox in main frame
         try:
-            combo = self.page.get_by_label(label).first
+            combo = self.page.get_by_label(label, exact=True).first
             if await combo.count() > 0:
                 await combo.click(timeout=DEFAULT_TIMEOUT_MS)
                 # Listbox usually appears as role=listbox; option as role=option
-                opt = self.page.get_by_role("option", name=option).first
+                opt = self.page.get_by_role("option", name=option, exact=True)
                 await opt.click(timeout=DEFAULT_TIMEOUT_MS)
                 return StepResult(
                     step_name=step, status="PASS", fidelity=FIDELITY_LAYER_2_FALLBACK,
@@ -449,7 +463,7 @@ class LightningPage:
         return StepResult(
             step_name=step, status="FAIL", fidelity=FIDELITY_LAYER_2_FALLBACK,
             duration_seconds=time.monotonic() - t0,
-            detail=f"no combobox matched label {label!r} with option {option!r}",
+            detail=f"Could not select the requested option for {label!r}",
         )
 
     async def dismiss_modal(self) -> StepResult:
@@ -463,13 +477,13 @@ class LightningPage:
 
         strategies = [
             ("button:Cancel",
-             lambda fr: fr.get_by_role("button", name="Cancel").first),
+             lambda fr: fr.get_by_role("button", name="Cancel", exact=True).first),
             ("input[Cancel]",
              lambda fr: fr.locator("input[value='Cancel']").first),
             ("button:Close",
-             lambda fr: fr.get_by_role("button", name="Close").first),
+             lambda fr: fr.get_by_role("button", name="Close", exact=True).first),
             ("button:Close this window",
-             lambda fr: fr.get_by_role("button", name="Close this window").first),
+             lambda fr: fr.get_by_role("button", name="Close this window", exact=True).first),
         ]
         for sname, builder in strategies:
             fr, loc = await self._try_iframes(builder)
@@ -500,14 +514,20 @@ class LightningPage:
             safe_name += ".png"
         path = self.run_dir / safe_name
         try:
-            await self.page.screenshot(path=str(path), full_page=full_page)
-            # Restrict permissions — screenshots may contain PII per
-            # qa-orchestration.md Vision surface posture
-            try:
-                import os
-                os.chmod(path, 0o600)
-            except Exception:
-                pass
+            from ..login import write_private
+            # Capture in memory and publish once from a private (0o600) file.
+            image = await self.page.screenshot(full_page=full_page)
+            if not image:
+                raise ValueError("Screenshot was empty")
+            for number in range(1000):
+                try:
+                    write_private(path, image, new_only=True)
+                    break
+                except FileExistsError:
+                    path = self.run_dir / f"{safe_name[:-4]}-{number + 2}.png"
+            else:
+                raise FileExistsError("Screenshot names exhausted")
+            safe_name = path.name
             return StepResult(
                 step_name=f"screenshot:{safe_name}",
                 status="PASS", fidelity="USER_FIDELITY",

@@ -1,5 +1,6 @@
 """Multi-format transcript parser (VTT, SRT, Zoom plaintext)."""
 from __future__ import annotations
+import math
 import re
 from dataclasses import dataclass
 
@@ -19,7 +20,7 @@ def detect_format(content: str) -> str:
     first = lines[0].strip()
     if first.startswith("WEBVTT"):
         return "vtt"
-    if first.isdigit() and len(lines) > 1 and "-->" in lines[1]:
+    if (first.isdigit() and len(lines) > 1 and "-->" in lines[1]) or "-->" in first:
         return "srt"
     if re.match(r"^\d+:\d+", first):
         return "zoom_plaintext"
@@ -31,17 +32,33 @@ def detect_format(content: str) -> str:
 
 def _parse_ts_to_seconds(ts: str) -> float:
     ts = ts.strip().replace(",", ".")
-    parts = ts.split(":")
-    if len(parts) == 3:
-        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
-    if len(parts) == 2:
-        return int(parts[0]) * 60 + float(parts[1])
-    return float(parts[0])
+    if not re.fullmatch(r"(?:\d+:){0,2}\d+(?:\.\d+)?", ts):
+        raise ValueError("Invalid transcript time")
+    parts = [float(part) for part in ts.split(":")]
+    if any(part >= 60 for part in parts[1:]):
+        raise ValueError("Transcript time out of range")
+    seconds = sum(value * 60**i for i, value in enumerate(reversed(parts)))
+    if not math.isfinite(seconds):
+        raise ValueError("Nonfinite transcript time")
+    return seconds
+
+
+def _cue_times(line: str) -> tuple[float, float]:
+    first, _, last = line.partition("-->")
+    if not last.strip() or "-->" in last:
+        raise ValueError("Invalid transcript cue")
+    start, end = _parse_ts_to_seconds(first), _parse_ts_to_seconds(last.split()[0])
+    if end < start:
+        raise ValueError("Transcript cue ends before it starts")
+    return start, end
+
+
+_TAG = re.compile(r"</?(?:b|i|u|v|c|ruby|rt|lang|font)(?:[.\s][^>]*)?>|<\d[\d:.]*>", re.I)
 
 
 def _parse_vtt(content: str) -> list[Segment]:
     segments: list[Segment] = []
-    blocks = re.split(r"\n\n+", content.strip())
+    blocks = re.split(r"\n[ \t]*\n", content.strip())
     for block in blocks:
         lines = block.strip().splitlines()
         if not lines:
@@ -55,9 +72,7 @@ def _parse_vtt(content: str) -> list[Segment]:
                 break
         if not ts_line:
             continue
-        parts = ts_line.split("-->")
-        start = _parse_ts_to_seconds(parts[0])
-        end = _parse_ts_to_seconds(parts[1].split()[0])
+        start, end = _cue_times(ts_line)
         raw_text = " ".join(text_lines).strip()
         speaker = ""
         v_match = re.match(r"<v\s+([^>]+)>(.+?)(?:</v>)?$", raw_text)
@@ -69,7 +84,7 @@ def _parse_vtt(content: str) -> list[Segment]:
             if sp_match:
                 speaker = sp_match.group(1).strip()
                 raw_text = sp_match.group(2).strip()
-        raw_text = re.sub(r"<[^>]+>", "", raw_text).strip()
+        raw_text = _TAG.sub("", raw_text).strip()
         if raw_text:
             segments.append(Segment(start, end, speaker, raw_text))
     return segments
@@ -77,7 +92,7 @@ def _parse_vtt(content: str) -> list[Segment]:
 
 def _parse_srt(content: str) -> list[Segment]:
     segments: list[Segment] = []
-    blocks = re.split(r"\n\n+", content.strip())
+    blocks = re.split(r"\n[ \t]*\n", content.strip())
     for block in blocks:
         lines = block.strip().splitlines()
         if len(lines) < 2:
@@ -89,9 +104,7 @@ def _parse_srt(content: str) -> list[Segment]:
                 break
         if ts_idx is None:
             continue
-        parts = lines[ts_idx].split("-->")
-        start = _parse_ts_to_seconds(parts[0])
-        end = _parse_ts_to_seconds(parts[1].split()[0])
+        start, end = _cue_times(lines[ts_idx])
         text_lines = lines[ts_idx + 1:]
         raw_text = " ".join(text_lines).strip()
         speaker = ""
@@ -99,7 +112,7 @@ def _parse_srt(content: str) -> list[Segment]:
         if sp_match:
             speaker = sp_match.group(1).strip()
             raw_text = sp_match.group(2).strip()
-        raw_text = re.sub(r"<[^>]+>", "", raw_text).strip()
+        raw_text = _TAG.sub("", raw_text).strip()
         if raw_text:
             segments.append(Segment(start, end, speaker, raw_text))
     return segments
@@ -150,7 +163,7 @@ def _parse_zoom_plaintext(content: str, fallback_duration: float = 0.0) -> list[
 
 
 def parse_transcript(content: str, fallback_duration: float = 0.0) -> tuple[str, list[Segment]]:
-    content = content.removeprefix("\ufeff")
+    content = content.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     fmt = detect_format(content)
     if fmt == "vtt":
         return fmt, _parse_vtt(content)

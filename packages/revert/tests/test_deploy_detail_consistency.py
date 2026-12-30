@@ -95,3 +95,9 @@ def test_failure_and_pending_statuses_keep_their_existing_classification():
         details={'componentFailures': [{'problem': 'Expected failure'}]})) == ('failed', JOB)
     assert deploy_outcome(successful(status='InProgress', done=False,
         details={'runTestResult': {'numTestsRun': 1}})) == ('pending_finalize_required', JOB)
+
+
+@pytest.mark.parametrize("deployed,total", [(1, 2), (2, 1), (True, 1), (0, "bad")])
+def test_component_counts_must_agree_before_deploy_success(deployed, total):
+    data = successful(numberComponentsDeployed=deployed, numberComponentsTotal=total)
+    assert deploy_outcome(data) == ("partial", JOB)

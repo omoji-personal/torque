@@ -55,18 +55,41 @@ def undo(tmp_path, monkeypatch, values, after, operation="revert"):
     from argparse import Namespace
     from jsc_revert.wrappers import data_update as update
 
+    record_id = "001000000000001AAA"
+    phases = {}
+
     class Context:
         def __init__(self, **kwargs):
             self.org, self.snap_dir = Namespace(is_production=False), tmp_path
             self.manifest = {"operation_type": kwargs["operation_type"], "payload": {}}
-        def __getattr__(self, name):
-            return lambda *a, **k: 0
-    rows = iter([{"Id": "001000000000001AAA"}, after])
+        def resolve_org(self): return 0
+        def acquire_org_lock(self): return 0
+        def release_lock(self): pass
+        def init_snapshot_dir(self): pass
+        def set_revert_capabilities(self): pass
+        def save(self): pass
+        def update_phase(self, name, **fields): phases[name] = fields["status"]
+
+    # Even a field missing from the readback was present before the write.
+    before = {"Id": record_id, **dict.fromkeys(read_as_sf(values), "before")}
+    target = ["--target-org", "x", "--sobject", "Account", "--record-id", record_id]
+    get = ["sf", "data", "get", "record", *target, "--json"]
+    write = ["sf", "data", "update", "record", *target, "--values", values, "--json"]
+    calls = []
+
+    def answer(command, **kwargs):
+        assert command == [get, write, get][len(calls)]
+        calls.append(command)
+        result = [before, {"success": True, "id": record_id, "errors": []}, {"Id": record_id, **after}][len(calls) - 1]
+        return 0, json.dumps({"status": 0, "result": result}), ""
+
     monkeypatch.setattr(update.c, "WrapperContext", Context)
-    monkeypatch.setattr(update, "_query_record", lambda *a: next(rows))
-    monkeypatch.setattr(update.c, "run_sf_subprocess", lambda *a, **k: (0, '{"result": {"success": true}}', ""))
-    return update.run(Namespace(target_org="x", sobject="Account", record_id="001000000000001AAA", values=values,
+    monkeypatch.setattr(update.c, "run_sf_subprocess", answer)
+    code = update.run(Namespace(target_org="x", sobject="Account", record_id=record_id, values=values,
                                 operation_type=operation, parent_snapshot_id="snapAbc", invoking_intent=None))
+    assert calls == [get, write, get]
+    assert phases["pre_snapshot"] == phases["underlying_command"] == "complete"
+    return code
 
 
 @pytest.mark.parametrize("values,after", [
@@ -84,6 +107,11 @@ def test_an_undo_the_org_did_not_keep_is_not_reported_as_done(tmp_path, monkeypa
     assert undo(tmp_path, monkeypatch, "Name='Old Name' Stage__c=Draft Gone__c=1", after) == 21
     err = capsys.readouterr().err
     assert "does not hold the old value of Gone__c, Stage__c" in err and "private value" not in err
+
+
+def test_an_undo_can_read_every_field_and_still_find_a_lost_value(tmp_path, monkeypatch, capsys):
+    assert undo(tmp_path, monkeypatch, "Stage__c=Draft", {"Stage__c": "Open"}) == 21
+    assert "does not hold the old value of Stage__c" in capsys.readouterr().err
 
 
 def test_an_ordinary_update_is_not_judged_by_its_read_back(tmp_path, monkeypatch):

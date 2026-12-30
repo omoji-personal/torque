@@ -14,6 +14,8 @@ def released():
 
 def test_main_between_two_releases_has_a_version_of_its_own():
     # `torque --version` has to tell the release from the source that follows it.
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8").split("[project]\n", 1)[1].split("\n[", 1)[0]
+    assert f'version = "{torque.__version__}"' in project.splitlines()
     changes = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## ")[1]
     number = lambda version: int(re.match(r"2\.0\.0a(\d+)", version).group(1))
     if changes.startswith("Unreleased") and "\n- " in changes:
@@ -34,6 +36,16 @@ def test_the_proof_page_is_current_and_names_what_ran_live():
         assert f"(validation-{record}.md)" in page, record
     # The September record it replaced is kept under its own name.
     assert "# Validation through alpha 9" in (ROOT / "docs/validation-alpha9.md").read_text(encoding="utf-8")
+
+
+def test_release_guides_link_to_the_latest_validation_record():
+    alpha = released().split("a")[-1]
+    record = ROOT / "docs" / f"validation-alpha{alpha}.md"
+    assert "## Remaining acceptance" in record.read_text(encoding="utf-8")
+    for name in ("README.md", "docs/validation.md", "docs/installation.md"):
+        page = ROOT / name
+        link = record.relative_to(page.parent).as_posix()
+        assert f"]({link})" in page.read_text(encoding="utf-8"), name
 
 
 def test_no_page_says_that_a_new_workspace_blocks_nothing():
@@ -76,6 +88,10 @@ def test_the_one_line_install_names_the_last_release_everywhere():
     # The front page shows it before it asks anyone to download or unpack something.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert readme.index(f"pipx install {wheel}") < readme.index("Download the current ZIP")
+    assert f"release `v{version}`" in (ROOT / "docs/first-run.md").read_text(encoding="utf-8")
+    installation = (ROOT / "docs/installation.md").read_text(encoding="utf-8")
+    for command in ("demo torque-demo", "--version"):
+        assert f"uvx --from {wheel} torque {command}\n" in installation
 
 
 def test_a_newcomer_can_follow_one_page_and_paste_one_box_at_a_time():

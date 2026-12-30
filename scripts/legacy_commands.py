@@ -14,7 +14,7 @@ DOC = Path(__file__).resolve().parents[1] / "docs" / "workflow-continuity.md"
 
 def legacy_commands() -> set[str]:
     text = DOC.read_text(encoding="utf-8")
-    stated = re.search(r"All \*\*(\d+) source command names\*\*", text)
+    stated = re.search(r"\b[Aa]ll \*\*(\d+) source command names\*\*", text)
     if not stated:
         raise SystemExit(f"{DOC.name}: stated legacy command count not found")
     table = text.split("## Retained command map", 1)[1].strip().split("\n\n", 1)[0]

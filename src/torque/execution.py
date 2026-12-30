@@ -15,8 +15,8 @@ Outcome rules (host facts from D0):
   whose `interrupted` is exactly false, with no background or timeout key and no
   `run_in_background` in the input. Anything else is `unknown` with None, never
   `succeeded`.
-- A non-Bash tool (MCP, browser) has no exit status: its PostToolUse is
-  `succeeded` with None, unless its response carries a background key."""
+- A non-Bash tool (MCP, browser) can report an explicit error without an
+  exit code. A normal return without a code is `succeeded` with None."""
 from __future__ import annotations
 
 import json
@@ -27,7 +27,7 @@ from pathlib import Path
 
 POST_EVENTS = ("PostToolUse", "PostToolUseFailure")
 # D0: the first line of PostToolUseFailure's `error` is `Exit code N`.
-_EXIT = re.compile(r"Exit code (\d+)\s*$")
+_EXIT = re.compile(r"Exit code ([0-9]{1,10})\s*$")
 _BACKGROUND_KEYS = ("backgroundTaskId", "timedOutAfterMs", "backgroundedByUser")
 
 
@@ -55,7 +55,14 @@ def outcome(event: dict) -> tuple[str, int | None]:
     if _backgrounded(event, response):
         return "unknown", None
     if isinstance(response, dict):
+        if response.get("isError") is True:
+            return "failed", None
+        if response.get("isError", False) is not False:
+            return "unknown", None
         code = response.get("exitCode", response.get("exit_code"))
+        if any(type(response[k]) is not int or response[k] != code
+               for k in ("exitCode", "exit_code") if k in response):
+            return "unknown", None
         if type(code) is int:
             if code == 0 and event.get("tool_name") == "Bash" and response.get("interrupted") is not False:
                 return "unknown", None
@@ -76,7 +83,7 @@ def _marker_approval(dirs: dict, tool_use_id: str, session_id) -> str | None:
         if not _valid_id(marker.name, "apr-"):
             continue
         used = _read(marker)
-        if used and used.get("tool_use_id") == tool_use_id and used.get("session_id") == session_id:
+        if used and "at" in used and used.get("tool_use_id") == tool_use_id and used.get("session_id") == session_id:
             return marker.name
     return None
 
@@ -115,6 +122,18 @@ def _record(root: Path, slug: str, event: dict) -> None:
     record = approval._read(dirs["granted"] / f"{approval_id}.json")
     if not record or record.get("id") != approval_id or (browser and record.get("kind") != "browser"):
         return
+    from . import workspace as ws
+    folder, _ = changes.load_change(root, slug, record.get("change"))
+    ws.require_engagement_writable(folder.parent.parent)
+    # A repeated notification must see the first writer's completed event.
+    with ws._file_lock(ws._inside(folder, folder / ".execution.lock")):
+        _record_once(root, slug, event, record, browser)
+
+
+def _record_once(root, slug, event, record, browser):
+    from . import changes
+    tool_use_id, session_id = event["tool_use_id"], event.get("session_id")
+    approval_id = record["id"]
     events = changes.get_change(root, slug, record.get("change"))["events"]
     consumes = [e for e in events if e["kind"] == "approval_consume" and e.get("approval_id") == approval_id]
     # The gate's own consume event must exist: for this exact call, or, for a later

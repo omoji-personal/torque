@@ -179,3 +179,18 @@ def test_existing_gitignore_does_not_leave_new_private_paths_stageable(tmp_path)
     checked = subprocess.run(['git','check-ignore','workspace.json','profile.md','clients/alpha/context.md'],
                              cwd=root, capture_output=True, text=True, check=True)
     assert set(checked.stdout.splitlines()) == {'workspace.json','profile.md','clients/alpha/context.md'}
+
+
+def test_private_ignore_rules_still_apply_after_later_exceptions(tmp_path):
+    import subprocess
+    ignore = tmp_path / ".gitignore"
+    original = "/clients/\n/initiatives/\n/workspace.json\n/profile.md\n/.torque/\n!/clients/\n!/profile.md\n"
+    ignore.write_text(original, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    ws.init_workspace(tmp_path, "Acme")
+    ws.add_client(tmp_path, "Beta")
+    paths = ["profile.md", "clients/beta/context.md", "workspace.json"]
+    checked = subprocess.run(["git", "check-ignore", *paths], cwd=tmp_path,
+                             capture_output=True, text=True, check=True)
+    assert ignore.read_text(encoding="utf-8").startswith(original)
+    assert set(checked.stdout.splitlines()) == set(paths)

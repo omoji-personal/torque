@@ -36,6 +36,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from jsc_loganalyzer.score import Finding, Result, score_findings
@@ -148,13 +149,24 @@ def run_code_analyzer(workspace: str | None, output_file: str, *, targets=(), ru
         cmd += ["--rule-selector", selector]
     for target in targets:
         cmd += ["--target", target]
-    # R4-4: remove any pre-existing report at this path BEFORE the run, so a STALE
-    # file from a prior run can never be parsed as if it were this run's output.
-    out_path = Path(cwd or ".") / output_file
+    # Run in a private sibling directory. Only a validated report can take
+    # the requested name, and a competing writer cannot be overwritten.
+    out_path = (Path(cwd or ".") / output_file).absolute()
     try:
-        out_path.unlink()
-    except FileNotFoundError:
-        pass
+        from torque.workspace import publish_new, temporary_directory
+        with temporary_directory(out_path.parent, "tmp") as folder:
+            staged = folder / "report.json"
+            cmd[cmd.index("--output-file") + 1] = str(staged)
+            report = _run_report(cmd, staged, cwd, env)
+            publish_new(staged, out_path)
+            return report
+    except FileExistsError as exc:
+        raise RuntimeError("Report already exists. Choose a new --output-file.") from exc
+    except (OSError, UnicodeError) as exc:
+        raise RuntimeError(f"Could not run the analyzer or save the report ({type(exc).__name__})") from exc
+
+
+def _run_report(cmd, out_path, cwd, env) -> dict:
     try:
         proc = run_tool(
             cmd,
@@ -174,34 +186,40 @@ def run_code_analyzer(workspace: str | None, output_file: str, *, targets=(), ru
         raise NotInstalled(f"sf CLI not found on PATH; {INSTALL_HINT}.")
     if not out_path.exists() and any(m in (proc.stderr or "") + (proc.stdout or "") for m in _MISSING_PLUGIN):
         raise NotInstalled(f"the code-analyzer plugin is not installed; {INSTALL_HINT}.")
-    # `sf code-analyzer run` exits non-zero ONLY when --severity-threshold is met
-    # (we don't pass it), so a non-zero return code is not by itself failure — the
-    # authoritative signal is a NON-EMPTY report written by THIS run (the path was
-    # unlinked above, so existence+size>0 ⇒ this run produced it). R4-4.
-    if not out_path.exists() or out_path.stat().st_size == 0:
-        raise RuntimeError(
-            f"sf code-analyzer run did not write a report to {output_file} "
-            f"(exit {proc.returncode}). stderr: {(proc.stderr or '').strip()[-400:]}"
-        )
+    if proc.returncode or out_path.is_symlink() or not out_path.is_file() or not out_path.stat().st_size:
+        raise RuntimeError(f"sf code-analyzer run did not complete with a report (exit {proc.returncode})")
     try:
         return load_report(str(out_path))
-    except (OSError, ValueError) as exc:
-        raise RuntimeError(f"could not parse Code Analyzer JSON at {output_file}: {exc}")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RuntimeError("Could not read a valid Code Analyzer JSON report") from exc
 
 
 def load_report(json_input: str) -> dict:
     """Load a captured v5 Code Analyzer JSON report from a file (offline path)."""
-    report = json.loads(Path(json_input).read_text(encoding="utf-8"))
+    report = json.loads(Path(json_input).read_text(encoding="utf-8-sig"))
     if not isinstance(report, dict) or not isinstance(report.get("violations"), list):
         raise ValueError("expected a Code Analyzer report with a violations list")
     violations = report["violations"]
     if any(not isinstance(row, dict) or type(row.get("severity")) is not int for row in violations):
         raise ValueError("a violation is missing its severity")
+    if any(row["severity"] not in _SEVERITY_MAP for row in violations):
+        raise ValueError("invalid analyzer severity")
+    if not isinstance(report.get("versions", {}), dict):
+        raise ValueError("invalid analyzer versions")
+    for row in violations:
+        locations = row.get("locations", [])
+        index = row.get("primaryLocationIndex", 0)
+        if (not isinstance(locations, list) or any(not isinstance(loc, dict) for loc in locations)
+                or type(index) is not int or not 0 <= index < max(1, len(locations))):
+            raise ValueError("invalid analyzer violation locations")
     counts = report.get("violationCounts", {})
     actual = {"total": len(violations)}
     for severity in range(1, 6):
         actual[f"sev{severity}"] = sum(row["severity"] == severity for row in violations)
-    if not isinstance(counts, dict) or any(key in counts and counts[key] != value for key, value in actual.items()):
+    if not isinstance(counts, dict) or any(
+        key in counts and (type(counts[key]) is not int or counts[key] != value)
+        for key, value in actual.items()
+    ):
         raise ValueError("the reported violation counts do not match the listed violations")
     return report
 
@@ -222,14 +240,12 @@ def render_report(findings: list[Finding], report: dict) -> str:
     lines.append(f"  P0 (Critical): {p0}")
     lines.append(f"  P1 (High):     {p1}")
     lines.append(f"  P2 (Moderate/Low/Info): {p2}")
-    if counts:
-        lines.append(
-            "  raw sev counts: "
-            + ", ".join(
-                f"sev{n}={counts.get('sev%d' % n, 0)}" for n in range(1, 6)
-            )
-            + f" (total {counts.get('total', len(findings))})"
-        )
+    def reported(key: str) -> str:
+        value = counts.get(key) if isinstance(counts, dict) else None
+        return str(value) if type(value) is int and value >= 0 else "not reported"
+
+    lines.append("  raw sev counts: " + ", ".join(f"sev{n}={reported(f'sev{n}')}" for n in range(1, 6))
+                 + f" (total {reported('total')})")
     lines.append("")
     if findings:
         # P0/P1 first, then P2, preserving input order within each band.
@@ -267,7 +283,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--output-file",
-        help="Where the analyzer writes its JSON (default: a temp file). "
+        help="New file for the analyzer JSON (default: a temp file). Existing files are kept. "
              "Ignored when --json-input is used.",
     )
     parser.add_argument(
@@ -289,37 +305,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
 
-    if args.json_input:
+    if args.json_input is not None:
         try:
             report = load_report(args.json_input)
-        except (OSError, ValueError) as exc:
-            print(f"ERROR: could not read --json-input: {exc}", file=sys.stderr)
+        except (OSError, ValueError, RecursionError) as exc:
+            print(f"ERROR: could not read --json-input ({type(exc).__name__})", file=sys.stderr)
             return 2
     else:
-        # Live path: shell sf code-analyzer. Use a temp file unless caller
-        # specified --output-file.
-        if args.output_file:
-            output_file = args.output_file
-            tmp = None
-        else:
-            import tempfile
-
-            tmp = tempfile.NamedTemporaryFile(
-                prefix="jsc-code-analyzer-", suffix=".json", delete=False
-            )
-            tmp.close()
-            output_file = tmp.name
         try:
-            report = run_code_analyzer(args.workspace, output_file)
-        except RuntimeError as exc:
+            if args.output_file is not None:
+                report = run_code_analyzer(args.workspace, args.output_file)
+            else:
+                with tempfile.TemporaryDirectory() as folder:
+                    report = run_code_analyzer(args.workspace, str(Path(folder) / "report.json"))
+        except (RuntimeError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
-        finally:
-            if tmp is not None:
-                try:
-                    Path(output_file).unlink()
-                except OSError:
-                    pass
 
     findings = violations_to_findings(report)
     score = score_findings(findings)

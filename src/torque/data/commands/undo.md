@@ -20,10 +20,14 @@ records, use captured original values. Created records may have dependencies; de
 records may or may not be recoverable depending on actual deletion state and retention.
 
 Metadata writes through `torque deploy --metadata Type:Name` can produce supported
-bundles when before/after capture is complete. Manifest-only, source-directory and
-dry-run deploys do not capture complete before-state. `torque data` records capture
-operation-specific evidence; bulk update/upsert restores use a reviewed `replay.csv`
-and exact job IDs, not a blanket replay of forensic CSVs. A `/retrieve-current`
+bundles when before/after capture is complete. For a mix of new and existing components,
+preview which versions can be restored and name the new components that will remain.
+Manifest-only, source-directory and dry-run deploys do not capture complete
+before-state. `torque data` records capture
+operation-specific evidence. For a bulk update or upsert, review `replay.csv` for existing rows.
+Older bundles may need a replay file prepared from the captured values. Check prior nulls,
+relationships and any literal `#N/A` text skipped for manual recovery from `before.json`.
+Handle inserts separately using the exact job's successful results. A `/retrieve-current`
 baseline supports manual recovery and is not itself an automatic recovery bundle.
 
 For supported bundles use `/revert-preview` and `/revert`. Otherwise execute a narrowly

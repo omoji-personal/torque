@@ -22,5 +22,5 @@ review_by: 2027-03-08
 supersedes: []
 promoted_to: []
 ---
-Check: before the deploy, compare the file with the retrieved permission set (`torque check metadata PATH --baseline RETRIEVED_DIR`); after it, `torque check deployed` reads the set back and the FieldPermissions query shows the grants you expect.
+Check: before deploying, compare the file with the retrieved set (`torque check metadata PATH --baseline RETRIEVED_DIR`). Afterwards run `torque check deployed --target-org ALIAS --source-dir DIR --only PermissionSet:NAME` on the submitted source. Check FieldPermissions separately. Torque queries it only for eligible field definitions in scope.
 Not covered: profiles behave differently (a profile deploy changes only what the file names); Salesforce's PermissionSet reference states the replace behaviour for API version 40.0 and later, so an older project API version may merge instead.

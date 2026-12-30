@@ -623,6 +623,16 @@ def test_v1_json_lessons_import_once_and_the_old_files_stay(run, workspace, scop
     code, out, _ = run("migrate")
     assert code == 0 and out.startswith("Imported 0 lesson(s) from the earlier store; 5 were already imported.")
     assert lesson_files(workspace) == files
+    # Lessons imported before 2.0.0a30 name the first 16 characters of a longer old ID.
+    odd_id = "550e8400-e29b-41d4-a716-446655440000"
+    (folder / "_archive" / "1794660009-long.json").write_text(json.dumps({
+        "id": odd_id, "title": "Read the flow", "full_text": "Read the flow before you change it.", "state": "active",
+        "captured_at": 1794667931, "last_seen": 1794667931, "helpful_count": 0}), encoding="utf-8")
+    assert len(json.loads(run("migrate", "--json")[1])["imported"]) == 1
+    path = next(p for p in workspace.rglob("*550e8400e29b41d4*"))
+    path.write_text(path.read_text(encoding="utf-8").replace(odd_id, odd_id[:16]), encoding="utf-8")
+    report = json.loads(run("migrate", "--json")[1])
+    assert report["imported"] == [] and report["already"] == 6, report
     # Only the selected client is read; another client's old store is left alone.
     v1_store(workspace, "beta")
     assert storage.load(scopes("beta"), only="client") == []

@@ -11,7 +11,8 @@ Plan, rehearse and run a scoped data load or bulk change, then reconcile it and 
 First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task data-load --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
-and what is wrong with `torque lesson stale <id> --reason <why>`.
+and what is wrong with `torque lesson stale <id> --reason <why>`. Append the same workspace and client
+options to both commands.
 
 Read skill `salesforce-delivery` (`salesforce-delivery/references/data-migration.md`) first.
 
@@ -31,19 +32,28 @@ Read skill `salesforce-delivery` (`salesforce-delivery/references/data-migration
    List the triggers, flows, validation rules and integrations on the objects. Use a supported
    bypass only when the design needs it, record each setting's original value, and write the
    restoration checklist before the change.
-5. Run the authorized load with the chosen tool, or with Torque's recovery-aware wrappers:
+5. Start with a small authorized batch. Use the chosen tool or pick one Torque command.
+   For an update, prepare `updates.csv` with an Id column and the fields to change.
 
    ```sh
    torque data bulk update --sobject Object__c --file updates.csv --target-org <org-alias> --workspace <private-path> --client <client-name>
+   ```
+
+   For an upsert instead, prepare `rows.csv` with the external Id field and values to write.
+
+   ```sh
    torque data bulk upsert --sobject Object__c --external-id External__c --file rows.csv --target-org <org-alias> --workspace <private-path> --client <client-name>
    ```
 
-   Load a small batch first, read back the affected fields and relationships, keep the rollback
-   Ids, and get the owner's go for the wider load. Existing-row recovery uses the reviewed
-   `replay.csv` (Id plus null markers); removing inserts uses the Ids from the exact job's
-   successful results. Keep manifests, job IDs, row results, mappings and recovery files in the
+   Read back the affected fields and relationships, keep the rollback Ids and get the owner's go
+   for the wider load. For existing rows, review `replay.csv` (Id plus null markers) and check that
+   it covers every affected row. Restore skipped literal `#N/A` text by hand from `before.json`.
+   For an older bundle without a replay file, prepare a reviewed replay file from
+   the original values. Report any gaps. For inserts, use the Ids from that job's successful results.
+   Keep manifests, job IDs, row results, mappings and recovery files in the
    private task directory, and read the row failures even when the command exits 0.
-6. Rehearsal and test records: save each created record's Id when it is created, in the private task directory, and delete only those Ids (an Id-file delete such as `sf data delete bulk --file ids.csv` with an Id column), never records matched by name, title, creator or date; if the Id list is lost or incomplete, stop and ask instead of matching. The Torque route above deletes by Id as well.
+6. Rehearsal and test records: save each created record's Id when it is created, in the private task directory, and delete only those Ids (an Id-file delete such as `sf data delete bulk --file ids.csv` with an Id column), never records matched by name, title, creator or date; if the Id list is lost or incomplete, stop and ask instead of matching. Torque's separate `torque data bulk delete`
+   command also takes a file of Ids. Use it only for approved cleanup in the selected org.
 7. Reconcile source against destination by stable keys; totals and "created today" counts are
    not enough. Check relationships, duplicates, representative business outcomes and side effects.
    Restore temporary settings to their exact prior values after success or failure, and check that

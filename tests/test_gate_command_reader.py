@@ -1,8 +1,10 @@
 """The gate reads command text. None of these examples go to a shell."""
 import io
 import json
+import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 
 import pytest
@@ -505,3 +507,40 @@ def test_reader_through_both_hook_adapters(w, monkeypatch, capsys, command, allo
         assert agy.main() == 0
         # Antigravity still asks for its own permission when Torque lets a shell call through.
         assert json.loads(capsys.readouterr().out)["decision"] == ("ask" if allowed else "deny"), shell
+
+
+@pytest.mark.parametrize("tool, tool_input, allowed", [
+    ("Read", {"file_path": "~/.sfdx/me.json"}, False), ("Read", {"file_path": ".sfdx/tools/list.json"}, True),
+    ("Write", {"file_path": "project/notes.md", "content": "cat ~/.sfdx/me.json"}, True),
+    ("Grep", {"pattern": "token", "path": "~/.sfdx"}, False), ("Grep", {"pattern": "[.]sfdx", "path": "project"}, True),
+    ("Glob", {"pattern": "~/.sf/*.json"}, False), ("mcp__files__read", {"path": "~/.sf/me.json"}, False),
+    ("mcp__shell__run", {"command": "cat ~/.sfdx/me.json"}, False),
+    ("PowerShell", {"command": "type $env:USERPROFILE\\.sfdx\\me.json"}, False),
+    ("Bash", {"command": "ls project/.sfdx"}, True), ("Bash", {"command": "git commit -m 'explain ~/.sfdx'"}, True),
+])
+def test_build_only_keeps_the_stored_logins_out(w, tool, tool_input, allowed):
+    """Whoever reads the Salesforce CLI's own folders can reach the orgs it is signed in to.
+    A project's folder of the same name holds no login."""
+    assert gate.decide(tool, tool_input, w, "build-only", w)[0] is allowed
+
+
+@pytest.mark.parametrize("nest", ["-" * 9000 + "1", "not " * 4000 + "1", "(" * 4000 + "1" + ")" * 4000, "a" + ".b" * 8000,
+                                  "f" + "()" * 8000, "1" + "+1" * 8000, "lambda:" * 2500 + "1", "1 if 1 else " * 1500 + "1",
+                                  "'''see https://acme.my.salesforce.com/x''', " * 400])
+def test_deeply_nested_code_gets_an_answer_from_the_hook_itself(w, nest):
+    """The rule for shown texts reads the code with Python's parser. A crash there would be a hook without an answer."""
+    code = f"import requests\nprint('''see https://acme.my.salesforce.com''')\nrequests.get('https://api.example.com')\nx = {nest}\n"
+    call = {"tool_name": "Bash", "tool_input": {"command": f"python3 - <<'E'\n{code}E"}, "cwd": str(w)}
+    done = subprocess.run([sys.executable, "-m", "torque.gate"], input=json.dumps(call), text=True, encoding="utf-8",
+                          capture_output=True, cwd=w, env={**os.environ, "CLAUDE_PROJECT_DIR": str(w)}, timeout=60)
+    assert done.returncode in (0, 2), done.stderr[-500:]
+    assert "Traceback" not in done.stderr
+
+
+def test_a_shown_text_is_found_beside_other_letters_and_line_ends():
+    code = "print('''Übersicht ä https://acme.my.salesforce.com''')\r\nx = 'é'; '''nur https://acme.my.salesforce.com so'''\r\n"
+    assert gate._without_shown_texts(code) == "print(\"\")\r\nx = 'é'; \"\"\r\n"
+    for left in ("print(f'''see https://acme.my.salesforce.com {1}''')", "f('''see https://acme.my.salesforce.com''')",
+                 "print('''see https://acme.my.salesforce.com'''[4:])", "print('''import requests; requests.get(1)''')",
+                 "'''broken https://acme.my.salesforce.com''' +", "'''see it'''\nprint(__doc__)"):
+        assert gate._without_shown_texts(left) == left

@@ -18,7 +18,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="torque-installed-") as temporary:
         root = Path(temporary).resolve()
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("TORQUE_", "JSC_")) and k != "PYTHONPATH"}
+               if not k.startswith(("TORQUE_", "JSC_")) and k not in ("PYTHONPATH", "PYTHONIOENCODING")}
 
         def call(*args):
             # Redirected Torque output is UTF-8 on every platform, Windows included.
@@ -30,7 +30,8 @@ def main():
 
         if options.require_wheel:
             probe = subprocess.run([sys.executable, "-c", "import torque; print(torque.__file__)"],
-                                   cwd=root, env=env, capture_output=True, text=True, check=True)
+                                   cwd=root, env={**env, "PYTHONIOENCODING": "utf-8"},
+                                   capture_output=True, text=True, encoding="utf-8", check=True)
             assert "site-packages" in Path(probe.stdout.strip()).parts, probe.stdout
 
         call("--help")

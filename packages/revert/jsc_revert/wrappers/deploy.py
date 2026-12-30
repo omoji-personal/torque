@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import _common as c
 from .. import deploy_stage, snapshot_pre, stale_detector
+from ..metadata_scope import MetadataScopeError, capture_reads, matches_selector
 
 
 def _options(args: argparse.Namespace) -> list[str]:
@@ -90,42 +91,44 @@ def run(args: argparse.Namespace) -> int:
         ctx.save()
 
         # ── Phase 1: pre-snapshot retrieve ─────────────────────────────────
+        backup_failed = False
         if args.metadata and not args.dry_run:
             t0 = time.monotonic()
             metadata_dir = ctx.snap_dir / "metadata-before"
             metadata_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             try:
-                retrieve_result = snapshot_pre.run_pre_snapshot_retrieve(
-                    args.metadata, args.target_org, metadata_dir, timeout_seconds=180,
-                )
+                with capture_reads():
+                    retrieve_result = snapshot_pre.run_pre_snapshot_retrieve(
+                        args.metadata, args.target_org, metadata_dir, timeout_seconds=180,
+                    )
                 ctx.manifest["payload"]["files"] = [
                     {"type": fc.type, "fullName": fc.fullName, "state": "Pre",
                      "before_state": fc.state,
                      "before_checksum": fc.checksum, "filePath": fc.file_path}
                     for fc in retrieve_result.files
                 ]
+                if retrieve_result.status != "Succeeded" or any(
+                        fc.state not in ("present", "absent") or
+                        (fc.state == "present" and not (fc.checksum and fc.file_path))
+                        for fc in retrieve_result.files):
+                    raise ValueError("Could not capture every component. Check the private retrieve result.")
+                for selector in args.metadata:
+                    if not any(matches_selector(selector, fc.type, fc.fullName) for fc in retrieve_result.files):
+                        raise ValueError(f"Retrieve did not account for {selector}.")
                 ctx.update_phase("pre_snapshot",
                     status="complete",
                     duration_seconds=round(time.monotonic() - t0, 2),
                     raw_artifact_paths=[str(retrieve_result.raw_json_path)],
                 )
-                failed = [fc.fullName for fc in retrieve_result.files if fc.state in ("retrieve_failed", "unknown")]
-                if failed:
-                    raise ValueError("Could not capture the prior state of " + ", ".join(failed))
-                # Recompute now that capture has either produced files or not.
-                # This is the ONLY point at which deploy_metadata can honestly
-                # claim revertibility, and note it is evidence-driven rather
-                # than selector-driven: a --metadata retrieve that returns an
-                # empty file set still classifies as NOT revertible, because an
-                # empty result and a complete one are indistinguishable to
-                # snapshot_pre (Codex R2-IMP-03).
                 ctx.set_revert_capabilities()
                 ctx.save()
-            except (ValueError, Exception) as e:
+            except Exception as e:
+                backup_failed = True
                 ctx.update_phase("pre_snapshot",
                     status="failed",
                     duration_seconds=round(time.monotonic() - t0, 2),
                     error=str(e)[:500],
+                    raw_artifact_paths=[str(metadata_dir / ".retrieve-result.json")],
                 )
                 ctx.manifest["snapshot_status"] = "failed"
                 ctx.save()
@@ -179,13 +182,13 @@ def run(args: argparse.Namespace) -> int:
         raw_path = ctx.snap_dir / "underlying-result.json"
         c.bundle.atomic_write_json(ctx.snap_dir / "underlying-command.json",
             {"command": sf_cmd, "exit_code": exit_code, "stdout": stdout, "stderr": stderr})
-        raw_path.write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(raw_path, stdout)
         sf_json = c.parse_sf_json_safely(stdout)
         from ..job_outcomes import deploy_outcome
         snapshot_status, deploy_id = deploy_outcome(sf_json, exit_code)
         ctx.manifest['payload']['deploy_id'] = deploy_id
         ctx.manifest['payload']['recovery_readiness'] = 'unknown'
-        ctx.manifest['snapshot_status'] = snapshot_status
+        ctx.manifest['snapshot_status'] = "partial" if backup_failed and snapshot_status == "complete" else snapshot_status
         ctx.set_revert_capabilities()
         ctx.save()
         c.auto_enqueue_if_pending(ctx, snapshot_status, deploy_id)
@@ -219,15 +222,22 @@ def run(args: argparse.Namespace) -> int:
             status="complete" if wrapper_exit == 0 else "deferred",
             duration_seconds=0.0,
         )
+        if wrapper_exit == 0 and backup_failed:
+            ctx.update_phase("post_finalize", status="deferred")
+            ctx.set_revert_capabilities()
+            deploy_stage.cleanup(ctx.manifest)
+            return c.finish_record_capture(ctx, snapshot_status, before_ok=False, after_ok=True)
         if wrapper_exit == 0 and args.metadata and not args.dry_run:
             try:
-                stale_detector.capture_deployment_state(ctx.snap_dir, ctx.manifest, args.target_org)
+                with capture_reads():
+                    stale_detector.capture_deployment_state(ctx.snap_dir, ctx.manifest, args.target_org)
                 ctx.manifest['payload']['recovery_readiness'] = 'captured'
             except Exception as exc:
                 snapshot_status = ctx.manifest["snapshot_status"] = "partial"
                 ctx.update_phase("post_finalize", status="failed", error=str(exc))
                 wrapper_exit = c.EXIT_POST_FINALIZE_FAILED
-                print("Deployment succeeded, but post-deployment capture failed; do not retry the write.", file=sys.stderr)
+                print("Deployment succeeded, but post-deployment capture failed; do not retry the write."
+                      + (f" {exc}" if isinstance(exc, MetadataScopeError) else ""), file=sys.stderr)
         if snapshot_status == 'pending_finalize_required' or (not deploy_id and exit_code == -1):
             print('warning: deploy outcome is unknown; the server-side deploy may still be running. '
                   + (f'Do not deploy again to find out. Ask the org about this job ({deploy_id}): torque revert '

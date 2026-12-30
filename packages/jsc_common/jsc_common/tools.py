@@ -11,18 +11,22 @@ syntax. `run` finds the tool and keeps every argument literal:
 - any other batch file runs through cmd.exe with each argument quoted for it; an
   argument with a line break cannot be quoted and is refused.
 
-The tool is looked up on PATH only, never in the current folder. Everywhere else,
-and when the tool is an .exe, the command is passed on unchanged. On Windows, text
-output read without a stated encoding is read as UTF-8, which these tools write,
-instead of the ANSI code page.
+The tool is looked up on PATH only, never in the current folder. On other systems
+and for native programs the argument list stays intact. These tools write UTF-8.
+Read their text as UTF-8 even when the terminal or locale uses another encoding,
+unless the caller selected an encoding.
 """
 from __future__ import annotations
 
+import codecs
 import errno
+import locale
 import os
 import re
+import shutil
 import string
 import subprocess
+from pathlib import PureWindowsPath
 
 _BATCH = (".cmd", ".bat")
 # npm's cmd-shim ends with: "%_prog%" [node options] "%dp0%\path\to\script" %*
@@ -35,7 +39,15 @@ _PLAIN = frozenset(string.ascii_letters + string.digits + "#$*+-./:?@\\_")
 def _folders(env) -> list[str]:
     source = os.environ if env is None else env
     path = next((v for k, v in source.items() if k.upper() == "PATH"), "") or ""
-    return [folder for folder in path.split(os.pathsep) if folder and os.path.isabs(folder)]
+    folders = []
+    for folder in path.split(os.pathsep):
+        if folder.startswith('"') and folder.endswith('"'):
+            folder = folder[1:-1]
+        # Before Python 3.13 ntpath.isabs also accepts a root without a drive.
+        absolute = PureWindowsPath(folder).is_absolute() if os.pathsep == ";" else os.path.isabs(folder)
+        if absolute:
+            folders.append(folder)
+    return folders
 
 
 def _native_file(name: str, folders: list[str]) -> str | None:
@@ -75,6 +87,13 @@ def _batch_file(argv, env, windows: bool) -> str | None:
     return None
 
 
+def which(name: str) -> str | None:
+    """Use the launcher's Windows search order, independent of PATHEXT."""
+    if os.name == "nt":
+        return _native_file(name, _folders(None)) or _batch_file([name], None, windows=True)
+    return shutil.which(name)
+
+
 def _npm_shim(batch: str, env) -> list[str] | None:
     """[node.exe, options..., script] for a shim npm wrote; None for any other batch file."""
     try:
@@ -94,11 +113,11 @@ def _npm_shim(batch: str, env) -> list[str] | None:
     return [node, *match["options"].split(), script]
 
 
-def _quoted(argument: str) -> str:
+def _quoted(argument: str, *, force: bool = False) -> str:
     """One argument as cmd.exe and then the program's own parser both read it back."""
     if any(character in argument for character in "\r\n\0"):
         raise OSError(errno.EINVAL, "an argument with a line break cannot be passed to a Windows batch file")
-    quote = not argument or argument.endswith("\\") or any(
+    quote = force or not argument or argument.endswith("\\") or any(
         (character < "\x80" and character not in _PLAIN) or "\x7f" <= character <= "\x9f" for character in argument)
     out: list[str] = []
     backslashes = 0
@@ -128,7 +147,7 @@ def _cmd_line(batch: str, arguments) -> str:
     """The cmd.exe command line that runs a batch file with literal arguments."""
     if '"' in batch or batch.endswith("\\"):
         raise OSError(errno.EINVAL, f"not a usable batch file path: {batch}")
-    words = [f'"{batch}"', *(_quoted(os.fspath(argument)) for argument in arguments)]
+    words = [_quoted(batch, force=True), *(_quoted(os.fspath(argument)) for argument in arguments)]
     return 'cmd.exe /e:ON /v:OFF /d /c "' + " ".join(words) + '"'
 
 
@@ -157,6 +176,7 @@ def run(argv, **options):
     else:
         line, extra = command(argv, env)
     text_mode = options.get("text") or options.get("universal_newlines") or options.get("errors")
-    if os.name == "nt" and text_mode and options.get("encoding") is None:
+    if (text_mode and options.get("encoding") is None
+            and (os.name == "nt" or codecs.lookup(locale.getpreferredencoding(False)).name != "utf-8")):
         options = {**options, "encoding": "utf-8"}
     return subprocess.run(line, **extra, **options)

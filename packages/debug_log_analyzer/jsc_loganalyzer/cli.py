@@ -53,7 +53,7 @@ NO_EVENTS_SCOPE = "no_log_events"
 def _read(path: str) -> str:
     """A log file's text. Windows PowerShell's `>` saves UTF-16."""
     data = Path(path).read_bytes()
-    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
 
 
 class LogFetchError(RuntimeError):
@@ -144,8 +144,8 @@ def fetch_recent_logs(target_org: str, since_iso: str | None, limit: int) -> lis
     # supplies an ISO-8601 instant (the hook computes now - lookback); we sanity-
     # check the shape so a malformed value can't build a broken query.
     query = "SELECT Id, StartTime FROM ApexLog"
-    if since_iso:
-        if not _DATETIME_LITERAL.match(since_iso):
+    if since_iso is not None:
+        if not _DATETIME_LITERAL.fullmatch(since_iso):
             raise LogFetchError("--since must be an ISO-8601 instant, such as 2026-06-13T10:00:00Z")
         query += " WHERE StartTime >= " + since_iso
     query += " ORDER BY StartTime DESC LIMIT %d" % capped
@@ -154,30 +154,37 @@ def fetch_recent_logs(target_org: str, since_iso: str | None, limit: int) -> lis
         list_proc = run_tool(
             ["sf", "data", "query", "--target-org", target_org, "--use-tooling-api",
              "--query", query, "--json"],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=60,
         )
-    except (subprocess.TimeoutExpired, OSError) as exc:
+    except (subprocess.TimeoutExpired, OSError, UnicodeError) as exc:
         raise LogFetchError(f"the ApexLog query could not run ({type(exc).__name__})") from exc
     if list_proc.returncode != 0:
         raise LogFetchError(f"the ApexLog query failed (sf exit {list_proc.returncode})")
     try:
-        records = json.loads(list_proc.stdout)["result"]["records"]
-    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        listing = json.loads(list_proc.stdout)
+        result = listing["result"]
+        records = result["records"]
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise LogFetchError("the ApexLog query result could not be read") from exc
     if not isinstance(records, list) or any(
             not isinstance(row, dict) or not isinstance(row.get("Id"), str) or not row["Id"].strip()
             for row in records):
         raise LogFetchError("the ApexLog query result could not be read")
     log_ids = [row["Id"] for row in records]
+    status, total = listing.get("status", 0), result.get("totalSize", len(log_ids))
+    if (type(status) is not int or status != 0 or result.get("done", True) is not True
+            or type(total) is not int or total != len(log_ids) or len(log_ids) > capped
+            or len(set(log_ids)) != len(log_ids)):
+        raise LogFetchError("the ApexLog query result was incomplete or inconsistent")
     bodies: list[str] = []
     problems: list[str] = []
     for position, log_id in enumerate(log_ids):
         try:
             body_proc = run_tool(
                 ["sf", "apex", "log", "get", "--target-org", target_org, "--log-id", log_id],
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=60,
             )
-        except (subprocess.TimeoutExpired, OSError) as exc:
+        except (subprocess.TimeoutExpired, OSError, UnicodeError) as exc:
             # Stop: every further fetch could take its full timeout as well.
             problems.append(type(exc).__name__)
             if position + 1 < len(log_ids):
@@ -208,11 +215,19 @@ def main(argv: list[str] | None = None) -> int:
         since_iso = _default_since_iso()
 
     unread, problem, unread_names = 0, "", []
-    if args.log_file:
+    if args.log_file is not None and args.target_org is not None:
+        print("ERROR: select only one of --log-file and --target-org", file=sys.stderr)
+        return 2
+    if args.log_file is not None:
         try:
             log_texts = [_read(args.log_file)]
-        except OSError as exc:
-            print(f"ERROR: cannot read {args.log_file}: {exc.strerror or exc}", file=sys.stderr)
+        except (OSError, UnicodeError) as exc:
+            reason = exc.strerror if isinstance(exc, OSError) else "invalid UTF-8 or UTF-16 text"
+            message = f"cannot read {args.log_file}: {reason or type(exc).__name__}"
+            if args.json:
+                print(json.dumps({"error": message, "score": None, "findings": []}))
+            else:
+                print(f"ERROR: {message}", file=sys.stderr)
             return 2
     elif args.target_org:
         try:
@@ -226,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
             log_texts, unread, problem, unread_names = exc.bodies, exc.unread, str(exc), exc.names
         except LogFetchError as exc:
             if args.json:
-                print(json.dumps({"error": f"could not fetch log: {exc}", "score": 0, "findings": []}))
+                print(json.dumps({"error": f"could not fetch log: {exc}", "score": None, "findings": []}))
             else:
                 print(f"ERROR: could not fetch log(s) from target org: {exc}", file=sys.stderr)
             return 2
@@ -273,8 +288,16 @@ def main(argv: list[str] | None = None) -> int:
 
     # Aggregate findings across every analyzed log.
     findings = []
+    failed = []
     for log_text in log_texts:
-        findings.extend(run_all_parsers(log_text))
+        findings.extend(run_all_parsers(log_text, failed=failed))
+    if failed:
+        error = "Log analysis incomplete. Could not run " + ", ".join(dict.fromkeys(failed))
+        if args.json:
+            print(json.dumps({**Result(0, findings).to_dict(), "score": None, "error": error}))
+        else:
+            print(f"ERROR: {error}", file=sys.stderr)
+        return 2
     score = score_findings(findings)
     result = Result(score=score, findings=findings)
 
@@ -283,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
         payload["coverage"] = coverage_report
         if without_events:
             payload["logs_without_events"] = without_events
+            payload["error"] = f"{without_events} log(s) contained no debug-log events"
         if cut_off:
             payload["logs_cut_off"] = cut_off
         if unread:
@@ -313,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: could not fetch log(s) from target org: {problem}", file=sys.stderr)
 
     # Logs that were selected but not read leave the analysis incomplete.
-    return 2 if unread else 0
+    return 2 if unread or without_events else 0
 
 
 if __name__ == "__main__":

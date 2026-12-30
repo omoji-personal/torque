@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 from pathlib import Path
 import sys
 import time
 
 from . import _common as c
+from ..update_fields import captures_values, read_as_sf
 
 
 _RECORD_ID = re.compile(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?\Z")
@@ -76,7 +76,7 @@ def run(args: argparse.Namespace) -> int:
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd)
         duration = round(time.monotonic() - t0, 2)
         result_path = ctx.snap_dir / "underlying-result.json"
-        result_path.write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(result_path, stdout)
         interrupted = c.interrupted_record(ctx, exit_code, stderr, duration)
         if interrupted is not None:
             return interrupted
@@ -94,6 +94,14 @@ def run(args: argparse.Namespace) -> int:
         record_id = result.get("id")
         if not isinstance(record_id, str) or not _RECORD_ID.fullmatch(record_id):
             record_id = None
+        if command_succeeded and (c.success_result(envelope) is None or result.get("success") is not True
+                                  or result.get("errors", []) != []):
+            ctx.manifest["payload"].update(create_command_succeeded=None, record_id=record_id)
+            ctx.update_phase("underlying_command", status="partial", exit_code=exit_code, duration_seconds=duration,
+                             raw_artifact_paths=[str(result_path)])
+            ctx.update_phase("post_finalize", status="partial")
+            print(f"Could not confirm creation. Do not retry creation. Inspect {ctx.snap_dir / 'manifest.json'}", file=sys.stderr)
+            return c.finish_record_capture(ctx, "partial", before_ok=True, after_ok=False)
         ctx.manifest["payload"]["record_id"] = record_id
         ctx.manifest["payload"]["record_id_capture_status"] = "captured" if record_id else "missing_or_invalid"
         ctx.update_phase("underlying_command",
@@ -105,10 +113,14 @@ def run(args: argparse.Namespace) -> int:
         t0 = time.monotonic()
         after_row = None
         if command_succeeded and record_id:
+            ctx.manifest["snapshot_status"] = "partial"
+            ctx.set_revert_capabilities()
+            ctx.save()
             after_row = _get_record(args.target_org, args.sobject, record_id, evidence_dir=ctx.snap_dir)
         ctx.manifest["payload"]["after_row"] = after_row
-        captured = record_id is not None and after_row is not None
-        ctx.manifest["payload"]["after_row_capture_status"] = "captured" if after_row is not None else "not_captured"
+        submitted = read_as_sf(args.values)
+        captured = bool(record_id and submitted and captures_values(after_row, submitted))
+        ctx.manifest["payload"]["after_row_capture_status"] = "captured" if captured else "not_captured"
         ctx.manifest["payload"]["fields_captured"] = list(after_row) if after_row is not None else []
         ctx.manifest["snapshot_status"] = "failed" if not command_succeeded else ("complete" if captured else "partial")
         post_artifacts = [str(ctx.snap_dir / "post-create-result.json")] if command_succeeded and record_id else []
@@ -136,23 +148,20 @@ def run(args: argparse.Namespace) -> int:
         ctx.release_lock()
 
 
-def _get_record(target_org: str, sobject: str, record_id: str, *, evidence_dir: Path | None = None) -> dict | None:
+def _get_record(target_org: str, sobject: str, record_id: str, *, evidence_dir: Path | None = None,
+                tooling: bool = False) -> dict | None:
     cmd = ["sf", "data", "get", "record",
            "--target-org", target_org, "--sobject", sobject, "--record-id", record_id, "--json"]
+    if tooling:
+        cmd.append("--use-tooling-api")
     code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=30)
     if evidence_dir is not None:
-        (evidence_dir / "post-create-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(evidence_dir / "post-create-result.json", stdout)
     c.check_record_read(code, stderr)
     if code != 0:
         return None
-    try:
-        envelope = json.loads(stdout)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if not isinstance(envelope, dict) or envelope.get("status", 0) != 0:
-        return None
-    row = envelope.get("result")
-    if not isinstance(row, dict):
+    row = c.read_result(c.parse_sf_json_safely(stdout))
+    if row is None or not c.matches_object(row, sobject):
         return None
     returned_id = row.get("Id")
     if not isinstance(returned_id, str) or not _RECORD_ID.fullmatch(returned_id) or returned_id[:15] != record_id[:15]:

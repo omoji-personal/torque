@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 from . import workspace as ws
@@ -488,7 +489,7 @@ def _evidence(client: Path) -> dict:
 
 
 def create_demo(destination: Path, command: str = "torque") -> dict:
-    """Create a NEW private demo directory; roll back our new directory on failure.
+    """Prepare a private demo out of sight and publish it as a new directory.
 
     Existing files/directories (including empty ones and symlinks) are refused.
     The parent must exist. No environment variables, auth or global settings change.
@@ -498,30 +499,41 @@ def create_demo(destination: Path, command: str = "torque") -> dict:
         raise ws.WorkspaceError(f"demo destination already exists; choose a new directory: {target}")
     if not target.parent.is_dir():
         raise ws.WorkspaceError("demo destination parent must already exist")
-    root = target.resolve()
+    target = target.parent.resolve() / target.name
     source = ws._source_checkout()
-    if ((source and (root == source.resolve() or source.resolve() in root.parents))
-            or ws._checkout_containing(root)):
+    if ((source and (target == source.resolve() or source.resolve() in target.parents))
+            or ws._checkout_containing(target)):
         raise ws.WorkspaceError("choose a private demo directory outside the Torque source checkout")
-    root.mkdir(mode=0o700)  # Exclusive reservation: never merge into another directory.
+    # A second window can create files at the destination while setup runs.
+    # Only the private staging tree is ours to clean up.
+    root = target.with_name(".demo-" + uuid4().hex[:12])
+    root.mkdir(mode=0o700)
     reserved = root.lstat()
+
+    def published(path: Path) -> str:
+        return str(target / path.relative_to(root))
+
     try:
         ws.init_workspace(root, "Synthetic Consulting Demo", "generic")
         client = ws.add_client(root, "Synthetic Community Center", org=None)
         for name, contents in _FILES.items():
             path = client / name
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            ws.private_folder(path.parent)
             ws.atomic_write_new(path, contents)
         examples = []
         for name, scenario_files in _SCENARIOS.items():
             folder = client / "examples" / name
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            ws.private_folder(folder)
             for filename, contents in scenario_files.items():
                 ws.atomic_write_new(folder / filename, contents)
-            examples.append(str(folder))
+            examples.append(published(folder))
         evidence = client / "artifacts/evidence.json"
         ws.atomic_write_new(evidence, json.dumps(_evidence(client), indent=2) + "\n")
-        ws.add_session(root, CLIENT, "Synthetic offline demo prepared: discovery, R1/AC1–AC3, proposed metadata, sample values and a QA plan. Only local XML/value checks ran.", "prepared", evidence)
+        entry = ws.add_session(root, CLIENT, "Synthetic offline demo prepared: discovery, R1/AC1–AC3, proposed metadata, sample values and a QA plan. Only local XML/value checks ran.", "prepared", evidence)
+        # Earlier Torque versions use the absolute path instead of workspace_path.
+        entry["evidence"]["path"] = published(evidence)
+        ws._atomic_replace_text(client / "sessions" / f"{entry['id']}.json",
+                                json.dumps(entry, indent=2, ensure_ascii=False) + "\n", private=True)
         ws.add_session(root, CLIENT, "Synthetic demo next step: resolve the sample design questions. Deployment, intended-user access, saved-record behavior and live cleanup remain NOT_RUN; no org is configured.", "incomplete")
         from .changes import create_change, add_note
         change = create_change(root, CLIENT, "Record preferred contact method",
@@ -534,10 +546,11 @@ def create_demo(destination: Path, command: str = "torque") -> dict:
         handoff = client / "artifacts/handoff.md"
         ws.atomic_write_new(handoff, ws.render_handoff(root, CLIENT))
         # Keep the three alternatives outside the deployable sample and its evidence.
+        (root / "training").mkdir(mode=0o755, exist_ok=True)
         for variant, fields in (("before", (FIELD,)), ("proposed", ("Callback_Window__c",)),
                                 ("revised", (FIELD, "Callback_Window__c"))):
             folder = root / "training" / variant
-            folder.mkdir(parents=True, mode=0o700)
+            folder.mkdir(mode=0o700)
             ws.atomic_write_new(folder / f"{PERMSET}.permissionset-meta.xml", _permission_set(*fields))
         start = root / "START-HERE.md"
         ws.atomic_write_new(start, f"""# Torque offline consulting demo
@@ -646,10 +659,20 @@ Adapt the starter API version and schema for that org. The starter does not incl
 a record page, user assignments or validated Salesforce metadata. This private
 directory ignores all files in Git; keep real client material out of public source.
 """)
+        if not os.path.samestat(reserved, root.lstat()):
+            raise ws.WorkspaceError("demo staging folder changed during setup")
+        if target.exists() or target.is_symlink():
+            raise ws.WorkspaceError(f"demo destination already exists; choose a new directory: {target}")
+        try:
+            root.rename(target)
+        except OSError as exc:
+            if target.exists() or target.is_symlink():
+                raise ws.WorkspaceError(f"demo destination already exists: {target}") from exc
+            raise
         return {"schema": "torque.demo/1", "synthetic": True, "status": "prepared",
-                "org_calls": False, "workspace": str(root), "client": CLIENT,
-                "client_root": str(client), "start_here": str(start),
-                "project": str(client / "project"), "evidence": str(evidence), "handoff": str(handoff),
+                "org_calls": False, "workspace": str(target), "client": CLIENT,
+                "client_root": published(client), "start_here": published(start),
+                "project": published(client / "project"), "evidence": published(evidence), "handoff": published(handoff),
                 "change_id": change["id"], "examples": examples}
     except BaseException:
         try:

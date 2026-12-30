@@ -124,7 +124,7 @@ def _labelled_secrets(text: str) -> int:
                 spans.append((start, end))
     return len(spans)
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
+_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
 _PHONE = re.compile(r"(?:\+?\d{1,3}[\s.\-])?\(\d{3}\)\s?\d{3}[\s.\-]?\d{4}|(?<![\d.])\d{3}[\s.\-]\d{3}[\s.\-]\d{4}(?![\d.])")
 _SSN = re.compile(r"(?<![\d\-])\d{3}-\d{2}-\d{4}(?![\d\-])")
 # 15 or 18 letters and digits. A real Id has zeros where its record number is padded
@@ -217,7 +217,7 @@ def workspace_terms(workspace: Path | None) -> list[tuple[str, re.Pattern]]:
 
     def registration(folder: Path, name: str) -> dict:
         try:
-            data = json.loads((folder / name).read_text(encoding="utf-8"))
+            data = json.loads((folder / name).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             data = {}
         return data if isinstance(data, dict) else {}
@@ -355,15 +355,25 @@ def scrub_lesson(item: Lesson, *, firm_terms: list | None = None, generalize: bo
         if isinstance(value, list):
             return [walk(part, depth + 1) for part in value]
         if isinstance(value, dict):
-            return {walk(key, depth + 1): walk(part, depth + 1) for key, part in value.items()}
+            result = {walk(key, depth + 1): walk(part, depth + 1) for key, part in value.items()}
+            if len(result) != len(value):
+                raise LessonError("two keys would have the same name after masking. Rename them first.")
+            return result
         return value
 
     for name in ("title", "when", "do", "because", "body"):
         setattr(item, name, clean(getattr(item, name)))
     for key in APPLIES:
         item.applies[key] = [clean(value) for value in item.applies.get(key, [])]
+    for name in ("promoted_to", "supersedes"):
+        setattr(item, name, [clean(value) for value in getattr(item, name)])
     for entry in item.evidence:
         if entry.get("ref"):
             entry["ref"] = clean(entry["ref"])
+        extra = walk({k: v for k, v in entry.items() if k not in ("type", "ref", "date")})
+        for key in set(entry) - {"type", "ref", "date"}:
+            del entry[key]
+        entry.update(extra)
     item.extra = walk(item.extra)
+    item.applies_extra = walk(item.applies_extra)
     return total

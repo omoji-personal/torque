@@ -17,7 +17,8 @@ Hard rules:
 from __future__ import annotations
 from jsc_common.workspace import private_config
 
-import json
+from . import evidence
+import stat
 import os
 import re
 import subprocess
@@ -59,7 +60,7 @@ def forbidden_field(name: str) -> bool:
 # data); the access-token / org-id SHAPE check covers the common tokens.
 FORBIDDEN_VALUE_PATTERNS = re.compile(
     r"\b(password|secret|access[_-]?token|refresh[_-]?token|session[_-]?id|"
-    r"oauth[_-]?token|frontdoor|api[_-]?key|private[_-]?key)\b\s*[:=]",
+    r"oauth[_-]?token|frontdoor|api[_-]?key|private[_-]?key|sid|cookie|authorization)\b\s*[:=]",
     re.IGNORECASE,
 )
 
@@ -82,13 +83,13 @@ class SeedValidationError(Exception):
 # caller-supplied user_id BEFORE interpolating into SOQL (SEED-SOQL-INJECTION,
 # full-repo TAA 2026-05-31). Seed files are operator-authored (low risk), but a
 # user_id containing a quote would corrupt or inject the verification query.
-_SF_ID_RE = re.compile(r"^[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?$")
+_SF_ID_RE = re.compile(r"005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?")
 
 
 def _assert_valid_sf_id(user_id: str) -> None:
-    if not isinstance(user_id, str) or not _SF_ID_RE.match(user_id):
+    if not isinstance(user_id, str) or not _SF_ID_RE.fullmatch(user_id):
         raise SeedValidationError(
-            f"user_id {user_id!r} is not a valid 15-/18-char Salesforce Id "
+            "user_id is not a valid 15-/18-char Salesforce User Id "
             f"(refusing to interpolate into SOQL)"
         )
 
@@ -97,17 +98,24 @@ def seed_path_for(client_alias: str, repo_root: Path | None = None) -> Path:
     """Load exact selected-client configuration; never infer clients from org aliases."""
     if repo_root is not None:
         return Path(repo_root) / "config" / "test-users.json"
-    return private_config("test-users.json", env="TORQUE_TEST_USERS")
+    if os.environ.get("TORQUE_TEST_USERS"):
+        return Path(os.environ["TORQUE_TEST_USERS"]).expanduser()
+    return private_config("test-users.json")
 
 
 def load_seed(path: Path) -> dict:
     """Load seed file with file-mode + ownership validation. Raises on violation."""
-    if not path.exists():
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
         raise SeedValidationError(
             f"seed file not found: {path}\n"
             f"  Its format, with an example, is in docs/browser-sign-in.md (\"Test users: the seed file\")."
         )
-    st = path.stat()
+    except OSError as exc:
+        raise SeedValidationError("Could not check the test-user file.") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise SeedValidationError("Expected a regular test-user file.")
     # Windows has no POSIX mode bits or getuid(); this hardening is POSIX-only.
     if os.name != "nt":
         if (st.st_mode & 0o777) != 0o600:
@@ -121,26 +129,32 @@ def load_seed(path: Path) -> dict:
                 f"Refusing to read another user's seed."
             )
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        raise SeedValidationError(f"seed file is not valid JSON: {e}")
+        data = evidence.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise SeedValidationError("Cannot read valid test-user JSON.") from exc
+    if not isinstance(data, dict):
+        raise SeedValidationError("Expected an object in the test-user file.")
     return data
 
 
 def validate_seed_schema(data: dict) -> None:
     """Static schema validation. Refuses forbidden fields. Raises on violation."""
-    if data.get("schema_version") != 1:
-        raise SeedValidationError(
-            f"unsupported schema_version: {data.get('schema_version')}"
-        )
+    if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        raise SeedValidationError("Unsupported test-user schema.")
     for k in ("org_id_18", "alias", "users"):
         if k not in data:
             raise SeedValidationError(f"missing required top-level key: {k}")
-    if not isinstance(data["users"], dict):
+    if (not isinstance(data["alias"], str) or not data["alias"].strip()
+            or not isinstance(data["org_id_18"], str) or not re.fullmatch(r"00D[A-Za-z0-9]{15}", data["org_id_18"])):
+        raise SeedValidationError("Expected an org alias and an 18-character org ID.")
+    if not isinstance(data["users"], dict) or not data["users"]:
         raise SeedValidationError("users must be a dict mapping profile_role → user_entry")
 
     # Recursive scan for forbidden field names
-    _scan_forbidden(data, path="")
+    try:
+        _scan_forbidden(data, path="")
+    except RecursionError as exc:
+        raise SeedValidationError("Test-user data nested too deeply.") from exc
 
     # Per-user schema
     for role, user in data["users"].items():
@@ -155,7 +169,12 @@ def validate_seed_schema(data: dict) -> None:
                 raise SeedValidationError(
                     f"users.{role} missing required field: {k}"
                 )
-        if not isinstance(user["expected_permission_sets"], list):
+        _assert_valid_sf_id(user["user_id"])
+        if not all(isinstance(value, str) and value.strip()
+                   for value in (role, user["username"], user["expected_profile"], user["license"])):
+            raise SeedValidationError("Expected a role, username, profile and license.")
+        if (not isinstance(user["expected_permission_sets"], list) or not all(
+                isinstance(name, str) and name.strip() for name in user["expected_permission_sets"])):
             raise SeedValidationError(
                 f"users.{role}.expected_permission_sets must be a list"
             )
@@ -176,6 +195,8 @@ def _scan_forbidden(obj: Any, path: str) -> None:
     """Recursively scan for forbidden field names (passwords, tokens, etc.)."""
     if isinstance(obj, dict):
         for k, v in obj.items():
+            if not isinstance(k, str):
+                raise SeedValidationError("Expected a text key in the seed.")
             sub_path = f"{path}.{k}" if path else k
             # The keys directly under `users` are role names the consultant chooses
             # (inside_sales, president), not field names; what is inside each is scanned.
@@ -184,40 +205,18 @@ def _scan_forbidden(obj: Any, path: str) -> None:
                     f"forbidden field name '{k}' at {sub_path} — "
                     f"seed file MUST NOT contain credentials or tokens"
                 )
-            # Secret-VALUE scan, length-independent. Audit 2026-05-30 P2: the
-            # previous `len(v) > 20` gate let short secrets through (a <20-char
-            # `session_id=ABC`, an `api_key=xyz`, any non-00D/Bearer token).
-            # Match an embedded credential label via FORBIDDEN_VALUE_PATTERNS plus
-            # the access-token / org-id shape — without any length gate.
-            if isinstance(v, str):
-                if FORBIDDEN_VALUE_PATTERNS.search(v):
-                    raise SeedValidationError(
-                        f"forbidden secret-shaped value at {sub_path} "
-                        f"(embedded credential label)"
-                    )
-                # Bearer-prefixed values are always tokens.
-                if v.startswith("Bearer "):
-                    raise SeedValidationError(
-                        f"forbidden secret-shaped value at {sub_path} "
-                        f"(bearer token)"
-                    )
-                # Salesforce SESSION ID / access token shape: org-id prefix + '!'
-                # + session material (e.g. '00D5g0000004XYZ!AQ8AQ...'). The '!'
-                # (or excess length) is the discriminator. A BARE 15-/18-char
-                # alphanumeric org id (e.g. '00DPP0000004XYZAB1') is the REQUIRED,
-                # non-secret `org_id_18` field and MUST be allowed — the prior
-                # check rejected any '00D'-prefixed string and so rejected every
-                # legitimate seed's own org_id_18, breaking /qa-multiprofile
-                # entirely (regression introduced 2026-05-30; caught 2026-05-31).
-                if v.startswith("00D") and ("!" in v or len(v) > 18):
-                    raise SeedValidationError(
-                        f"forbidden secret-shaped value at {sub_path} "
-                        f"(Salesforce session id / access token)"
-                    )
             _scan_forbidden(v, sub_path)
     elif isinstance(obj, list):
         for i, v in enumerate(obj):
             _scan_forbidden(v, f"{path}[{i}]")
+    elif isinstance(obj, str):
+        if (FORBIDDEN_VALUE_PATTERNS.search(obj) or re.search(r"\bbearer\s+\S", obj, re.I)
+                or (obj.startswith("00D") and ("!" in obj or len(obj) > 18))):
+            raise SeedValidationError(f"forbidden secret-shaped value at {path}")
+
+
+def _query(command):
+    return evidence.query_rows(run_tool(command, capture_output=True, text=True, timeout=30))
 
 
 def validate_user_via_soql(
@@ -229,6 +228,7 @@ def validate_user_via_soql(
     expected_permission_sets: list[str],
     is_production: bool,
     allowed_in_prod: bool,
+    expected_username: str | None = None,
 ) -> tuple[bool, str]:
     """Validate user via live SOQL queries against target org.
 
@@ -257,32 +257,34 @@ def validate_user_via_soql(
     # during the first real production seed validation, sample-prod).
     cmd = ["sf", "data", "query", "--target-org", target_org,
            "--query",
-           f"SELECT Id, IsActive, Profile.Name, UserType, "
+           f"SELECT Id, Username, IsActive, Profile.Name, UserType, "
            f"Profile.UserLicense.Name FROM User WHERE Id='{user_id}'",
            "--json"]
     try:
-        proc = run_tool(cmd, capture_output=True, text=True, timeout=30)
-    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
-        return False, f"sf data query failed: {e}"
-    if proc.returncode != 0:
-        return False, f"sf data query exit {proc.returncode}: {proc.stderr[:200]}"
-    try:
-        data = json.loads(proc.stdout)
-        records = data.get("result", {}).get("records", [])
-    except json.JSONDecodeError:
-        return False, "sf data query returned non-JSON"
-    if not records:
-        return False, f"user_id {user_id} not found in target org"
+        records = _query(cmd)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False, "Could not confirm the test user in this org."
+    if len(records) != 1:
+        return False, "Expected exactly one test user."
     user = records[0]
-    if not user.get("IsActive"):
-        return False, f"user {user_id} is INACTIVE"
-    actual_profile = user.get("Profile", {}).get("Name", "")
+    actual_id = user.get("Id")
+    if not isinstance(actual_id, str) or not _SF_ID_RE.fullmatch(actual_id) or actual_id[:15] != user_id[:15]:
+        return False, "The query did not identify the requested test user."
+    if expected_username is not None and (not isinstance(user.get("Username"), str)
+                                          or user["Username"].casefold() != expected_username.casefold()):
+        return False, "The returned username does not match the test-user file."
+    if user.get("IsActive") is not True:
+        return False, "No confirmation that the test user is active."
+    profile = user.get("Profile")
+    if not isinstance(profile, dict) or not isinstance(profile.get("UserLicense"), dict):
+        return False, "The query did not confirm a profile and license."
+    actual_profile = profile.get("Name")
     if actual_profile != expected_profile:
         return False, (
             f"user {user_id} profile is {actual_profile!r}, "
             f"expected {expected_profile!r}"
         )
-    actual_license = ((user.get("Profile") or {}).get("UserLicense") or {}).get("Name", "")
+    actual_license = profile["UserLicense"].get("Name")
     if actual_license != expected_license:
         return False, (
             f"user {user_id} license is {actual_license!r}, "
@@ -305,11 +307,10 @@ def validate_user_via_soql(
                 f"WHERE AssigneeId='{user_id}'",
                 "--json"]
         try:
-            proc = run_tool(cmd2, capture_output=True, text=True, timeout=30)
-            data = json.loads(proc.stdout)
-            ps_names = [r["PermissionSet"]["Name"]
-                        for r in data.get("result", {}).get("records", [])]
-        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError, KeyError):
+            ps_names = [row["PermissionSet"]["Name"] for row in _query(cmd2)]
+            if any(not isinstance(name, str) or not name.strip() for name in ps_names):
+                return False, "Incomplete permission set assignment."
+        except (subprocess.TimeoutExpired, OSError, ValueError, TypeError, KeyError):
             return False, "could not query PermissionSetAssignment"
 
         # Verify expected permission sets present
@@ -339,17 +340,20 @@ def validate_user_via_soql(
                 f"WHERE AssigneeId='{user_id}')",
                 "--json"]
         try:
-            proc = run_tool(cmd3, capture_output=True, text=True, timeout=30)
-            data = json.loads(proc.stdout)
-            for ps in data.get("result", {}).get("records", []):
+            permissions = _query(cmd3)
+            if not permissions:
+                return False, "No permission evidence was returned."
+            for ps in permissions:
                 for perm_field in perm_fields:
-                    if ps.get(perm_field):
+                    if type(ps.get(perm_field)) is not bool:
+                        return False, "Incomplete permission evidence."
+                    if ps[perm_field]:
                         perm_name = perm_field.replace("Permissions", "")
                         return False, (
                             f"non-admin user {user_role!r} has dangerous "
                             f"permission {perm_name} via assigned PS or profile — refusing"
                         )
-        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+        except (subprocess.TimeoutExpired, OSError, ValueError):
             # Permission check failed; conservatively REFUSE
             return False, "could not validate dangerous permissions; failing closed"
 
@@ -377,6 +381,14 @@ def validate_seed_for_run(
             f"seed alias {seed['alias']!r} != requested {client_alias!r}"
         )
 
+    try:
+        rows = _query(["sf", "data", "query", "--target-org", target_org,
+                       "--query", "SELECT Id FROM Organization", "--json"])
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise SeedValidationError("Cannot confirm the test-user org.") from exc
+    if len(rows) != 1 or rows[0].get("Id") != seed["org_id_18"]:
+        raise SeedValidationError("The test-user file does not identify the selected org.")
+
     per_user_results = []
     all_valid = True
     for role, user in seed["users"].items():
@@ -389,6 +401,7 @@ def validate_seed_for_run(
             expected_permission_sets=user["expected_permission_sets"],
             is_production=is_production,
             allowed_in_prod=user["allowed_in_prod"],
+            expected_username=user["username"],
         )
         per_user_results.append((role, detail))
         if not ok:

@@ -61,18 +61,21 @@ modes that cost consultancies most, each with its prevention: `references/failur
 ## Browser testing
 
 To test as a user in a browser, sign in through the Salesforce front door with the CLI's
-existing authorization: `torque browser login` (see `torque browser login --help`). Do not
-type a password, do not ask the consultant to sign in to an org the CLI is authorized for,
-and never print or store a sign-in address. Then confirm whose session it is before you act
-(`references/testing-and-uat.md`, section 3).
+existing authorization. Run `torque browser login --target-org ALIAS --workspace W --client NAME`
+and open the printed local address in the tab. Do not type a password or ask the consultant
+to sign in to an org the CLI is authorized for. Never print or store the Salesforce sign-in
+address. Check the page's user before you act (`references/testing-and-uat.md`, section 3).
 
 ## Record as you go
 
 - At the start: `torque context --workspace . --client NAME` for the client's context and
   recent sessions, and the saved lessons (`torque lesson --help`). Then verify the cheap
   facts that drift: which org, which flow version is active.
-- After meaningful work: `torque session add --workspace . --client NAME --summary TEXT
-  --status prepared|executed|verified|incomplete`. Keep job ids and evidence files.
+- After meaningful work, save the session with the status that fits: `prepared`, `executed`,
+  `verified`, `incomplete`, or `accepted` when someone else said yes.
+  `--status accepted` requires `--accepted-by TEXT` to name that person. For work still open:
+  `torque session add --workspace . --client NAME --summary TEXT --status incomplete`.
+  Keep job IDs and evidence files.
 - When the consultant corrects you, or a fix took more than one attempt, save it as a lesson
   with its check (`torque lesson --help`), so the next session does not repeat it.
 - For the next consultant: `torque handoff --workspace . --client NAME`.

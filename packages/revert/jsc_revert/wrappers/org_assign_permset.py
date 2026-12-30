@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import shlex
-import json
 import re
 import sys
 import time
@@ -22,10 +21,7 @@ def _assignment_result(stdout: str, *, kind='psa', prefix='0Pa') -> dict:
     """Normalize supported result shapes without trusting arbitrary IDs as PSA IDs."""
     unknown = {f"created_{kind}_ids": [], "assignment_success_count": None,
                "assignment_failure_count": None, f"{kind}_id_capture_status": "unrecognized_response"}
-    try:
-        envelope = json.loads(stdout)
-    except (json.JSONDecodeError, TypeError):
-        return unknown
+    envelope = c.parse_sf_json_safely(stdout)
     if not isinstance(envelope, dict):
         return unknown
     result = envelope.get("result")
@@ -42,8 +38,11 @@ def _assignment_result(stdout: str, *, kind='psa', prefix='0Pa') -> dict:
     ids = []
     ids_returned = 0
     unsuccessful = 0
+    uncertain = type(envelope.get("status", 0)) is not int or envelope.get("status", 0) != 0
+    unconfirmed = 0
     for row in successes:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or type(row.get("success", True)) is not bool:
+            unconfirmed += 1
             continue
         if row.get("success") is False or row.get("errors"):
             unsuccessful += 1
@@ -56,11 +55,14 @@ def _assignment_result(stdout: str, *, kind='psa', prefix='0Pa') -> dict:
             ids_returned += 1
             if candidate not in ids:
                 ids.append(candidate)
-    success_count = len(successes) - unsuccessful
+        elif not (row.get("success") is True or (isinstance(value, str) and value.strip())):
+            unconfirmed += 1
+    success_count = len(successes) - unsuccessful - unconfirmed
     capture_status = "not_returned"
     if ids_returned:
         capture_status = "captured" if ids_returned == success_count else "partial"
     evidence = {f"created_{kind}_ids": ids, "assignment_success_count": success_count,
+            "assignment_response_uncertain": uncertain or bool(unconfirmed),
             "assignment_failure_count": len(failures) + unsuccessful,
             f"{kind}_id_capture_status": capture_status}
     return evidence
@@ -97,7 +99,7 @@ def run(args: argparse.Namespace) -> int:
         query = capture.assignment_query(ctx.org, perm_set, on_behalf_of)
         before = capture.read_ids(args.target_org, query, '0Pa')
         ctx.manifest['payload']['assignment_before_ids'] = list(before.values()) if before is not None else None
-        ctx.update_phase("pre_snapshot", status="complete",
+        ctx.update_phase("pre_snapshot", status="complete" if before is not None else "partial",
             duration_seconds=round(time.monotonic() - t0, 2))
         ctx.save()
 
@@ -106,21 +108,14 @@ def run(args: argparse.Namespace) -> int:
                "--target-org", args.target_org, "--json"] + options
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=60)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
 
         evidence = _assignment_result(stdout)
         ctx.manifest["payload"].update(evidence)
         after = capture.read_ids(args.target_org, query, '0Pa')
         capture.record_difference(ctx.manifest['payload'], before, after, 'psa')
         evidence = ctx.manifest['payload']
-        successes = evidence["assignment_success_count"] or 0
-        failures = evidence["assignment_failure_count"] or 0
-        if successes and (exit_code != 0 or failures):
-            snapshot_status, wrapper_exit = "applied_partial", c.EXIT_SUCCEEDED_PARTIAL
-        elif exit_code != 0 or failures:
-            snapshot_status, wrapper_exit = "failed", c.EXIT_UNDERLYING_FAILED
-        else:
-            snapshot_status, wrapper_exit = "complete", c.EXIT_SUCCESS
+        snapshot_status, wrapper_exit = capture.outcome(evidence, exit_code, stderr)
         ctx.set_revert_capabilities()
         captured = evidence["psa_id_capture_status"] == "captured"
         if not captured:

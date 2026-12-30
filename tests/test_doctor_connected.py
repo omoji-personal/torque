@@ -161,3 +161,15 @@ def test_hooks_in_an_unknown_form_are_not_overwritten(tmp_path):
     with pytest.raises(ws.WorkspaceError, match="hooks in a form"):
         permissions.write_settings(root, presence=YES, confirm=lambda *a: True, with_hooks=True)
     assert (root / ".claude" / "settings.json").read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("field, value", [("async", True), ("if", "Bash(git *)"), ("type", "prompt")])
+def test_a_hook_the_host_does_not_wait_for_is_not_ready(tmp_path, field, value):
+    root = make(tmp_path, {"permissions": permissions.generate()})
+    path = root / ".claude" / "settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0][field] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+    report = dc.report(root, None, probe=fake_probe)
+    named = f'"{value if field == "type" else field}"'
+    assert not report["ready"] and any(named in p and "Claude Code does not" in p for p in report["problems"])

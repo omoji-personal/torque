@@ -43,7 +43,7 @@ failure the agent guessed again 37 times out of 51 and looked the name up 8 time
 | `PermissionSetGroup`, `PermissionSetGroupComponent`, `CronTrigger`, `AsyncApexJob`, `DuplicateRule` | Standard (**verify** in the Object Reference) | The skills' own checks query them this way |
 | `ApexCodeCoverageAggregate` | Tooling (**verify**) | |
 | `FlowDefinition`, `ValidationRule` and `WorkflowRule` metadata, `ApexTrigger`, `CustomField`, layouts, installed package versions | Tooling: add `--use-tooling-api` | [ADV]; field-reported |
-| `FieldDefinition`, `EntityDefinition` | Answered on both in the field record (the catalogue says Tooling only): try the standard API first | field-reported, 48 queries |
+| `FieldDefinition`, `EntityDefinition` | The field record and the catalogue note `tooling-api-refuses-permission-objects` report both APIs. Try the standard API first. | field-reported, 48 queries |
 | Any custom object | Standard. Never the Tooling flag | field-reported, 8 failures |
 
 When a query fails with "sObject type X is not supported", try the other API once and note
@@ -105,7 +105,7 @@ to read a query plan: `references/query-and-cli-traps.md`.
 
 ## Sources
 
-- [ADV] Torque advisory catalogue: `torque advisory notes --command "sf data query"`; entry
+- [ADV] Torque advisory catalogue: `torque advisory notes --command "sf data query --query 'SELECT Id FROM FlowDefinitionView' --target-org ALIAS"`; entry
   ids inline, each with its own label (verified live, documented or practitioner).
 - field-reported: a classification of 273 failed Salesforce CLI calls and the working notes
   of the same period (one consultant, about a dozen clients, mostly sandboxes). Causes are

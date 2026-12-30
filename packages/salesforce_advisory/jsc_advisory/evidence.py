@@ -61,6 +61,10 @@ def _field_exists(client: SfClient, target_org: str, obj: str, field: str) -> La
     if not rows:
         return Layer("field_exists", f"{obj}.{field} exists", NOT_OBSERVED,
                      "the org answered and returned no matching field", "Tooling FieldDefinition")
+    if any(not isinstance(row.get("QualifiedApiName"), str)
+           or row["QualifiedApiName"].casefold() != field.casefold() for row in rows):
+        return Layer("field_exists", f"{obj}.{field} exists", UNKNOWN,
+                     "missing or mismatched QualifiedApiName", "Tooling FieldDefinition")
     return Layer("field_exists", f"{obj}.{field} exists", OBSERVED,
                  "the field was found in the target org", "Tooling FieldDefinition")
 
@@ -84,7 +88,10 @@ def _fls(client: SfClient, target_org: str, obj: str, field: str,
     if error:
         return Layer("fls", title, UNKNOWN, f"the org could not answer: {error}",
                      "standard FieldPermissions")
-    readable = [row for row in rows or [] if row.get("PermissionsRead")]
+    if any(not isinstance(row.get("PermissionsRead"), bool) for row in rows or []):
+        return Layer("fls", title, UNKNOWN, "missing or non-boolean PermissionsRead",
+                     "standard FieldPermissions")
+    readable = [row for row in rows or [] if row["PermissionsRead"] is True]
     if readable:
         qualifier = "the named permission set" if permset else "at least one permission source"
         return Layer("fls", title, OBSERVED,
@@ -95,11 +102,11 @@ def _fls(client: SfClient, target_org: str, obj: str, field: str,
                  "standard FieldPermissions")
 
 
-def _aggregate_count(rows: list[dict] | None) -> int:
-    if not rows:
-        return 0
-    value = rows[0].get("c", rows[0].get("expr0", 0))
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+def _aggregate_count(rows: list[dict] | None) -> int | None:
+    if not rows or len(rows) != 1:
+        return None
+    value = rows[0].get("c", rows[0].get("expr0"))
+    return value if type(value) is int and value >= 0 else None
 
 
 def _assignment(client: SfClient, target_org: str, permset: str | None, user_id: str | None = None) -> Layer:
@@ -119,14 +126,15 @@ def _assignment(client: SfClient, target_org: str, permset: str | None, user_id:
         f"WHERE PermissionSet.Name='{permset}')" + assignee,
     )
     title = f"{user_id or 'somebody in the org'} holds {permset}, directly or through a Permission Set Group"
-    if direct_error or group_error:
+    direct_count, group_count = _aggregate_count(direct), _aggregate_count(grouped)
+    if direct_count is None or group_count is None:
         detail = "; ".join(x for x in (
-            f"direct query: {direct_error}" if direct_error else "",
-            f"group query: {group_error}" if group_error else "",
+            f"direct query: {direct_error or 'invalid count'}" if direct_count is None else "",
+            f"group query: {group_error or 'invalid count'}" if group_count is None else "",
         ) if x)
         return Layer("assignment", title, UNKNOWN, detail,
                      "standard PermissionSetAssignment and PermissionSetGroupComponent")
-    count = _aggregate_count(direct) + _aggregate_count(grouped)
+    count = direct_count + group_count
     if count:
         return Layer("assignment", title, OBSERVED, f"{count} assignment(s) observed",
                      "standard PermissionSetAssignment and PermissionSetGroupComponent")

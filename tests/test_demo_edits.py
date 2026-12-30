@@ -1,4 +1,5 @@
 """Demo creation and examples when the user's files change."""
+import os
 from pathlib import Path
 
 import pytest
@@ -6,8 +7,21 @@ import pytest
 from torque import demo, engagements, namespaces, workspace as ws
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions")
+def test_demo_creates_no_group_writable_directories_under_shared_umask(tmp_path):
+    previous = os.umask(0o002)
+    try:
+        root = Path(demo.create_demo(tmp_path / "practice")["workspace"])
+    finally:
+        os.umask(previous)
+    assert not [p.relative_to(root) for p in root.rglob("*") if p.is_dir() and p.stat().st_mode & 0o022]
+
+
 def test_failed_demo_leaves_a_replacement_directory_alone(tmp_path, monkeypatch):
+    folders = []
+
     def interrupted(root, *args):
+        folders.append(root)
         root.rename(tmp_path / "moved")
         root.mkdir()
         (root / "report.txt").write_text("Acme", encoding="utf-8")
@@ -16,7 +30,8 @@ def test_failed_demo_leaves_a_replacement_directory_alone(tmp_path, monkeypatch)
     monkeypatch.setattr(ws, "init_workspace", interrupted)
     with pytest.raises(OSError, match="interrupted"):
         demo.create_demo(tmp_path / "practice")
-    assert (tmp_path / "practice/report.txt").read_text(encoding="utf-8") == "Acme"
+    assert (folders[0] / "report.txt").read_text(encoding="utf-8") == "Acme"
+    assert not (tmp_path / "practice").exists()
 
 
 def test_adding_rule_keeps_concurrent_ignore_edits(tmp_path, monkeypatch):

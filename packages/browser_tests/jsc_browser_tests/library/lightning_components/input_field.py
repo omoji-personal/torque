@@ -71,7 +71,7 @@ class LightningInputField:
     ) -> StepResult:
         """Type `value` into the inner input (text / number / email types)."""
         t0 = time.monotonic()
-        step = f"input_field.set_value:{self.api_name or '?'}={value!r}"
+        step = f"input_field.set_value:{self.api_name or '?'}"
         try:
             inp = self.get_input().locator("input").first
             await inp.click(timeout=timeout)
@@ -86,11 +86,11 @@ class LightningInputField:
             return StepResult(
                 step_name=step, status="FAIL", fidelity="USER_FIDELITY",
                 duration_seconds=time.monotonic() - t0,
-                detail=f"value did not land: expected {value!r}, got {landed!r}",
+                detail="The field did not retain the requested value",
             )
         except Exception as e:
             return StepResult(
                 step_name=step, status="FAIL", fidelity="USER_FIDELITY",
                 duration_seconds=time.monotonic() - t0,
-                detail=f"{type(e).__name__}: {str(e)[:200]}",
+                detail=f"Field input failed ({type(e).__name__})",
             )

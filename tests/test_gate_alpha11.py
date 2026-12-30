@@ -1003,6 +1003,23 @@ def test_doctor_fails_when_hooks_are_disabled(tmp_path, layer):
     assert any("disableAllHooks" in action for action in report["next_actions"])
 
 
+@pytest.mark.parametrize("mode", ["build-only", "full"])
+@pytest.mark.parametrize("field, value", [("async", True), ("asyncRewake", True), ("if", "Bash(git *)"),
+                                          ("type", "prompt"), ("type", "http")])
+def test_doctor_names_what_keeps_the_hook_from_checking_every_call(tmp_path, capsys, mode, field, value):
+    # The hook's command passes the probe; the host would not wait for it, or would not run it.
+    root = _init_ws(tmp_path, mode)
+    _write_hook(root, gate.hook_command(Path(sys.executable).as_posix()))
+    path = root / ".claude" / "settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0][field] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, report = _doctor(root)
+    said = [action for action in report["next_actions"] if f'"{value if field == "type" else field}"' in action]
+    assert said and ".claude/settings.json" in said[0], report["next_actions"]
+    assert code == (3 if mode == "build-only" else 0)
+
+
 @pytest.mark.parametrize("matcher,covers", [
     (".*", True), ("*", True), ("", True),
     ("Read", False), ("Bash|Read", False),

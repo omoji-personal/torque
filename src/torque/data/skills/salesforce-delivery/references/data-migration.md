@@ -43,7 +43,7 @@ Read these from describe before the load, not from the result after it:
 | Created date and creator can be set | They are ignored without the org setting "Set Audit Fields upon Record Creation" and its permission; the load still reports success | [ADV `audit-fields-not-writable`] |
 | Active duplicate rules on the object | A blocking rule stops rows after automation has run; standard rules are active on a new org | [ADV `duplicate-rules-block-the-save`] |
 | Owners exist and are active; parents load before children | "You won't be able to load child records if the parents don't already exist" | [TH-LOAD] |
-| An external Id on each loaded object | Loads can be re-run as upserts without duplicates | [PLUGIN-DATA] |
+| A stable, unique external Id in each row | Check the job results before retrying an upsert because a blank key can lead to another insert | [PLUGIN-DATA] |
 | Dates are in the format the tool reads: the Data Import Wizard follows the locale [TH-IMPORT]; the Bulk API, which `sf data ... bulk` uses, reads `yyyy-MM-dd` for a date and `yyyy-MM-ddTHH:mm:ss.SSSZ` (or with an offset) for a date and time (**verify**) [BULK-DATE]. Unmapped fields are not imported | A locale date in a bulk file fails or swaps day and month. Check: read five Date and Date/Time values in the file before the load | [TH-IMPORT] [BULK-DATE] |
 
 ## 3. Tools and commands

@@ -34,7 +34,7 @@ def test_interrupted_wait_is_already_queued(context, monkeypatch):
 
 
 def test_revert_child_timeout_covers_submission_and_wait(tmp_path, monkeypatch):
-    monkeypatch.setattr(revert_planner, 'recovery_files', lambda *a: [tmp_path / 'A.flow-meta.xml'])
+    monkeypatch.setattr(revert_planner, 'recovery_files', lambda *a, **kw: [tmp_path / 'A.flow-meta.xml'])
     cmd = revert_planner.build_revert_command({'operation_type': 'deploy_metadata', 'payload': {},
         'org': {'alias': 'synthetic-org'}, 'snapshot_id': 's1'}, tmp_path)
     args = build_parser().parse_args(cmd[len(revert_planner._jsc_command()):])

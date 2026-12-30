@@ -197,6 +197,27 @@ def test_different_component_names_the_element(world):
     assert out.splitlines()[0] == f"torque check deployed: org sandbox ({deployed.LABEL})."
 
 
+def test_changed_activation_between_flow_reads_prevents_a_verdict(world, monkeypatch):
+    t, fake, result = world
+    query = fake.query
+
+    def changed(soql):
+        fake.flow_active_is_latest = "ActiveVersion.VersionNumber" not in soql
+        return query(soql)
+
+    monkeypatch.setattr(fake, "query", changed)
+    code, out, err = run("check", "deployed", "--target-org", "sandbox", "--only", "Flow:Gift_Thank_You_Task",
+                         "--source-dir", str(t.root), "--json")
+    assert code == 0, err
+    report = json.loads(out)
+    [state], [row] = report["flows"], report["components"]
+    assert state["latest_is_active"] is None and state["undetermined"]
+    assert row["comparison"] == "could-not-compare"
+    assert "active one" not in row["compared_version"]
+    assert "disagree" in state["message"]
+    assert report["totals"]["flows_latest_not_active"] == 0
+
+
 def test_active_latest_flow_is_reported_active(world):
     t, fake, result = world
     fake.flow_active_is_latest = True
@@ -608,3 +629,152 @@ def test_a_component_that_differs_and_was_compared_in_part_is_named(world, monke
     line = last_line(run("check", "deployed", "--target-org", "sandbox", "--changed-from", str(result),
                          "--source-dir", str(t.root))[1])
     assert "PermissionSet:Shift_Coordinator (compared only in part)" in line, line
+
+
+@pytest.mark.parametrize("bad", [
+    {"PermissionsEdit": "false"}, {"PermissionsRead": None}, {"Field": None},
+    {"Parent": ["Acme"]}, {"Parent": {"Name": "Acme", "IsOwnedByProfile": "false"}},
+    {"Parent": {"Name": "Acme"}}, {"Parent": {"IsOwnedByProfile": False}},
+])
+def test_incomplete_field_grants_do_not_prove_access_or_absence(world, monkeypatch, bad):
+    tree, fake, _ = world
+    row = {"Field": "Shift__c.Stage__c", "PermissionsRead": True, "PermissionsEdit": False,
+           "Parent": {"Name": "Acme", "IsOwnedByProfile": False}, **bad}
+    monkeypatch.setattr(fake, "query", lambda _: query_answer([row]))
+    result = deployed.check("acme", source_dir=str(tree.root), only=["CustomField:Shift__c.Stage__c"],
+                            as_permission_sets=["Acme"])
+    [field] = result["fields"]
+    assert field["rows"] is None and "could not read" in field["message"]
+    assert result["coverage"]["checked"] == 0
+    assert field.get("as_permission_sets", {}).get("Acme", "unknown").startswith("unknown")
+    assert result["totals"]["fields_without_grants"] == 0
+
+
+def query_answer(rows):
+    return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
+        {"status": 0, "result": {"records": rows, "totalSize": len(rows), "done": True}}))
+
+
+@pytest.mark.parametrize("bad", [{"Active": "false"}, {"Active": None}, {"EntityDefinition": "Shift__c"},
+                                 {"ValidationName": None}, "conflict"])
+def test_uncertain_validation_state_is_not_counted_as_checked(world, monkeypatch, bad):
+    tree, fake, _ = world
+    row = {"ValidationName": "Hours_In_Range", "EntityDefinition": {"QualifiedApiName": "Shift__c"}, "Active": True}
+    rows = [row, {**row, "Active": False}] if bad == "conflict" else [{**row, **bad}]
+    monkeypatch.setattr(fake, "query", lambda _: query_answer(rows))
+    monkeypatch.setattr(fake, "retrieve", with_the_rule(fake))
+    result = deployed.check("acme", source_dir=str(tree.root), only=["ValidationRule:Shift__c.Hours_In_Range"])
+    [rule] = result["validation_rules"]
+    assert rule["active"] is None and "could not read" in rule["message"]
+    assert result["coverage"]["checked"] == result["totals"]["inactive_validation_rules"] == 0
+
+
+def test_retrieve_cleanup_failure_is_visible_in_both_reports(world, monkeypatch):
+    tree, fake, _ = world
+    remove = shutil.rmtree
+    left = []
+
+    def unavailable(folder, *args, **kw):
+        left.append(folder)
+        if not kw.get("ignore_errors"):
+            raise PermissionError("busy")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(deployed.shutil, "rmtree", unavailable)
+            result = deployed.check("acme", source_dir=str(tree.root), only=["PermissionSet:Shift_Coordinator"])
+        assert len(left) == 1
+        assert left[0] in result["retrieve"]["folder"] and left[0] in deployed.text(result)
+        assert "removed afterwards" not in deployed.text(result)
+        assert result["retrieve"]["errors"]
+    finally:
+        for folder in left:
+            remove(folder)
+
+
+def test_custom_metadata_difference_names_the_field_and_keeps_both_values_private(tmp_path, monkeypatch):
+    for folder, value in (("source", "acme-private"), ("org", "beta-private")):
+        tree = Tree(tmp_path / folder)
+        tree.add(f"{DEFAULT}/customMetadata/Service.Acme.md-meta.xml", xml("CustomMetadata",
+                 f"<values><field>Client_Secret__c</field><value>{value}</value></values>"))
+    for flags in ((), ("--json",)):
+        out = read_back(monkeypatch, tmp_path / "source", tmp_path / "org", *flags)
+        assert "different" in out and "Client_Secret__c" in out
+        assert "acme-private" not in out and "beta-private" not in out
+
+
+def test_short_activity_reference_cannot_crash_a_profile_comparison(tmp_path):
+    entry = "<fieldPermissions><field>Task</field><readable>true</readable></fieldPermissions>"
+    source = comp(tmp_path, "acme", xml("Profile", entry), ".profile-meta.xml")
+    org = comp(tmp_path, "beta", xml("Profile", ""), ".profile-meta.xml")
+    assert compare.compare(source, org, set()).status == "partly-compared"
+
+
+@pytest.mark.parametrize("stage", ["source", "temporary", "batch", "retrieve"])
+def test_io_failure_in_source_or_retrieve_reports_unknown(world, monkeypatch, stage):
+    tree, fake, _ = world
+
+    def denied(*args, **kwargs):
+        raise PermissionError(13, "blocked", "acme")
+
+    if stage == "source":
+        monkeypatch.setattr(components.os, "scandir", denied)
+    elif stage == "temporary":
+        monkeypatch.setattr(deployed.tempfile, "mkdtemp", denied)
+    elif stage == "batch":
+        mkdir = deployed.os.mkdir
+        monkeypatch.setattr(deployed.os, "mkdir", lambda p, *a, **kw:
+                            denied() if str(p).endswith("batch-0") else mkdir(p, *a, **kw))
+    else:
+        monkeypatch.setattr(deployed, "read_tree", denied)
+    if stage in ("source", "temporary"):
+        with pytest.raises(deployed.InputError, match="acme"):
+            deployed.check("acme", source_dir=str(tree.root), only=["PermissionSet:Shift_Coordinator"])
+        assert not fake.calls
+    else:
+        r = deployed.check("acme", source_dir=str(tree.root), only=["PermissionSet:Shift_Coordinator"])
+        assert r["retrieve"]["errors"] and r["coverage"]["checked"] == 0
+        assert r["totals"]["could-not-compare"] == 1
+
+
+@pytest.mark.parametrize("old,new", [
+    ('<value xsi:nil="true"/>', '<value xsi:type="xsd:string"/>'),
+    ('<value xsi:type="xsd:string">acme</value>', '<value xsi:type="xsd:string"> acme</value>'),
+    ('<value xsi:type="xsd:string">1.0</value>', '<value xsi:type="xsd:string">1.00</value>'),
+    ('<value xsi:type="xsd:string">0</value>', ''),
+])
+def test_custom_metadata_values_respect_null_and_string_type(tmp_path, old, new):
+    def settings(folder, value):
+        body = ('<values xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+                'xmlns:xsd="http://www.w3.org/2001/XMLSchema"><field>Acme__c</field>' + value + '</values>')
+        return comp(tmp_path, folder, xml("CustomMetadata", body), ".md-meta.xml")
+    outcome = compare.compare(settings("old", old), settings("new", new), set())
+    assert outcome.status == "different"
+    assert "Acme__c" in outcome.differences[0] and "acme" not in outcome.differences[0]
+
+
+def test_a_deeply_nested_retrieve_answer_is_inconclusive(world, monkeypatch):
+    tree, fake, _ = world
+    reply = '{"result":' + "[" * 15000 + "]" * 15000 + "}"
+    monkeypatch.setattr(fake, "retrieve", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=reply, stderr=""))
+    report = deployed.check("acme", source_dir=str(tree.root), only=["PermissionSet:Shift_Coordinator"])
+    assert report["retrieve"]["errors"] and report["coverage"]["checked"] == 0
+
+
+@pytest.mark.parametrize("option", ["--source-dir", "--changed-from"])
+def test_blank_scope_stops_before_retrieving_unrequested_components(world, monkeypatch, option):
+    tree, fake, result = world
+    monkeypatch.chdir(tree.root)
+    other = ["--changed-from", str(result)] if option == "--source-dir" else ["--source-dir", str(tree.root)]
+    code, out, err = run("check", "deployed", "--target-org", "acme", option, "", *other)
+    assert not fake.calls
+    assert code == 2 and not out and option in err
+
+
+def test_unreadable_project_stops_before_reading_an_org_under_a_guessed_namespace(world):
+    tree, fake, result = world
+    tree.add("sfdx-project.json", '{"namespace":"acme",')
+    code, out, err = run("check", "deployed", "--target-org", "acme", "--changed-from", str(result),
+                         "--source-dir", str(tree.root))
+    assert not fake.calls
+    assert code == 2 and not out and "sfdx-project.json" in err

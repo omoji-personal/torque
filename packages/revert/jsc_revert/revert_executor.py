@@ -122,6 +122,8 @@ def execute_revert(
                   f"automatically revertible.", file=sys.stderr)
             if rc.get("manual_recovery_path"):
                 print(f"\nManual recovery guidance:\n  {rc['manual_recovery_path']}", file=sys.stderr)
+            if revert_capabilities.has_absent_metadata(snap):
+                return EXIT_NOT_REVERTIBLE
             print(f"\nTo force a best-effort attempt anyway, re-run with --force "
                   f"(NOT recommended for production).", file=sys.stderr)
             return EXIT_NOT_REVERTIBLE
@@ -166,15 +168,25 @@ def execute_revert(
     if code:
         return code
     try:
+        try:
+            path, current = mf.load_by_id(org.org_id_short, org.alias, snapshot_id)
+        except (OSError, ValueError):
+            print("Recovery stopped. The snapshot is no longer readable.", file=sys.stderr)
+            return EXIT_STALE_BLOCKED
+        current = {**current, "org": {**current["org"], "alias": target_org}}
+        if path != snap_dir or current != snap:
+            print("Recovery stopped. The snapshot changed. Preview it again.", file=sys.stderr)
+            return EXIT_STALE_BLOCKED
         return _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, approved, lease, revert_cmd)
     finally:
         lease.release_lock()
 
 
 def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, approved, lease, revert_cmd):
-    from .wrappers._common import APPROVED_PARENT_ENV, REVERT_LEASE_ENV
-    if snap["operation_type"] == "data_record_update":
-        may_force, problem = stale_detector.record_changes(snap, target_org)
+    from .wrappers._common import APPROVED_PARENT_ENV, REVERT_LEASE_ENV, _interrupted
+    lease_checks = {}
+    if snap["operation_type"] in ("data_record_update", "data_record_create"):
+        may_force, problem = stale_detector.record_changes(snap, target_org, lease_checks=lease_checks)
         if problem:
             print(f"Undo {'warning' if may_force and force_ack else 'stopped'}: {problem}.", file=sys.stderr)
             if not may_force:
@@ -182,18 +194,32 @@ def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, 
             if not force_ack:
                 print("Nothing was written. Use --force to undo anyway.", file=sys.stderr)
                 return EXIT_STALE_BLOCKED
+    if snap["operation_type"] == "data_record_create" and not revert_planner.creation_result_matches(snap_dir, snap):
+        print(f"Recovery stopped. Check underlying-result.json again before deleting record "
+              f"{snap['payload']['record_id']}.", file=sys.stderr)
+        return EXIT_STALE_BLOCKED
     # Drift check for metadata
+    left = ""
     if snap["operation_type"] == "deploy_metadata":
+        from .metadata_scope import selected_records
+        left = revert_capabilities.metadata_left(selected_records(snap["payload"], include_absent=True))
+        if left:
+            print(f"Not undone: {left}", file=sys.stderr)
         print(f"checking drift on {target_org}...", file=sys.stderr)
         drift = stale_detector.classify_metadata_drift(snap_dir, snap, target_org)
         summary = stale_detector.summary(drift)
         print(f"drift summary: {summary}", file=sys.stderr)
-        if stale_detector.is_unknown(drift):
-            print("Recovery blocked: current or post-deployment state is unknown; --force cannot bypass verification.",
+        if stale_detector.is_unknown(drift, require_present=bool(left)):
+            print("Recovery blocked. Current or post-deployment state is missing or unknown. --force cannot bypass verification.",
                   file=sys.stderr)
             return EXIT_STALE_BLOCKED
         if stale_detector.is_blocking(drift) and not force_ack:
             print("Recovery blocked: verified drift; review the changes and use --force to override.", file=sys.stderr)
+            return EXIT_STALE_BLOCKED
+
+        # The live retrieval may take minutes. Verify the selected files and their hashes again.
+        if revert_planner.build_revert_command(snap, snap_dir) != revert_cmd:
+            print("Recovery stopped. The saved metadata changed during verification.", file=sys.stderr)
             return EXIT_STALE_BLOCKED
 
     revert_cmd = _append_forensic_chain(revert_cmd, snapshot_id, reason)
@@ -204,7 +230,7 @@ def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, 
         workspace_root, client_slug = approved["_scope"]
         authorize_child(workspace_root, client_slug, approved["id"], revert_cmd[prefix:])
 
-    print(f"\nExecuting revert: {' '.join(revert_cmd)}\n", file=sys.stderr)
+    print(f"\nExecuting revert: {revert_planner.display_command(revert_cmd)}\n", file=sys.stderr)
 
     # Per Gemini-R4-P1-1: NO token minting here. PreToolUse hooks fire on
     # Claude <Bash> calls only; this subprocess invocation never triggers
@@ -216,14 +242,15 @@ def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, 
     # capture stdout/stderr; apply a generous timeout for revert operations.
     REVERT_TIMEOUT_S = execution_timeout(revert_cmd)
     try:
-        child_env = dict(os.environ)
+        # The private pipe below is read as UTF-8, even when the terminal uses another code page.
+        child_env = dict(os.environ, PYTHONIOENCODING="utf-8")
         child_env.pop(APPROVED_PARENT_ENV, None)
         if approved is not None:
             child_env[APPROVED_PARENT_ENV] = approved["id"]
         lease.ensure_ownership()
         child_env[REVERT_LEASE_ENV] = json.dumps({
             "org_id": lease.org.org_id_short, "owner_token": lease.lock_state["owner_token"],
-            "parent_pid": os.getpid(), "snapshot_id": snapshot_id})
+            "parent_pid": os.getpid(), "snapshot_id": snapshot_id, **lease_checks})
         proc = subprocess.run(
             _direct_interpreter(revert_cmd, child_env),
             env=child_env,
@@ -232,14 +259,11 @@ def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, 
             text=True, encoding="utf-8", errors="strict",
             timeout=REVERT_TIMEOUT_S,
         )
-    except subprocess.TimeoutExpired as e:
-        print(f"REVERT TIMEOUT after {REVERT_TIMEOUT_S}s", file=sys.stderr)
-        if e.stdout:
-            partial = e.stdout if isinstance(e.stdout, str) else e.stdout.decode('utf-8', errors='replace')
-            print(f"  partial stdout: {partial[:1000]}", file=sys.stderr)
-        if e.stderr:
-            partial = e.stderr if isinstance(e.stderr, str) else e.stderr.decode('utf-8', errors='replace')
-            print(f"  partial stderr: {partial[:1000]}", file=sys.stderr)
+    except KeyboardInterrupt:
+        proc = None
+    except subprocess.TimeoutExpired:
+        print(f"REVERT TIMEOUT after {REVERT_TIMEOUT_S}s. Outcome unknown. "
+              "Inspect the target before retrying.", file=sys.stderr)
         return -1
     except UnicodeDecodeError as exc:
         from . import bundle
@@ -249,12 +273,19 @@ def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, 
     except FileNotFoundError as exc:
         print(f"REVERT command not found: {exc}", file=sys.stderr)
         return -2
+    if proc is None or _interrupted(proc.returncode, proc.stderr):
+        print("Recovery interrupted. Outcome unknown. Inspect the target before retrying.", file=sys.stderr)
+        return EXIT_POST_FINALIZE_FAILED
     lease.ensure_ownership()
     if proc.stdout:
         print(proc.stdout)
     if proc.stderr:
         print(proc.stderr, file=sys.stderr)
     sent = {EXIT_SUCCESS: "written", EXIT_SUCCEEDED_PARTIAL: "written", EXIT_POST_FINALIZE_FAILED: "sent"}
+    if left:
+        prefix = f"Undo {sent[proc.returncode]}, except for " if proc.returncode in sent else "Not undone: "
+        print(prefix + left, file=sys.stderr)
+        return proc.returncode or EXIT_SUCCEEDED_PARTIAL
     blank = still_filled(snap) if proc.returncode in sent else []
     if blank:
         print(f"Undo {sent[proc.returncode]}, except for {', '.join(blank)}: blank before the change, and the CLI "

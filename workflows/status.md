@@ -17,9 +17,9 @@ username or role where appropriate, instance, and connection status. Use live
 Organization.IsSandbox when classification matters; URL shape alone is not authoritative.
 Check a configured JWT certificate's expiry without reading its private key.
 
-For browser testing, `torque doctor --for browser-login` says whether a host browser tab can be
-signed in (needs the Salesforce CLI), and `torque doctor --for browser` whether Torque's own
-browser can run (also needs Playwright and its browser).
+For browser testing, `torque doctor --for browser-login` checks for the local Salesforce CLI.
+`torque doctor --for browser` also looks for Playwright and a downloaded browser or an attached
+browser setting. Neither check signs in or opens a tab.
 
 Show: installed / unavailable / untested integrations, current client, connected or
 expired orgs, recent session, pending work, and any context mismatch. Broader multi-client

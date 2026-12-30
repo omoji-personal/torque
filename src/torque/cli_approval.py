@@ -172,6 +172,7 @@ def register_consent(client_sub) -> None:
     sign_off.add_argument("--delegated", action="store_true",
                           help="the workspace's setup delegate is running this, not the consultant")
     sign_off.add_argument("--model-id", help="delegated only: the AI reviewer's model identifier")
+    sign_off.add_argument("--json", action="store_true")
     suspend = actions.add_parser("suspend", help="consultant only: stop connected work for this client")
     _client_args(suspend)
 
@@ -244,7 +245,7 @@ def launch(workspace, client, extra: list[str], execvp=os.execvp, presence=None,
     # A delegated launch keeps the host its options were checked against.
     target = target or _launch_host(host, config)
     folder, _, client_config = ws.load_client(root, client)
-    problems = consent.consent_problems(consent.load_consent(root, client))
+    problems = consent.consent_problems(consent.load_consent(root, client), client=client_config["slug"])
     if problems:
         if delegated:
             raise Refusal("consent-unusable", "consent is not usable: " + "; ".join(problems))
@@ -256,21 +257,42 @@ def launch(workspace, client, extra: list[str], execvp=os.execvp, presence=None,
         if delegated:
             raise Refusal("hook-not-working", ungated)
         raise ws.WorkspaceError(ungated)
+    previous_cwd = os.getcwd()
+    names = ("TORQUE_CLIENT", "TORQUE_WORKSPACE", "TORQUE_LAUNCH", hosts.HOOK_HOST_ENV)
+    previous = {name: os.environ.get(name) for name in (*names, *(target.refused_env if delegated else ()))}
+
+    def restore_caller():
+        # A failed start or an exited Windows child leaves the parent running.
+        # Keep any single-use claim, but put the caller back in its own workspace.
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        os.chdir(previous_cwd)
+
     record = (launches.claim_binding(root, client, binding, env=env, ancestors=ancestors, host=target.key)
               if delegated else launches.write_launch_record(root, client, "human", host=target.key))
-    os.environ["TORQUE_CLIENT"] = client_config["slug"]
-    os.environ["TORQUE_WORKSPACE"] = str(folder)
-    os.environ["TORQUE_LAUNCH"] = record["id"]
-    # A hook states its own host; a value left in the launching shell is not one.
-    os.environ.pop(hosts.HOOK_HOST_ENV, None)
-    if delegated:
-        for name in target.refused_env:
-            os.environ.pop(name, None)
-    os.chdir(root)
-    if os.name == "nt" and execvp is os.execvp:
-        return run_agent([target.binary, *extra])
-    execvp(target.binary, [target.binary, *extra])
-    return 0
+    try:
+        os.environ["TORQUE_CLIENT"] = client_config["slug"]
+        os.environ["TORQUE_WORKSPACE"] = str(folder)
+        os.environ["TORQUE_LAUNCH"] = record["id"]
+        # A hook states its own host; a value left in the launching shell is not one.
+        os.environ.pop(hosts.HOOK_HOST_ENV, None)
+        if delegated:
+            for name in target.refused_env:
+                os.environ.pop(name, None)
+        os.chdir(root)
+        if os.name == "nt" and execvp is os.execvp:
+            status = run_agent([target.binary, *extra])
+        else:
+            execvp(target.binary, [target.binary, *extra])
+            return 0
+    except BaseException:
+        restore_caller()
+        raise
+    restore_caller()
+    return status
 
 
 def run_agent(argv: list[str]) -> int:
@@ -305,15 +327,15 @@ def _launch_binding(p) -> int:
         label = hosts.for_workspace(ws.load_workspace(p.workspace)[1]).binary.upper()
     except (OSError, ValueError):
         label = "HOST"
-    print(f"  torque launch --workspace {p.workspace} --client {p.client} --delegated --binding {record['id']} "
-          f"-- {label} OPTIONS")
+    command = ["torque", "launch", "--workspace", str(Path(p.workspace).expanduser().resolve()),
+               "--client", p.client, "--delegated", "--binding", record["id"]]
+    print(f"  {ws.command_text(command)} -- {label} OPTIONS")
+    print(f"Replace {label} OPTIONS with the host options, or omit the trailing -- and options.")
     return 0
 
 
 def _request(p, tail) -> int:
-    from functools import lru_cache
-    from . import approval, before_state, consent
-    item = approval._usable_consent(p.workspace, p.client)
+    from . import approval, before_state
     metadata = list(p.capture_before_metadata or []) + (list(p.metadata) if p.capture_before else [])
     records = list(p.capture_before_record or []) + (list(p.record) if p.capture_before else [])
     if (p.metadata or p.record) and not p.capture_before:
@@ -322,31 +344,35 @@ def _request(p, tail) -> int:
         raise ws.WorkspaceError("--capture-before needs --metadata TYPE:NAME or --record OBJECT:ID")
     if metadata and records:
         raise ws.WorkspaceError("capture metadata or records for one request, not both")
-    if records and "records" not in consent.data_allowed(item, p.org):
-        raise ws.WorkspaceError("this client's consent does not cover record data; use --manual-recovery")
-    # The org is checked live against the consent before anything is read from it, once: the
-    # request below reuses this answer instead of starting the Salesforce CLI again.
-    resolve = lru_cache(maxsize=None)(approval._resolver(None))
-    org_id, _ = approval._org_identity(item, p.org, resolve)
-    before = None
-    if p.before_state:
-        before = before_state.import_before_state(p.workspace, p.client, p.change, Path(p.before_state),
-                                                  sobject=p.before_state_object)
-    elif metadata:
-        before = before_state.capture_metadata(p.workspace, p.client, p.change, p.org, metadata, org_id_18=org_id)
-    elif records:
-        before = before_state.capture_records(p.workspace, p.client, p.change, p.org, records, org_id_18=org_id)
+    if p.before_state_object is not None and not p.before_state:
+        raise ws.WorkspaceError("--before-state-object needs --before-state")
+    if p.input is not None and not p.mcp:
+        raise ws.WorkspaceError("--input needs --mcp")
     mcp = None
     if p.mcp:
         try:
-            mcp = (p.mcp, json.loads(p.input or "{}"))
-        except ValueError as exc:
-            raise ws.WorkspaceError(f"--input must be JSON: {exc}") from exc
+            mcp = (p.mcp, json.loads(p.input if p.input is not None else "{}",
+                                     object_pairs_hook=ws._unique_json_object))
+        except (ValueError, RecursionError) as exc:
+            raise ws.WorkspaceError("--input must be one JSON object without duplicate keys") from exc
+    before = None
+
+    def capture(org_id):
+        nonlocal before
+        if p.before_state:
+            before = before_state.import_before_state(p.workspace, p.client, p.change, Path(p.before_state),
+                                                      sobject=p.before_state_object)
+        elif metadata:
+            before = before_state.capture_metadata(p.workspace, p.client, p.change, p.org, metadata, org_id_18=org_id)
+        elif records:
+            before = before_state.capture_records(p.workspace, p.client, p.change, p.org, records, org_id_18=org_id)
+        return before["event_id"] if before else None
+
     record = approval.create_request(p.workspace, p.client, p.change, p.org, argv=tail or None, mcp=mcp,
                                      browser_minutes=p.minutes if p.browser else None, purpose=p.purpose,
-                                     before_state_event=before["event_id"] if before else None,
                                      manual_recovery=p.manual_recovery, validated_job=p.validated_job,
-                                     resolve=resolve)
+                                     capture=capture if p.before_state or records or metadata else None,
+                                     capture_data="records" if records else "metadata" if metadata else None)
     if p.json:
         _print(record)
         return 0
@@ -441,21 +467,31 @@ def _status(p) -> int:
         if p.json:
             _print(view)
         else:
-            print(_wait_line(state, detail))
+            print(approval.printable(_wait_line(state, detail)))
         return approval.WAIT_CODES[state]
     req = approval.load_request(p.workspace, p.client, p.request_id)
-    granted = [a for a in approval.list_approvals(p.workspace, p.client) if a["request_id"] == p.request_id]
+    problems: list[str] = []
+    granted = [a for a in approval.list_approvals(p.workspace, p.client, problems) if a["request_id"] == p.request_id]
     view = {k: req.get(k) for k in ("id", "change", "kind", "command", "org_alias", "org_id_18", "org_kind",
                                     "created_at")}
     view["approvals"] = granted
+    if problems:
+        view["problems"] = problems
+    state, detail = approval.decision(p.workspace, p.client, p.request_id)
+    if state in ("denied", "expired"):
+        view.update(state=state, detail=detail)
     if p.json:
         _print(view)
         return 0
-    print(f"{view['id']} ({view['kind']}) {view['org_alias']} {view['org_kind']}: {view['command']}")
-    if not granted:
+    print(approval.printable(f"{view['id']} ({view['kind']}) {view['org_alias']} {view['org_kind']}: {view['command']}"))
+    if state in ("denied", "expired"):
+        print(approval.printable(_wait_line(state, detail)))
+    elif not granted:
         print("Not granted yet.")
     for item in granted:
         print(f"Granted {item['id']} until {item['expires_at']}; {'used' if item['used'] else 'not used yet'}.")
+    for problem in problems:
+        print(approval.printable(f"Not read: {problem}"))
     return 0
 
 
@@ -472,18 +508,23 @@ def _show(p) -> int:
 
 def _list(p) -> int:
     from . import approval
-    view = {"requests": approval.list_requests(p.workspace, p.client),
-            "approvals": approval.list_approvals(p.workspace, p.client)}
+    problems: list[str] = []
+    view = {"requests": approval.list_requests(p.workspace, p.client, problems),
+            "approvals": approval.list_approvals(p.workspace, p.client, problems)}
+    if problems:
+        view["problems"] = problems
     if p.json:
         _print(view)
         return 0
     for req in view["requests"]:
-        print(f"{req['id']} {req['created_at']} {req['org_alias']} {req['command']}")
+        print(approval.printable(f"{req['id']} {req['created_at']} {req['org_alias']} {req['command']}"))
     for item in view["approvals"]:
         print(f"{item['id']} for {item['request_id']} until {item['expires_at']} "
               f"({'used' if item['used'] else 'unused'})")
+    for problem in problems:
+        print(approval.printable(f"Not read: {problem}"))
     if not view["requests"]:
-        print("No approval requests for this client.")
+        print("No approval requests for this client." if not problems else "No readable approval request for this client.")
     return 0
 
 
@@ -519,11 +560,12 @@ def _log(p) -> int:
             line += " [unverified]"
         if row.get("problem"):
             line += f" PROBLEM: {row['problem']}"
-        print(line)
+        print(approval.printable(line))
         for observation in row.get("later_observations") or []:
             link = ("linked: the approval's validated job" if observation.get("linked")
                     else "not linked to this approval (same org, later)")
-            print(f"    later metadata observation: job {observation['job_id']} {observation['result']} ({link})")
+            print(approval.printable(f"    later metadata observation: job {observation['job_id']} "
+                                     f"{observation['result']} ({link})"))
     if not rows:
         print("No approval events.")
     return 0
@@ -626,8 +668,13 @@ def run_consent(p) -> int:
     else:
         item = consent.load_consent(p.workspace, p.client)
     problems = consent.consent_problems(item, client=ws.slug_for(p.client))
+    warnings = []
+    if action == "sign-off":
+        warnings = item.get("problems", [])
+    elif action == "show" and item:
+        warnings = consent.agreement_problems(ws.load_client(p.workspace, p.client)[0], item)
     if getattr(p, "json", False):
-        _print({**(item or {}), "problems": problems} if action == "show" else item)
+        _print({**(item or {}), "problems": problems + warnings} if action in ("show", "sign-off") else item)
         return 0
     if item is None:
         print("No consent record for this client.")
@@ -642,5 +689,10 @@ def run_consent(p) -> int:
     for org in orgs:
         if isinstance(org.get("extra_data"), list) and org["extra_data"]:
             print(f"{org.get('alias')}: also " + ", ".join(map(str, org["extra_data"])))
-    print("Usable for connected work." if not problems else "Not usable: " + "; ".join(problems))
+    if problems:
+        print("Not usable: " + "; ".join(problems))
+    elif not warnings:
+        print("Usable for connected work.")
+    for warning in warnings:
+        print(f"Check the agreement: {warning}. This warning does not change connected access.")
     return 0

@@ -23,4 +23,4 @@ review_by: 2027-02-22
 supersedes: []
 promoted_to: []
 ---
-Check: `torque check metadata` reports no `flow.api-version-behind` error.
+Check: run `torque check metadata PATH --baseline RETRIEVED_DIR` with the original flow. Lowering its API version gives a `flow.api-version-behind` error. Otherwise, a version below the project's `sourceApiVersion` gives a note. Compare the project version with the retrieved version by hand.

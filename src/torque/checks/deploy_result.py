@@ -66,12 +66,34 @@ class DeployResult:
         """Only use a job-shaped value in a suggested command."""
         if self.ambiguous_json or not isinstance(self.raw.get("id"), str):
             return "ID"
-        return self.id if re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", self.id) else "ID"
+        return self.id if re.fullmatch(r"0Af[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?", self.id) else "ID"
 
     def explicit_empty(self) -> bool:
         """An empty list alone says nothing about the size of a job."""
-        return (not self.components and self.declared.get("total") == 0
+        return (not self.components and self.declared.get("total") == 0 and not self.invalid_component_rows()
+                and all(k not in self.raw or _count(self.raw[k]) == 0
+                        for k in ("numberComponentsDeployed", "numberComponentErrors"))
                 and not self.declared.get("deployed") and not self.declared.get("failed") and not self.failures)
+
+    def invalid_component_rows(self) -> bool:
+        """Keep rows with unknown names or states from silently falling out of scope."""
+        details = self.raw.get("details", {})
+        if not isinstance(details, dict):
+            return True
+        for entries, type_key, failure in ((self.raw.get("files"), "type", False),
+                                           (details.get("componentSuccesses"), "componentType", False),
+                                           (details.get("componentFailures"), "componentType", True)):
+            for item in _as_list(entries):
+                if not isinstance(item, dict) or (type_key == "type" and item.get("state") not in STATES):
+                    return True
+                if not failure and not (type_key == "type" and item["state"] == "Failed") and (
+                        ("success" in item and _flag(item["success"]) is not True)
+                        or item.get("state") == "Failed" or item.get("error") or item.get("problemType") == "Error"):
+                    return True
+                if not _is_manifest(item, type_key) and any(
+                        not isinstance(item.get(k), str) or not item[k].strip() for k in (type_key, "fullName")):
+                    return True
+        return False
 
     def totals_disagree(self) -> bool:
         """A result that claims success and whose totals do not fit its list, whatever else it leaves out (an id, the
@@ -97,17 +119,15 @@ class DeployResult:
         if (self.success is False or self.status in ("Failed", "SucceededPartial", "Canceled")
                 or self.declared.get("failed") or self.test_errors):
             return "failure_without_detail"
-        if (self.report_id() == "ID" or self.status != "Succeeded" or self.success is not True
-                or self.done is not True or self.cli_error or self.check_only is None):
-            return "incomplete"
-        if not self.detail or not self.components:
-            return "missing_components"
         if self.totals_disagree():
             return "conflicting_counts"
         details = self.raw.get("details", {})
         if not isinstance(details, dict):
             return "incomplete"
+        no_tests = all(_count(self.raw.get(key)) == 0 for key in ("numberTestsCompleted", "numberTestsTotal"))
         tests = details.get("runTestResult", {})
+        if tests is None and no_tests:
+            tests = {}
         if not isinstance(tests, dict):
             return "incomplete"
         for values, keys in (
@@ -119,28 +139,19 @@ class DeployResult:
         totals = (self.raw.get("numberTestsTotal"), self.raw.get("numberTestsCompleted"), tests.get("numTestsRun"))
         if len({_count(n) for n in totals if n is not None}) > 1:
             return "conflicting_counts"
-        if any(not isinstance(item, dict)
-               for values in (self.raw.get("files"), details.get("componentSuccesses"),
-                              details.get("componentFailures"), tests.get("failures"))
-               for item in _as_list(values)):
+        if (self.report_id() == "ID" or self.status != "Succeeded" or self.success is not True
+                or self.done is not True or self.cli_error or self.check_only is None):
             return "incomplete"
-        if any(item.get("state") not in STATES for item in _as_list(self.raw.get("files"))):
+        if not self.detail or not self.components:
+            return "missing_components"
+        if self.invalid_component_rows() or any(not isinstance(t, dict) for t in _as_list(tests.get("failures"))):
             return "incomplete"
-        for items, type_key in ((self.raw.get("files"), "type"),
-                                (details.get("componentSuccesses"), "componentType")):
-            for item in _as_list(items):
-                if (("success" in item and _flag(item["success"]) is not True)
-                        or item.get("error") or item.get("problemType") == "Error"):
-                    return "incomplete"
-                if not _is_manifest(item, type_key) and any(
-                        not isinstance(item.get(k), str) or not item[k].strip() for k in (type_key, "fullName")):
-                    return "incomplete"
         return "reported_success"
 
     def counts(self) -> dict:
         """Components by state. Without a per-component list the states are unknown (None), never zero; failed
         is then the count the result states, when it states one."""
-        if self.conflicting_components or (not self.detail and not self.explicit_empty()):
+        if self.conflicting_components or self.invalid_component_rows() or (not self.detail and not self.explicit_empty()):
             return {**{s.lower(): None for s in STATES}, "failed": self.declared.get("failed")}
         out = {s.lower(): 0 for s in STATES}
         for e in self.components:
@@ -200,14 +211,14 @@ def decode(data: bytes) -> tuple[str, list[str]]:
     notes = []
     if data.startswith(b"\xef\xbb\xbf"):
         notes.append("byte-order mark (UTF-8)")
-        return data[3:].decode("utf-8", errors="replace"), notes
+        return data[3:].decode("utf-8"), notes
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         notes.append("UTF-16 (as Windows PowerShell writes a redirect)")
-        return data.decode("utf-16", errors="replace"), notes
+        return data.decode("utf-16"), notes
     if len(data) >= 4 and data[1:2] == b"\x00" and data[3:4] == b"\x00":
         notes.append("UTF-16 without a byte-order mark")
-        return data.decode("utf-16-le", errors="replace"), notes
-    return data.decode("utf-8", errors="replace"), notes
+        return data.decode("utf-16-le"), notes
+    return data.decode("utf-8"), notes
 
 
 def _first_object(text: str, *, issues: list[str] | None = None) -> tuple[dict | None, bool]:
@@ -233,11 +244,14 @@ def _first_object(text: str, *, issues: list[str] | None = None) -> tuple[dict |
             return None, False
         try:
             value, _end = decoder.raw_decode(text, i)
+        except RecursionError:
+            raise ResultError("the result contains too many nested objects") from None
         except ValueError:
             start = i + 1
             continue
         if isinstance(value, dict):
-            if issues is not None and ("{" in text[:i] or "{" in text[_end:]):
+            if issues is not None and ("{" in text[:i] or "{" in text[_end:]
+                                       or text[:i].rstrip().endswith("[") or text[_end:].lstrip().startswith("]")):
                 issues.append("another or incomplete JSON object")
             return value, bool(text[:i].strip())
         start = i + 1
@@ -265,25 +279,34 @@ def read(path: str) -> DeployResult:
     if not data.strip(b"\x00\r\n\t \xef\xbb\xbf\xff\xfe"):
         raise ResultError(f"{path} is empty: the command may have failed before it wrote anything, or its "
                           "output went through a pipe. Run it again with --json and redirect it to the file.")
-    text, notes = decode(data)
-    issues = []
     try:
-        obj, leading = _first_object(text, issues=issues)
-    except RecursionError:
-        raise ResultError("the result contains too many nested objects") from None
+        text, notes = decode(data)
+    except UnicodeDecodeError:
+        raise ResultError(f"{path} is not valid UTF-8 or UTF-16 text. Save the report again.") from None
+    issues = []
+    obj, leading = _first_object(text, issues=issues)
     if obj is None:
         raise ResultError(f"{path} holds no JSON object: it looks like the CLI's human-readable output. Run the "
                           "command again with --json and write its output to the file.")
     if leading:
         notes.append("text before the JSON (a CLI warning merged into the file)")
+    cli_error = ""
+    expected = []
     if isinstance(obj.get("stdout"), str) and isinstance(obj.get("command"), list) and not _is_deploy(obj):
         # deploy-report.json, as `torque deploy` saves it: the CLI's answer is the text in `stdout`.
+        if "exit_code" in obj and _count(obj["exit_code"]) != 0:
+            cli_error = "The saved CLI command did not report a successful exit."
+        command = obj["command"]
+        for i, word in enumerate(command):
+            if word in ("--job-id", "-i"):
+                expected.append(command[i + 1] if i + 1 < len(command) else None)
+            elif isinstance(word, str) and word.startswith(("--job-id=", "-i=")):
+                expected.append(word.partition("=")[2])
         obj, leading = _first_object(obj["stdout"], issues=issues)
         if obj is None:
             raise ResultError(f"{path} holds no answer from the CLI: the command that asked for the report may "
                               "have stopped. Ask again with `sf project deploy report --json`.")
     result = obj
-    cli_error = ""
     if isinstance(obj.get("result"), dict):
         result = obj["result"]
         if isinstance(obj.get("data"), dict) and _is_deploy(obj["data"]):
@@ -297,10 +320,17 @@ def read(path: str) -> DeployResult:
         raise ResultError(f"{path} is JSON but not a deploy result (no deploy id, component details or "
                           "counts). It may be a retrieve or query result; give the file written by "
                           "`sf project deploy start|validate|report --json`.")
+    if obj is not result and _is_deploy(obj):
+        issues.append("multiple deploy results")
+    if "jobId" in result:
+        expected.append(result["jobId"])
+    if "id" in result and any(not isinstance(job, str) or len(job) not in (15, 18) or not isinstance(result["id"], str)
+                              or job[:15] != result["id"][:15] for job in expected):
+        issues.append("conflicting job IDs")
     if obj is not result and obj.get("status") not in (0, "0", None):
         cli_error = (f"{obj.get('name', 'Error')}: {' '.join(str(obj['message']).split())[:240]}"
                      if obj.get("message") else "The CLI reported a nonzero status.")
-    if obj is not result and isinstance(obj.get("status"), (bool, float)):
+    if obj is not result and "status" in obj and type(obj["status"]) not in (int, str):
         issues.append("invalid CLI status")
     out = _normalise(result, path, notes + issues, cli_error)
     out.ambiguous_json = bool(issues)
@@ -325,7 +355,7 @@ def _normalise(r: dict, path: str, notes: list[str], cli_error: str) -> DeployRe
     unspecified: set[tuple[str, str]] = set()
 
     def add(entry: Entry, from_server: bool = False, *, state_known: bool = True):
-        if not entry.type or not entry.name or entry.name.lower() in MANIFESTS:
+        if not entry.type or not entry.name:
             return
         entry.type = _component_type(entry.type, entry.name)
         key = (entry.type, plain_name(entry.name))

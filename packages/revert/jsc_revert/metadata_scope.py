@@ -5,19 +5,52 @@ instruction to restore them. This module performs only local, read-only work.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from fnmatch import fnmatchcase
 import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
+
+from . import evidence_json
+from .bundle import is_link, link_info
+from .snapshot_pre import OBJECT_CHILDREN, _PATH_CONVENTIONS, component_key, confirmed_retrieve
 
 
 class MetadataScopeError(ValueError):
     """The captured source cannot express the original recovery scope safely."""
 
 
-def selected_records(payload: dict) -> list[dict]:
+@contextmanager
+def capture_reads():
+    """Keep OS diagnostics and private paths out of capture and recovery messages."""
+    try:
+        yield
+    except OSError:
+        raise MetadataScopeError("Captured source could not be read completely.") from None
+
+
+def matches_selector(selector: str, kind: str, name: str) -> bool:
+    """The CLI takes a type in any case and can answer with a percent-encoded name."""
+    requested, colon, member = selector.partition(":")
+    # Quote encoded glob characters before the single decode. Raw patterns still work.
+    member = re.sub(r"\[!?]?[^\]]*\]|%(?:2a|3f|5b)",
+                    lambda m: f"[{m[0]}]" if m[0].startswith("%") else m[0], member, flags=re.I)
+    requested, pattern = component_key(requested.strip(), member if colon else "*")
+    actual, value = component_key(kind, name)
+    return actual == requested and fnmatchcase(value, pattern)
+
+
+def failed_retrieve(manifest: dict) -> bool:
+    return manifest.get("phases", {}).get("pre_snapshot", {}).get("status") in ("failed", "partial")
+
+
+def selected_records(payload: dict, *, include_absent: bool = False) -> list[dict]:
+    """Capture can observe confirmed absences. Restore needs an earlier version."""
     selectors = payload.get("selectors") or {}
     if not isinstance(selectors, dict):
         raise MetadataScopeError("The original selector record is invalid.")
@@ -26,41 +59,58 @@ def selected_records(payload: dict) -> list[dict]:
         raise MetadataScopeError("No original --metadata selectors are recorded; review the capture manually.")
     if any(selectors.get(key) for key in ("source_dirs", "manifest_paths", "destructive_manifest_paths")):
         raise MetadataScopeError("Mixed deploy selectors have no complete captured recovery scope; review them manually.")
-    raw_records = payload.get("files")
-    records = [entry for entry in raw_records if isinstance(entry, dict)] if isinstance(raw_records, list) else []
+    records = payload.get("files")
+    if not isinstance(records, list) or any(
+        not isinstance(entry, dict)
+        or not all(isinstance(entry.get(key), str) and entry[key].strip() for key in ("type", "fullName"))
+        or (entry.get("filePath") is not None and not isinstance(entry["filePath"], str))
+        for entry in records
+    ):
+        raise MetadataScopeError("The captured component list is invalid.")
+    if any(entry.get("before_state") in ("retrieve_failed", "unknown") for entry in records):
+        raise MetadataScopeError("The retrieve failed for at least one component.")
+
+    def accounted_for(entry):
+        return (str(entry.get("before_state", "")).lower() == "present"
+                or (include_absent and entry.get("before_state") == "absent"
+                    and entry.get("filePath") is None and entry.get("before_checksum") is None))
+
     selected = []
     for selector in requested:
         if not isinstance(selector, str) or not selector.strip():
             raise MetadataScopeError("The original metadata selector is invalid.")
-        kind, colon, member = selector.partition(":")
-        member = member if colon else "*"
-        matches = [entry for entry in records if entry.get("type") == kind
-                   and fnmatchcase(str(entry.get("fullName", "")), member)]
-        if not matches or any(str(entry.get("before_state", "")).lower() != "present" for entry in matches):
+        matches = [entry for entry in records if matches_selector(selector, entry["type"], entry["fullName"])]
+        if not matches or not all(map(accounted_for, matches)):
             raise MetadataScopeError(f"No complete before-state for requested selector {selector!r}.")
         selected.extend(matches)
         # Selecting an entire object intentionally includes its captured children.
         # A CustomField selector never implies this parent selection.
-        if kind == "CustomObject":
-            names = {str(entry["fullName"]) for entry in matches}
-            children = [entry for entry in records
-                        if entry.get("type") in {"BusinessProcess", "CompactLayout", "CustomField", "FieldSet",
-                                                 "Index", "ListView", "RecordType", "SharingReason", "ValidationRule", "WebLink"}
-                        and any(str(entry.get("fullName", "")).startswith(name + ".") for name in names)]
-            if any(str(entry.get("before_state", "")).lower() != "present" for entry in children):
+        if component_key(matches[0]["type"], matches[0]["fullName"])[0] == "CustomObject":
+            prefixes = tuple(component_key(entry["type"], entry["fullName"])[1] + "." for entry in matches)
+            children = []
+            for entry in records:
+                kind, name = component_key(entry["type"], entry["fullName"])
+                if kind in OBJECT_CHILDREN and name.startswith(prefixes):
+                    children.append(entry)
+            if not all(map(accounted_for, children)):
                 raise MetadataScopeError("An explicitly selected object has an incompletely captured child.")
             selected.extend(children)
-    return list({(entry.get("type"), entry.get("fullName"), entry.get("filePath")): entry
-                 for entry in selected}.values())
-
+    states, files = {}, {}
+    for entry in selected:
+        key = component_key(entry["type"], entry["fullName"])
+        state = entry["before_state"].lower()
+        if states.setdefault(key, state) != state:
+            raise MetadataScopeError("Contradictory before-states for the same component.")
+        files[key, entry.get("filePath")] = entry
+    return list(files.values())
 
 
 INVENTORY_FILE = ".capture-inventory.json"
 
 
-def _no_symlink_path(path: Path) -> None:
-    if ".." in path.parts or any(parent.is_symlink() for parent in (path, *path.parents)):
-        raise MetadataScopeError("Captured source path contains traversal or a symlink.")
+def _no_symlink_path(path: Path, *, writing: bool = False) -> None:
+    if ".." in path.parts or any(is_link(parent, writing=writing) for parent in (*reversed(path.parents), path)):
+        raise MetadataScopeError("Captured source path contains traversal, a symlink or a reparse point.")
 
 
 def _contained_file(path: Path, root: Path) -> Path:
@@ -74,35 +124,58 @@ def _contained_file(path: Path, root: Path) -> Path:
     return canonical
 
 
+def _source_files(root: Path):
+    """Never accept an incomplete inventory. Recursive glob can omit unreadable folders."""
+    _no_symlink_path(root)
+    pending = [root]
+    while pending:
+        with capture_reads(), os.scandir(pending.pop()) as entries:
+            found = [(path, path.lstat()) for path in map(Path, entries)]
+        for path, info in found:
+            if link_info(info):
+                raise MetadataScopeError("Captured source contains a link or junction.")
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                yield path
+
+
 def write_capture_inventory(root: Path) -> None:
     """Index every source file at capture time, including unlisted companions."""
     root = root.absolute()
-    _no_symlink_path(root)
     files = {}
-    for path in sorted(root.rglob("*")):
-        _no_symlink_path(path)
-        if path.is_file() and path.name not in {INVENTORY_FILE, ".retrieve-result.json"}:
-            files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    with capture_reads():
+        for path in sorted(_source_files(root), key=lambda p: p.relative_to(root).as_posix()):
+            if path.name not in {INVENTORY_FILE, ".retrieve-result.json"}:
+                files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     target = root / INVENTORY_FILE
-    _no_symlink_path(target)
+    _no_symlink_path(target, writing=True)
     target.write_text(json.dumps({"schema": 1, "algorithm": "sha256", "files": files}, indent=2) + "\n", encoding="utf-8")
     target.chmod(0o600)
 
 
+@capture_reads()
 def _file_index(payload: dict, root: Path) -> dict[Path, str]:
     index = {}
     inventory = root / INVENTORY_FILE
-    if inventory.exists():
+    try:
+        inventory.lstat()
+    except FileNotFoundError:
+        pass  # Older snapshots have only the manifest.
+    else:
         _contained_file(inventory, root)
         try:
-            record = json.loads(inventory.read_text(encoding="utf-8"))
-            assert record["schema"] == 1 and record["algorithm"] == "sha256" and isinstance(record["files"], dict)
+            record = evidence_json.loads(inventory.read_text(encoding="utf-8-sig"))
+            if (type(record["schema"]) is not int or record["schema"] != 1
+                    or record["algorithm"] != "sha256" or not isinstance(record["files"], dict)):
+                raise ValueError
             for name, checksum in record["files"].items():
                 relative = Path(name)
-                assert not relative.is_absolute() and ".." not in relative.parts
-                assert isinstance(checksum, str) and re.fullmatch(r"[0-9a-f]{64}", checksum)
+                if (relative.anchor or ".." in relative.parts or not relative.parts
+                        or not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum)):
+                    raise ValueError
                 index[root / relative] = checksum
-        except (ValueError, TypeError, KeyError, AssertionError) as exc:
+        except (ValueError, TypeError, KeyError) as exc:
             raise MetadataScopeError("Capture-time source inventory is invalid.") from exc
     for record in payload.get("files", []):
         if not isinstance(record, dict) or not isinstance(record.get("filePath"), str):
@@ -120,6 +193,7 @@ def _file_index(payload: dict, root: Path) -> dict[Path, str]:
     return index
 
 
+@capture_reads()
 def _verified(path: Path, root: Path, index: dict[Path, str]) -> Path:
     path = _contained_file(path, root)
     expected = index.get(path)
@@ -137,26 +211,40 @@ def _logical_relative(path: Path, root: Path) -> Path:
     return relative
 
 
+def _matches_path(parts: tuple[str, ...], *pattern: str, **names: str) -> bool:
+    """Only the name in a source convention can be encoded. Keep folders and suffixes exact."""
+    if len(parts) != len(pattern):
+        return False
+    for part, template in zip(parts, pattern):
+        if template.startswith("{"):
+            key, suffix = template[1:].split("}", 1)
+            if not part.endswith(suffix) or unquote(part.removesuffix(suffix)) != names[key]:
+                return False
+        elif part != template:
+            return False
+    return True
+
+
 def _component_paths(entry: dict, path: Path, root: Path, index: dict[Path, str]) -> set[Path]:
-    from .snapshot_pre import _PATH_CONVENTIONS
-    kind, name = entry["type"], entry["fullName"]
-    logical = _logical_relative(path, root)
+    kind, name = component_key(entry["type"], entry["fullName"])
+    parts = _logical_relative(path, root).parts
     paired = {"ApexClass": ("classes", ".cls"), "ApexTrigger": ("triggers", ".trigger"),
               "ApexPage": ("pages", ".page"), "ApexComponent": ("components", ".component")}
     if kind in paired:
         folder, suffix = paired[kind]
-        expected = Path(folder) / (name + suffix)
-        if logical not in {expected, Path(str(expected) + "-meta.xml")}:
+        if not any(_matches_path(parts, folder, "{name}" + ending, name=name)
+                   for ending in (suffix, suffix + "-meta.xml")):
             raise MetadataScopeError("Captured source path does not match the selected component name/type.")
-        body = path.with_name(name + suffix)
+        body = path.with_name(path.name.removesuffix("-meta.xml"))
         return {_verified(body, root, index), _verified(Path(str(body) + "-meta.xml"), root, index)}
     if kind in {"AuraDefinitionBundle", "LightningComponentBundle"}:
         folder = "aura" if kind == "AuraDefinitionBundle" else "lwc"
-        if len(logical.parts) < 3 or logical.parts[:2] != (folder, name):
+        if len(parts) < 3 or not _matches_path(parts[:2], folder, "{name}", name=name):
             raise MetadataScopeError("Captured bundle path does not match its selected component.")
+        name = parts[1]
         bundle = path
-        for _ in logical.parts[2:]: bundle = bundle.parent
-        current = {child for child in bundle.rglob("*") if child.is_file() or child.is_symlink()}
+        for _ in parts[2:]: bundle = bundle.parent
+        current = set(_source_files(bundle))
         captured = {child for child in index if child.is_relative_to(bundle)}
         if current != captured:
             raise MetadataScopeError("Bundle files differ from the capture-time inventory.")
@@ -168,19 +256,21 @@ def _component_paths(entry: dict, path: Path, root: Path, index: dict[Path, str]
             raise MetadataScopeError("Required Aura bundle definition is missing.")
         return {_verified(child, root, index) for child in captured}
     if kind == "StaticResource":
-        prefix = Path("staticresources")
-        if not (logical in {prefix / (name + ".resource"), prefix / (name + ".resource-meta.xml")}
-                or (len(logical.parts) >= 3 and logical.parts[:2] == ("staticresources", name))):
+        if any(_matches_path(parts, "staticresources", template, name=name)
+               for template in ("{name}.resource", "{name}.resource-meta.xml")):
+            name = path.name.removesuffix("-meta.xml").removesuffix(".resource")
+        elif len(parts) >= 3 and _matches_path(parts[:2], "staticresources", "{name}", name=name):
+            name = parts[1]
+        else:
             raise MetadataScopeError("Captured resource path does not match its selected component.")
         base = path
-        for _ in logical.parts[1:]: base = base.parent
+        for _ in parts[1:]: base = base.parent
         meta, body, folder = base / (name + ".resource-meta.xml"), base / (name + ".resource"), base / name
         files = {_verified(meta, root, index)}
         if body.is_file():
             files.add(_verified(body, root, index))
         elif folder.is_dir():
-            _no_symlink_path(folder)
-            current = {child for child in folder.rglob("*") if child.is_file() or child.is_symlink()}
+            current = set(_source_files(folder))
             captured = {child for child in index if child.is_relative_to(folder)}
             if not captured or current != captured:
                 raise MetadataScopeError("Resource files differ from capture-time inventory.")
@@ -191,28 +281,33 @@ def _component_paths(entry: dict, path: Path, root: Path, index: dict[Path, str]
     conventions = {**_PATH_CONVENTIONS, "CustomLabels": ("labels", "CustomLabels.labels-meta.xml")}
     convention = conventions.get(kind)
     if convention is None:
-        raise MetadataScopeError(f"No verified source-path convention for {kind}; review recovery manually.")
+        raise MetadataScopeError(f"Torque has no undo for the component kind {kind}. If you need the earlier "
+                                 "version, put it back by hand.")
     folder, filename = convention
     values = {"name": name}
     if "{parent}" in folder:
         if "." not in name:
             raise MetadataScopeError("Selected child component has no parent-qualified name.")
         values["parent"], values["name"] = name.split(".", 1)
-    if logical != Path(folder.format(**values)) / filename.format(**values):
+    if not _matches_path(parts, *folder.split("/"), filename, **values):
         raise MetadataScopeError("Captured source path does not match the selected component name/type.")
     return {_verified(path, root, index)}
 
 
-def recovery_files(payload: dict, snapshot_dir: Path) -> list[Path]:
+@capture_reads()
+def recovery_files(payload: dict, snapshot_dir: Path, *, partial: bool = False) -> list[Path]:
     """Return exact, capture-indexed files with complete required companions."""
     snapshot_dir = snapshot_dir.absolute()
     _no_symlink_path(snapshot_dir)
     root = (snapshot_dir / "metadata-before").resolve()
     _no_symlink_path(snapshot_dir / "metadata-before")
-    records = selected_records(payload)
+    records = selected_records(payload, include_absent=partial)
+    _check_saved_retrieve(root, records)
     index = _file_index(payload, root)
     result = set()
     for entry in records:
+        if entry["before_state"] == "absent":
+            continue
         raw = entry.get("filePath")
         if not isinstance(raw, str) or not raw:
             raise MetadataScopeError("Selected component has no captured source path.")
@@ -222,13 +317,33 @@ def recovery_files(payload: dict, snapshot_dir: Path) -> list[Path]:
         for candidate in files:
             if candidate.name.endswith("-meta.xml"):
                 try:
-                    actual = ET.parse(candidate).getroot().tag.rsplit("}", 1)[-1]
-                except ET.ParseError as exc:
+                    actual = ET.parse(candidate).getroot().tag
+                except (ET.ParseError, LookupError, ValueError) as exc:
                     raise MetadataScopeError("Selected source metadata XML is invalid.") from exc
-                if actual != entry["type"]:
-                    raise MetadataScopeError(f"Captured {actual} container cannot restore just {entry['type']}.")
+                kind, _ = component_key(entry["type"], entry["fullName"])
+                if actual not in (kind, "{http://soap.sforce.com/2006/04/metadata}" + kind):
+                    raise MetadataScopeError(f"Captured container cannot restore just {entry['type']}.")
         result.update(files)
     return sorted(result)
+
+
+def _check_saved_retrieve(root: Path, records: list[dict]) -> None:
+    """Older snapshots can lack a separate reply, but it must agree if present."""
+    path = root / ".retrieve-result.json"
+    try:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        _contained_file(path, root)
+        result = confirmed_retrieve(evidence_json.loads(path.read_text(encoding="utf-8-sig")))
+        retrieved = {(component_key(row["type"], row["fullName"]), row["state"] == "Failed")
+                     for row in result["files"]}
+        if any((component_key(row["type"], row["fullName"]), row["before_state"] == "absent")
+               not in retrieved for row in records):
+            raise ValueError
+    except ValueError:
+        raise MetadataScopeError("The saved retrieve reply does not confirm this backup.") from None
 
 
 def captured_source_relative(path: Path) -> Path:

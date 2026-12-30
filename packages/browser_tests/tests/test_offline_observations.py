@@ -86,6 +86,11 @@ def test_satisfied_precondition_skips_unneeded_query():
     assert preconditions.evaluate("npsp_or_bucket_account", sf)[0]
 
 
+def test_bucket_account_suffices_without_npsp():
+    sf = SimpleNamespace(package_namespaces=lambda: [], query=lambda query: [{"Id": "001000000000001"}])
+    assert preconditions.evaluate("npsp_or_bucket_account", sf)[0] is True
+
+
 def test_explicit_button_waits_for_its_own_inner_button():
     page = Locator()
     asyncio.run(LightningButton(page, root_selector="#save").focus())

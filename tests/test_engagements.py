@@ -194,3 +194,143 @@ def test_lifecycle_rechecks_maintenance_after_waiting_for_lock(root, monkeypatch
     with pytest.raises(ws.WorkspaceError, match="maintenance"):
         eng.set_state(root, "Plan", "closed", outcome="complete")
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("damage", [
+    {"name": "Beta"}, {"owner": ["Beta"]}, {"created_at": "late"}, {"history": []}, {"history": [None]},
+    {"state": "active"}, {"history": [{"state": "archived", "by": "Acme", "at": "late"}]},
+])
+def test_a_misplaced_or_inconsistent_initiative_record_cannot_be_updated(root, damage):
+    folder = eng.add_initiative(root, "Acme")
+    eng.set_state(root, "Acme", "archived")
+    path = folder / "state" / "engagement.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **damage}), encoding="utf-8")
+    original = path.read_bytes()
+    with pytest.raises(ws.WorkspaceError, match="invalid initiative"):
+        eng.set_state(root, "Acme", "active")
+    assert path.read_bytes() == original
+
+
+def test_a_lifecycle_change_validates_the_record_it_is_about_to_replace(root, monkeypatch):
+    from contextlib import contextmanager
+
+    folder = eng.add_initiative(root, "Acme")
+    path = folder / "state" / "engagement.json"
+    lock = ws._client_creation_lock
+
+    @contextmanager
+    def changed_before_lock(workspace):
+        path.write_text("{}", encoding="utf-8")
+        with lock(workspace):
+            yield
+
+    monkeypatch.setattr(ws, "_client_creation_lock", changed_before_lock)
+    with pytest.raises(ws.WorkspaceError, match="invalid initiative"):
+        eng.set_state(root, "Acme", "closed", outcome="done")
+    assert path.read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize("kind,add", [("clients", ws.add_client), ("initiatives", eng.add_initiative)])
+def test_a_waiting_registration_rechecks_maintenance_before_publication(root, monkeypatch, kind, add):
+    from contextlib import contextmanager
+
+    lock = ws._client_creation_lock
+
+    @contextmanager
+    def paused(workspace):
+        (root / ws.MAINTENANCE_FLAG).write_text("upgrading", encoding="utf-8")
+        with lock(workspace):
+            yield
+
+    monkeypatch.setattr(ws, "_client_creation_lock", paused)
+    with pytest.raises(ws.WorkspaceError, match="maintenance"):
+        add(root, "Acme")
+    assert not (root / kind / "acme").exists()
+
+
+@pytest.mark.parametrize("add,config", [(ws.add_client, "client.json"), (eng.add_initiative, "binding.json")])
+def test_listing_a_renamed_folder_does_not_repeat_another_engagement(root, add, config):
+    folder = add(root, "Acme")
+    other = folder.with_name("Acme!")
+    other.mkdir()
+    (other / config).write_text("{}", encoding="utf-8")
+    with pytest.raises(ws.WorkspaceError, match="Acme!"):
+        eng.list_engagements(root)
+
+
+@pytest.mark.parametrize("identifier", [None, "", ["Acme"]])
+def test_an_initiative_needs_a_saved_identity(root, identifier):
+    path = eng.add_initiative(root, "Acme") / "binding.json"
+    binding = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**binding, "id": identifier}), encoding="utf-8")
+    with pytest.raises(ws.WorkspaceError, match="invalid initiative binding"):
+        eng.load_initiative(root, "Acme")
+
+
+@pytest.mark.parametrize("kind,add", [("client", ws.add_client), ("initiative", eng.add_initiative)])
+def test_a_combining_accent_does_not_select_a_different_engagement(root, kind, add):
+    plain = add(root, "Acme")
+    accented = add(root, "Acmé")
+    with pytest.raises(ws.WorkspaceError, match="slug"):
+        ws.add_session(root, "Acme\u0301", "Beta", kind=kind)
+    assert not list((plain / "sessions").iterdir())
+    assert ws.load_engagement(root, "ACMÉ", kind)[0] == accented
+    assert ws.load_engagement(root, accented.name, kind)[0] == accented
+    assert ws.load_engagement(root, plain.name, kind)[0] == plain
+
+
+@pytest.mark.parametrize("kind,add,filename", [
+    ("client", ws.add_client, "client.json"), ("initiative", eng.add_initiative, "binding.json"),
+])
+def test_a_broken_registration_link_is_not_an_empty_folder(root, kind, add, filename):
+    path = add(root, "Acme") / filename
+    path.rename(path.with_suffix(".saved"))
+    try:
+        path.symlink_to("beta.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink unavailable")
+    with pytest.raises(ws.WorkspaceError):
+        eng.list_engagements(root, kind)
+
+
+def test_a_file_in_place_of_the_initiatives_folder_is_not_an_empty_list(root):
+    (root / "initiatives").write_text("Beta", encoding="utf-8")
+    with pytest.raises(ws.WorkspaceError, match="initiatives"):
+        eng.list_engagements(root, "initiative")
+
+
+@pytest.mark.parametrize("earlier", ["/initiatives/", "*"])
+def test_an_earlier_ignore_rule_can_be_cancelled_in_an_old_workspace(root, earlier):
+    path = root / ".gitignore"
+    original = earlier + "\n!/initiatives/\n!/initiatives/**\n"
+    path.write_text(original, encoding="utf-8")
+    eng.add_initiative(root, "Acme")
+    saved = path.read_text(encoding="utf-8")
+    assert saved.startswith(original) and saved.splitlines()[-1] == "/initiatives/"
+
+
+def test_an_editor_signature_does_not_make_an_existing_ignore_rule_disappear(root):
+    path = root / ".gitignore"
+    original = "*\r\n".encode("utf-8-sig")
+    path.write_bytes(original)
+    eng.add_initiative(root, "Acme")
+    assert path.read_bytes() == original
+
+
+def test_adding_an_initiative_never_opens_a_pipe_as_the_ignore_file(root, monkeypatch):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX named pipe")
+    from pathlib import Path
+    path = root / ".gitignore"
+    path.rename(root / "acme.saved")
+    os.mkfifo(path)
+    read = Path.read_text
+
+    def no_pipe(file, *args, **kwargs):
+        if file == path:
+            pytest.fail("tried to read from a pipe")
+        return read(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", no_pipe)
+    with pytest.raises(ws.WorkspaceError, match="regular file"):
+        eng.add_initiative(root, "Acme")

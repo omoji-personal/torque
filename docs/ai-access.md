@@ -96,6 +96,10 @@ folder that holds a binding is refused, because `find` can also delete; `ls` and
   and one kept in a variable or an alias. The gate does not need to know the program: an org
   call inside its quoted text counts, unless that program only shows, searches or saves the text (a
   commit or pull request message, `grep`, `rg`, `echo` with no shell reading it).
+- Reading or copying the folders in your home folder where the Salesforce CLI keeps its logins (`~/.sf` and
+  `~/.sfdx`), with a command, a file tool, a search tool or an MCP server. A project's own `.sf` or
+  `.sfdx` folder holds no login and stays readable. Programs that Torque does not look inside can still read them:
+  run a build-only session in an account that has no org login.
 - Other command-line tools that reach an org on their own: CumulusCI (`cci`), `sfdmu`, `sfp`,
   `sfpowerscripts`, `vlocity` and `force`. Their `--help` passes, and so do CumulusCI's `version`,
   `project init` and the `list`, `info` and `doc` commands. Installing one passes.
@@ -664,7 +668,7 @@ It is pattern matching on recognized tool calls, not a sandbox. Not covered:
   each call: a walk can be made slow enough to time the hook out, which lets the call run. This
   covers a link the consultant supplies with a project, and one made in the same command by a
   route the link rule does not see (`mv` or `cp -P` of a link, a script, an archive, `git
-  checkout`, a link whose folder is only created later). Run `torque doctor` after adding
+  checkout`, a link whose folder is only created later). Run `torque doctor --workspace .` after adding
   material to `project/`: it scans the workspace once (outside `clients/`, skipping
   `node_modules` and `.git`, up to 200,000 entries), resolves each link fully, follows a link
   to a folder outside the workspace into that folder, and reports every link that leads to
@@ -720,9 +724,8 @@ It is pattern matching on recognized tool calls, not a sandbox. Not covered:
   cannot write to.
 - `pip install -r` of a requirements file, or `pip install .` from a Torque checkout, that
   replaces Torque without naming it on the command line.
-- Copy or archive tools other than `tar`, `zip`, `7z`, `ditto`, `robocopy`, and `cp`, `scp` and `rsync`
-  with a recursive flag (`xcopy` is read only in a PowerShell command or after `cmd /c`) run over the
-  workspace, extractors other than `tar`, `bsdtar`, `unzip`, `7z` and `ditto -x` (for example
+- Copy or archive tools other than `tar`, `zip`, `7z`, `ditto`, `robocopy`, and `cp`, `scp`, `rsync` and
+  `xcopy` with a recursive flag run over the workspace, extractors other than `tar`, `bsdtar`, `unzip`, `7z` and `ditto -x` (for example
   `cpio -i`), and a tool that walks folders under a name the list does not hold. A patch that `git
   apply` reads from standard input inside `project/` is left to git's own path checks, which
   reject `..` and absolute paths. An archive whose members are links that a later member

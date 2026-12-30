@@ -12,8 +12,9 @@ extraction options and what its optional analysis sends where:
 torque meeting --video <recording-path> --transcript <transcript-path> --output <private-output-directory>
 ```
 
-Check ffmpeg and optional image dependencies. Read `timeline.json` and selected frame
-images, accounting for missing transcript coverage and extraction limitations; frame
+Use a fresh folder if the previous results are incomplete and omit `--transcript` if
+there is no transcript. Check ffmpeg and optional image dependencies. Read `timeline.json`
+and selected frame images, accounting for missing transcript coverage and extraction limitations; frame
 sampling does not capture every moment or prove speaker intent.
 
 Visual/model analysis is optional: inspect its availability and actual destination before

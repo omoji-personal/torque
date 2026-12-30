@@ -151,3 +151,42 @@ def test_probe_draft_appearing_at_publication_is_preserved(tmp_path, monkeypatch
     # The file this call already published is withdrawn; the other writer's stays.
     assert not first.exists() and second.read_text(encoding="utf-8") == "appeared"
     assert not leftovers(tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses a no-replace rename")
+@pytest.mark.parametrize("edit", ["save", "empty replacement"])
+def test_an_editor_save_after_the_empty_claim_is_preserved(tmp_path, no_links, monkeypatch, edit):
+    target = tmp_path / "notes.md"
+    original = os.open
+
+    def save(path, flags, *args, **kwargs):
+        fd = original(path, flags, *args, **kwargs)
+        if path == target:
+            if edit == "save":
+                target.write_text("acme", encoding="utf-8")
+            else:
+                put(tmp_path, "other.md", "").replace(target)
+        return fd
+
+    monkeypatch.setattr(os, "open", save)
+    with pytest.raises(ws.WorkspaceError, match="already exists"):
+        ws.atomic_write_new(target, "beta")
+    assert target.read_text(encoding="utf-8") == ("acme" if edit == "save" else "")
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses a no-replace rename")
+def test_failed_publish_leaves_another_writers_empty_file(tmp_path, no_links, monkeypatch):
+    target = tmp_path / "notes.md"
+    other = put(tmp_path, "other.md", "")
+    replace = os.replace
+
+    def fail(source, destination, **kwargs):
+        replace(other, destination)
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="interrupted"):
+        ws.atomic_write_new(target, "acme")
+    assert target.read_bytes() == b""
+    assert not leftovers(tmp_path)

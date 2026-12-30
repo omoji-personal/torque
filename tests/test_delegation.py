@@ -254,3 +254,38 @@ def test_delegated_tier2_false_for_hmac_verification(root):
     delegation.set_delegate(root, "approver", ACCOUNT, ME, "ai", geteuid=ROOT)
     config = ws.load_workspace(root)[1]
     assert delegation.delegated_tier2(config) is False
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "deep"])
+def test_config_reader_reports_damaged_configuration(root, damage):
+    path = root / "workspace.json"
+    original = path.read_text(encoding="utf-8")
+    value = '{"name":"beta",' + original[1:] if damage == "duplicate" else "[" * 4000 + "]" * 4000
+    path.write_text(value, encoding="utf-8")
+    with pytest.raises(delegation.Refusal, match="invalid workspace"):
+        delegation._read_protected_config(root)
+
+
+def test_config_reader_will_not_wait_on_a_pipe(root, monkeypatch):
+    path = root / "workspace.json"
+    path.rename(root / "previous.json")
+    os.mkfifo(path)
+    real_open = os.open
+
+    def open_without_wait(name, flags, *args, **kwargs):
+        if name == path:
+            assert flags & os.O_NONBLOCK, "opening the named pipe would wait for a writer"
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_without_wait)
+    with pytest.raises(delegation.Refusal, match="regular file"):
+        delegation._read_protected_config(root)
+
+
+def test_unmapped_user_id_gives_an_actionable_error(monkeypatch):
+    def missing(uid):
+        raise KeyError(uid)
+
+    monkeypatch.setattr(pwd, "getpwuid", missing)
+    with pytest.raises(ws.WorkspaceError, match="uid"):
+        delegation.human_actor()

@@ -142,13 +142,16 @@ def parse_describe(payload) -> Describe:
     """A Describe from the `result` of `sf sobject describe --json`. Anything
     missing or of the wrong shape reads as the cautious value."""
     if not isinstance(payload, dict) or not isinstance(payload.get("name"), str) \
-            or not _IDENT.match(payload["name"]) or not isinstance(payload.get("fields"), list):
+            or not _IDENT.match(payload["name"]) or not isinstance(payload.get("fields"), list) \
+            or not isinstance(payload.get("recordTypeInfos", []), list):
         raise GuardedError("the org's describe for this object could not be read")
     fields = {}
     for item in payload["fields"]:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not _IDENT.match(item["name"]):
             continue
-        values = frozenset(v["value"] for v in item.get("picklistValues") or []
+        if not isinstance(item.get("picklistValues", []), list):
+            raise GuardedError("the org's describe for this object could not be read")
+        values = frozenset(v["value"] for v in item.get("picklistValues", [])
                            if isinstance(v, dict) and isinstance(v.get("value"), str))
         formula = item.get("calculatedFormula")
         compound = item.get("compoundFieldName")
@@ -272,7 +275,8 @@ def parse_policy(payload) -> Policy:
         parts = key.split(".") if isinstance(key, str) else []
         if len(parts) != 2 or not all(_IDENT.match(p) for p in parts) or level not in LEVELS:
             raise bad
-        out[key.casefold()] = level
+        if out.setdefault(key.casefold(), level) != level:
+            raise bad
     released_objects = {}
     for name, names in objects.items():
         if not isinstance(name, str) or not _IDENT.match(name) or not isinstance(names, list) or not names \
@@ -280,7 +284,9 @@ def parse_policy(payload) -> Policy:
             raise bad
         if names != [ALL_FIELDS] and not all(_IDENT.match(n) for n in names):
             raise bad
-        released_objects[name.casefold()] = frozenset(n.casefold() for n in names)
+        selected = frozenset(n.casefold() for n in names)
+        if released_objects.setdefault(name.casefold(), selected) != selected:
+            raise bad
     return Policy(out, released_objects, min_cell, classification)
 
 
@@ -678,12 +684,12 @@ def _date_value(text: str, datetime_field: bool) -> tuple[str, bool, bool]:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
             day = date.fromisoformat(text)
             return day.isoformat() + ("T00:00:00Z" if datetime_field else ""), False, day.day == 1
-        if datetime_field and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})", text):
+        if datetime_field and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:[0-5]\d)", text):
             moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
             moment = moment.astimezone(timezone.utc)
             aligned = (moment.day, moment.hour, moment.minute, moment.second) == (1, 0, 0, 0)
-            return moment.strftime("%Y-%m-%dT%H:%M:%SZ"), False, aligned
-    except ValueError:
+            return moment.isoformat().removesuffix("+00:00") + "Z", False, aligned
+    except (ValueError, OverflowError):
         pass
     raise GuardedError(f"not a date for this field: {_show(text)} (use YYYY-MM-DD"
                        + (", YYYY-MM-DDTHH:MM:SSZ" if datetime_field else "") + " or a date literal such as "
@@ -729,9 +735,13 @@ def _unquote(text: str) -> tuple[str, bool]:
 
 
 def _member(value: str, allowed, where: str) -> str:
-    for candidate in allowed:
-        if candidate.casefold() == value.casefold():
-            return candidate
+    if value in allowed:
+        return value
+    matches = [candidate for candidate in allowed if candidate.casefold() == value.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise GuardedError(f"{_show(value)} is ambiguous for {where}; use the exact spelling")
     raise GuardedError(f"{_show(value)} is not a configured value of {where} in this org")
 
 
@@ -960,17 +970,27 @@ def shape_counts(dimensions: list[Dimension], aliases: list, records, policy: Po
     were: an empty result and a small one look the same."""
     minimum = _min_cell(policy)
     bad = GuardedError("the org's answer was not in the expected form; nothing is shown")
-    if not isinstance(records, list):
+    if not isinstance(records, list) or (not dimensions and len(records) != 1):
         raise bad
     if len(records) > MAX_GROUPS:
         raise GuardedError(f"more than {MAX_GROUPS} groups; group by fewer or coarser fields")
     cells: dict = {}
+    seen = set()
     for record in records:
         if not isinstance(record, dict) or type(record.get("n")) is not int or record["n"] < 0:
             raise bad
         if any(alias not in record for mine in aliases for alias in mine):
             raise bad
-        key = tuple(dimension_value(d, [record[a] for a in mine]) for d, mine in zip(dimensions, aliases))
+        # Distinct unconfigured values share a display label. Only repeated
+        # raw groups signal a duplicate answer, before any labels are merged.
+        raw = tuple(tuple(record[a] for a in mine) for mine in aliases)
+        for group in raw:
+            if any(isinstance(v, (list, dict)) for v in group) or (None in group and any(v is not None for v in group)):
+                raise bad
+        if raw in seen:
+            raise bad
+        seen.add(raw)
+        key = tuple(dimension_value(d, list(group)) for d, group in zip(dimensions, raw))
         cells[key] = cells.get(key, 0) + record["n"]
     rows = [{"values": list(key), "count": count}
             for key, count in sorted(cells.items(), key=lambda item: (-item[1], item[0])) if count >= minimum]
@@ -1015,8 +1035,6 @@ def shape_fill(fields: list[FieldInfo], records, policy: Policy) -> dict:
     total = record.get("n")
     if type(total) is not int or total < 0:
         raise bad
-    if total < minimum:
-        return {"total": None, "rows": [], "min_cell": minimum}
     rows = []
     for index, info in enumerate(fields):
         filled = record.get(f"f{index}")
@@ -1025,6 +1043,8 @@ def shape_fill(fields: list[FieldInfo], records, policy: Policy) -> dict:
         blank = total - filled
         shown = (filled == 0 or filled >= minimum) and (blank == 0 or blank >= minimum)
         rows.append({"field": info.name, "filled": filled if shown else None})
+    if total < minimum:
+        return {"total": None, "rows": [], "min_cell": minimum}
     return {"total": total, "rows": rows, "min_cell": minimum}
 
 

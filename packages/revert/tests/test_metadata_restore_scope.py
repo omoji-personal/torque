@@ -59,6 +59,37 @@ def test_explicit_object_scope_preserves_captured_children(tmp_path):
     assert len(selectors(planner.build_revert_command(manifest, tmp_path))) == 3
 
 
+def test_source_inventory_with_an_editor_signature_keeps_its_checksums(tmp_path):
+    payload = field_fixture(tmp_path)["payload"]
+    root = tmp_path / "metadata-before"
+    scope.write_capture_inventory(root)
+    path = root / scope.INVENTORY_FILE
+    path.write_bytes(path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8-sig"))
+    assert scope.recovery_files(payload, tmp_path) == [Path(payload["files"][0]["filePath"])]
+    Path(payload["files"][0]["filePath"]).write_bytes(b"edited")
+    with pytest.raises(scope.MetadataScopeError, match="checksum"):
+        scope.recovery_files(payload, tmp_path)
+
+
+def test_failed_inventory_lookup_cannot_select_legacy_recovery(tmp_path, monkeypatch):
+    payload = field_fixture(tmp_path)["payload"]
+    root = tmp_path / "metadata-before"
+    scope.write_capture_inventory(root)
+    inventory = root / scope.INVENTORY_FILE
+    stat, exists = Path.stat, Path.exists
+
+    def denied(path, *args, **kwargs):
+        if path == inventory:
+            raise PermissionError("Access denied")
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied)
+    monkeypatch.setattr(Path, "lstat", lambda path: denied(path, follow_symlinks=False))
+    monkeypatch.setattr(Path, "exists", lambda path: False if path == inventory else exists(path))
+    with pytest.raises((PermissionError, scope.MetadataScopeError)):
+        scope.recovery_files(payload, tmp_path)
+
+
 @pytest.mark.parametrize("selector,expected", [("CustomField:Request__c.*", 2), ("CustomField", 2), ("CustomField:Request__c.Note*", 1)])
 def test_original_wildcard_scopes_are_retained(tmp_path, selector, expected):
     manifest = field_fixture(tmp_path)
@@ -98,7 +129,7 @@ def test_expanded_static_resource_keeps_only_selected_resource_contents(tmp_path
 
 
 @pytest.mark.parametrize("corruption", ["missing", "changed", "outside", "symlink", "missing-selector", "extra-selector", "absent", "mixed-selector"])
-def test_incomplete_or_unsafe_capture_never_becomes_broad_restore(tmp_path, corruption):
+def test_incomplete_or_unsafe_capture_never_becomes_broad_restore(tmp_path, corruption, make_link):
     manifest = field_fixture(tmp_path)
     record = manifest["payload"]["files"][0]
     path = Path(record["filePath"])
@@ -110,7 +141,8 @@ def test_incomplete_or_unsafe_capture_never_becomes_broad_restore(tmp_path, corr
         record["filePath"] = str(outside)
     elif corruption == "symlink":
         body = path.read_bytes(); path.unlink()
-        outside = tmp_path / "outside.field-meta.xml"; outside.write_bytes(body); path.symlink_to(outside)
+        outside = tmp_path / "outside.field-meta.xml"; outside.write_bytes(body)
+        make_link(path, outside)
     elif corruption == "missing-selector": manifest["payload"]["selectors"] = {}
     elif corruption == "extra-selector": manifest["payload"]["selectors"]["metadata_args"].append("CustomField:Request__c.Missing__c")
     elif corruption == "absent": record["before_state"] = "absent"
@@ -180,11 +212,11 @@ def test_bundle_cannot_import_unrecorded_or_changed_companion(tmp_path, change):
 
 
 @pytest.mark.parametrize("link_parent", [False, True])
-def test_snapshot_or_parent_symlink_cannot_cross_capture_boundary(tmp_path, link_parent):
+def test_snapshot_or_parent_symlink_cannot_cross_capture_boundary(tmp_path, link_parent, make_link):
     real = tmp_path / "real" / "snapshot"
     manifest = field_fixture(real)
     alias = tmp_path / "alias"
-    alias.symlink_to(real.parent if link_parent else real, target_is_directory=True)
+    make_link(alias, real.parent if link_parent else real)
     selected_dir = alias / "snapshot" if link_parent else alias
     assert planner.build_revert_command(manifest, selected_dir) is None
 
@@ -270,3 +302,213 @@ def test_a_metadata_restore_ignores_source_tracking_conflicts(tmp_path):
     assert command.count("--ignore-conflicts") == 1
     args = build_parser().parse_args(command[command.index("deploy"):])
     assert args.operation_type == "revert" and "--ignore-conflicts" in deploy._options(args)
+
+
+@pytest.mark.parametrize("damaged", [None, {}, {"type": "CustomField", "fullName": []},
+                                      {"type": "CustomField", "filePath": [], "fullName": "Acme.Name__c",
+                                       "before_state": "present"}])
+def test_damaged_record_cannot_shrink_or_crash_a_wildcard_restore(tmp_path, damaged):
+    manifest = field_fixture(tmp_path)
+    manifest["payload"]["selectors"]["metadata_args"] = ["CustomField"]
+    manifest["payload"]["files"][2] = damaged
+    assert planner.build_revert_command(manifest, tmp_path) is None
+
+
+def test_inventory_format_needs_a_real_version(tmp_path):
+    manifest = field_fixture(tmp_path)
+    root = tmp_path / "metadata-before"
+    scope.write_capture_inventory(root)
+    path = root / scope.INVENTORY_FILE
+    inventory = json.loads(path.read_text(encoding="utf-8"))
+    inventory["schema"] = True
+    path.write_text(json.dumps(inventory), encoding="utf-8")
+    assert planner.build_revert_command(manifest, tmp_path) is None
+
+
+@pytest.mark.parametrize("xml", [
+    '<Flow xmlns="https://example.com/other"/>',
+    '<?xml version="1.0" encoding="acme-unknown"?><Flow/>',
+])
+def test_unknown_metadata_format_gives_no_plan(tmp_path, xml):
+    row = capture(tmp_path, "flows/Acme.flow-meta.xml", "Flow", "Acme", xml)
+    assert planner.build_revert_command(snapshot([row], ["Flow:Acme"]), tmp_path) is None
+
+
+def test_vanished_folder_is_a_scope_error_not_a_crash(tmp_path):
+    with pytest.raises(scope.MetadataScopeError, match="could not be read"):
+        list(scope._source_files(tmp_path / "lwc" / "gone"))
+
+
+@pytest.mark.parametrize("tag, linked", [(0, False), (0x9000001A, False), (0xA0000003, True), (0xA000000C, True)])
+def test_only_redirecting_reparse_points_count_as_links(monkeypatch, tag, linked):
+    """A cloud file (0x9...) is an ordinary file; a junction or a symbolic link leads elsewhere."""
+    from types import SimpleNamespace
+
+    from jsc_revert import bundle
+
+    info = SimpleNamespace(st_mode=0o100600, st_reparse_tag=tag)
+    monkeypatch.setattr(Path, "lstat", lambda self: info)
+    result = bundle.is_link(Path("snapshot"))
+    monkeypatch.undo()
+    assert result is linked
+
+
+def test_missing_path_is_no_link(tmp_path):
+    from jsc_revert import bundle
+
+    assert bundle.is_link(tmp_path / "absent") is False
+
+
+@pytest.mark.parametrize("encoded,plain,other", [
+    ("%2a", "*", "more"), ("%3F", "?", "x"), ("%5bAB]", "[AB]", "A"),
+    ("%252A", "%252A", "*"), ("%2528", "%2528", "("),
+])
+def test_encoded_glob_characters_are_literal_even_next_to_a_pattern(encoded, plain, other):
+    selector = f"layout:Ac*{encoded}?"
+    assert scope.matches_selector(selector, "Layout", f"Acme{plain}1")
+    assert not scope.matches_selector(selector, "Layout", f"Acme{other}1")
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_missing_component_message_uses_the_same_identity_as_the_file(tmp_path, inline):
+    message = "Entity of type 'Layout' named 'Acme (Old)' cannot be found"
+    row = {"type": "layout", "fullName": "Acme %28Old%29", "state": "Failed"}
+    reply = {"result": {"status": "Succeeded", "files": [row]}}
+    if inline:
+        row["error"] = message
+    else:
+        reply["result"]["messages"] = [{"problem": message}]
+    snapshot_pre.confirmed_retrieve(reply)
+    item, = snapshot_pre.classify_retrieve_result(reply, tmp_path)
+    assert item.state == "absent" and item.fullName == row["fullName"]
+    row["fullName"] = "Acme %2528Old%2529"
+    with pytest.raises(ValueError):
+        snapshot_pre.confirmed_retrieve(reply)
+    assert snapshot_pre.classify_retrieve_result(reply, tmp_path)[0].state == "retrieve_failed"
+
+
+def test_lowercase_object_includes_only_its_own_children_with_either_spelling(tmp_path):
+    payload = field_fixture(tmp_path)["payload"]
+    payload["selectors"]["metadata_args"] = ["customobject:Request__c"]
+    field, parent, sibling = payload["files"]
+    field.update(type="CUSTOMFIELD", fullName="Request__c%2ENote__c")
+    parent.update(type="customObject", fullName="%52equest__c")
+    payload["files"].append(capture(tmp_path, "objects/Other/fields/X.field-meta.xml", "CustomField", "Other.X"))
+    assert set(scope.recovery_files(payload, tmp_path)) == {Path(item["filePath"]) for item in (field, parent, sibling)}
+    sibling["before_state"] = "absent"
+    with pytest.raises(scope.MetadataScopeError):
+        scope.selected_records(payload)
+
+
+def test_encoded_characters_inside_a_raw_glob_class_are_already_literal():
+    for char in "A*?[":
+        assert scope.matches_selector("Flow:Acme[A%2A%3F%5B]", "Flow", "Acme" + char)
+    assert not scope.matches_selector("Flow:Acme[A%2A%3F%5B]", "Flow", "AcmeB")
+
+
+def test_derived_source_uses_the_component_spelling_once(tmp_path):
+    record = capture(tmp_path, "layouts/Acme (Old).layout-meta.xml", "Layout", "Acme (Old)")
+    root = tmp_path / "metadata-before"
+    row = {"type": "LAYOUT", "fullName": "Acme %28Old%29", "state": "Created"}
+    result, = snapshot_pre.classify_retrieve_result({"result": {"files": [row]}}, root)
+    assert result.state == "present" and result.file_path == record["filePath"]
+    row["fullName"] = "Acme %2528Old%2529"
+    assert snapshot_pre.classify_retrieve_result({"result": {"files": [row]}}, root)[0].state == "retrieve_failed"
+
+
+@pytest.mark.parametrize("kind,files", [
+    ("ApexClass", ["classes/%41cme.cls", "classes/%41cme.cls-meta.xml"]),
+    ("StaticResource", ["staticresources/%41cme.resource", "staticresources/%41cme.resource-meta.xml"]),
+    ("LightningComponentBundle", ["lwc/%41cme/%41cme.js", "lwc/%41cme/%41cme.js-meta.xml"]),
+])
+def test_matching_does_not_rewrite_captured_paths(tmp_path, kind, files):
+    records = [capture(tmp_path, path, kind, "Acme") for path in files]
+    payload = snapshot(records, [f"{kind}:Acme"])["payload"]
+    assert set(scope.recovery_files(payload, tmp_path)) == {Path(row["filePath"]) for row in records}
+
+
+@pytest.mark.parametrize("relative,name", [
+    ("layouts/Acme/Neighbor.layout-meta.xml", "Acme%2FNeighbor"),
+    ("%6Cayouts/Acme.layout-meta.xml", "Acme"),
+    ("layouts/Acme%2Elayout-meta.xml", "Acme"),
+])
+def test_decoding_a_name_cannot_change_the_required_path_structure(tmp_path, relative, name):
+    record = capture(tmp_path, relative, "Layout", name)
+    payload = snapshot([record], ["Layout:" + name])["payload"]
+    with pytest.raises(scope.MetadataScopeError):
+        scope.recovery_files(payload, tmp_path)
+
+
+@pytest.mark.parametrize("kind", ["inventory", "verify", "read-inventory", "read-xml"])
+def test_unreadable_file_gives_the_same_plain_message_as_a_folder(tmp_path, monkeypatch, kind):
+    payload = field_fixture(tmp_path)["payload"]
+    root = tmp_path / "metadata-before"
+    source = Path(payload["files"][0]["filePath"])
+    if kind != "inventory":
+        scope.write_capture_inventory(root)
+    if kind == "read-inventory":
+        source = root / scope.INVENTORY_FILE
+    read = Path.read_text if kind == "read-inventory" else Path.read_bytes
+
+    def deny(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError(13, "private OS text", str(path))
+        return read(path, *args, **kwargs)
+
+    if kind == "read-xml":
+        monkeypatch.setattr(scope.ET, "parse", deny)
+    else:
+        monkeypatch.setattr(Path, read.__name__, deny)
+    with pytest.raises(scope.MetadataScopeError) as problem:
+        if kind == "inventory":
+            scope.write_capture_inventory(root)
+        else:
+            scope.recovery_files(payload, tmp_path)
+    assert str(problem.value) == "Captured source could not be read completely."
+    assert (root / scope.INVENTORY_FILE).exists() == (kind != "inventory")
+
+
+@pytest.mark.parametrize("tag", [0xA0000003, 0xA000000C, 0xA000001D, 0x9000001A, 0])
+def test_metadata_and_bundle_share_the_windows_link_rule(tmp_path, monkeypatch, tag):
+    from types import SimpleNamespace
+    from jsc_revert import bundle
+
+    payload = field_fixture(tmp_path)["payload"]
+    root = tmp_path / "metadata-before"
+    file = Path(payload["files"][0]["filePath"])
+    lstat = Path.lstat
+
+    def reparse(path):
+        info = lstat(path)
+        if path == target:
+            return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=tag, st_file_attributes=0x400)
+        return info
+
+    target = file
+    monkeypatch.setattr(Path, "lstat", reparse)
+    if tag & 0x20000000:
+        assert bundle.is_link(file)
+        with pytest.raises(scope.MetadataScopeError):
+            scope.write_capture_inventory(root)
+        with pytest.raises(scope.MetadataScopeError):
+            scope.recovery_files(payload, tmp_path)
+    else:
+        assert not bundle.is_link(file)
+        assert scope.recovery_files(payload, tmp_path) == [file]
+
+    # A cloud folder can be read but is never a safe parent for publishing a snapshot.
+    target = root
+    with pytest.raises(scope.MetadataScopeError):
+        scope.write_capture_inventory(root)
+    assert not (root / scope.INVENTORY_FILE).exists()
+    monkeypatch.setattr(bundle, "revert_dir", lambda: tmp_path)
+    target = tmp_path / "001-acme"
+    with pytest.raises(ValueError, match="link|reparse"):
+        bundle.new_snapshot_dir("001", "acme")
+
+
+def test_contradictory_before_states_cannot_be_captured_under_two_spellings(tmp_path):
+    payload = field_fixture(tmp_path)["payload"]
+    payload["files"].append({"type": "customfield", "fullName": "Request__c%2ENote__c", "before_state": "absent"})
+    with pytest.raises(scope.MetadataScopeError):
+        scope.selected_records(payload, include_absent=True)

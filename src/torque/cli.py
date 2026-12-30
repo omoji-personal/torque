@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path, PurePath, PureWindowsPath
 import shutil
+import stat
 import sys
 import subprocess
 
@@ -114,10 +115,11 @@ def _subparser_for(parser: argparse.ArgumentParser, args: list[str]) -> argparse
 def _os_error_text(exc: OSError) -> str:
     """An operating-system error in words, with the path it concerns."""
     paths = [str(p) for p in (exc.filename, getattr(exc, "filename2", None)) if p]
-    path = max(paths, key=len, default="")
+    length = ws.windows_length if os.name == "nt" else len
+    path = max(paths, key=length, default="")
     winerror = getattr(exc, "winerror", None)
-    if os.name == "nt" and len(path) >= 248 and (winerror in (3, 206) or exc.errno in (2, 36)):
-        return (f"a path is too long for Windows ({len(path)} characters; without long paths enabled the limit "
+    if os.name == "nt" and length(path) >= 248 and (winerror in (3, 206) or exc.errno in (2, 36)):
+        return (f"a path is too long for Windows ({length(path)} characters; without long paths enabled the limit "
                 f"is 260): {path}. Choose a shorter workspace folder, or enable long paths (torque doctor shows "
                 "the setting)")
     if winerror == 3 or exc.errno == 2:
@@ -381,12 +383,13 @@ def build_parser() -> argparse.ArgumentParser:
                               "previous content is kept as FILE.bak)")
     handoff.add_argument("--json", action="store_true",
                          help="report as JSON: with --output, where it was written; without, the document as JSON")
-    doctor = sub.add_parser("doctor", help="inspect local dependencies and config; makes no org calls")
+    doctor = sub.add_parser("doctor", help="inspect dependencies and config locally unless --live is requested")
     doctor.add_argument("--workspace")
     doctor.add_argument("--client")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--live", action="store_true",
-                        help="connected mode: resolve each approved org and compare its ID with the consent")
+                        help="with --workspace and --client in connected mode, resolve each approved org and "
+                             "compare its ID with the consent")
     doctor.add_argument("--for", dest="capability",
                         choices=("workspace", "salesforce", "browser-login", "browser", "meeting"), default="workspace",
                         help="browser-login: signing a host browser tab in (needs the Salesforce CLI); "
@@ -511,6 +514,18 @@ def _context_options(argv: list[str]) -> tuple[list[str], str | None, str | None
     return remaining, values.get("--workspace"), values.get("--client")
 
 
+def _inherited_client(selected: str) -> Path:
+    """A client folder must be the registration itself, even when its name normalizes to another slug."""
+    path = Path(selected).expanduser().absolute()
+    if ws.is_link(path) or ws.is_link(path.parent):
+        raise ws.WorkspaceError("the selected client folder must not be a link")
+    candidate = path.resolve()
+    client, _, _ = ws.load_client(candidate.parent.parent, candidate.name)
+    if not path.samefile(client):
+        raise ws.WorkspaceError("the selected folder is not the registered client folder")
+    return client
+
+
 @contextmanager
 def delegated_context(path: Path | None, route: str, argv: list[str], display: str | None = None):
     previous_argv = sys.argv
@@ -571,6 +586,41 @@ LESSON_NEEDS_WORKSPACE = frozenset({"add", "capture", "helpful", "stale", "verif
                                     "review", "promote", "harvest", "migrate"})
 
 
+def _meeting_args(scope: Path | None, args: list[str]) -> list[str]:
+    """Check the package's file arguments before it opens a recording or writes an existing output."""
+    parser = TorqueParser(prog="torque meeting", add_help=False)
+    for option in ("--video", "--transcript", "--output"):
+        parser.add_argument(option)
+    paths, _ = parser.parse_known_args(args)
+    for key, value in vars(paths).items():
+        if value is not None:
+            if not value.strip():
+                raise ws.WorkspaceError(f"--{key} needs a path")
+            if scope is not None and ws.foreign_engagement(scope, Path(value).resolve()):
+                raise ws.WorkspaceError(f"--{key} belongs to a different client or initiative")
+    if paths.output is None:
+        if scope is None:
+            raise ws.WorkspaceError("meeting needs --output PATH or --workspace PATH --client NAME")
+        from datetime import datetime, timezone
+        output = scope / "artifacts" / "meetings" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        return [*args, "--output", str(ws._inside(scope, output))]
+    output = Path(paths.output).resolve()
+    frames = output / "frames"
+    if frames.is_symlink() or frames.resolve() != frames:
+        raise ws.WorkspaceError("meeting frames must not be a link")
+    files = [output / "timeline.json", output / "meta.json"]
+    if frames.is_dir():
+        files.extend(p for p in frames.iterdir() if p.suffix.lower() == ".jpg")
+    for path in files:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            raise ws.WorkspaceError("meeting output must be a regular file without links")
+    return args
+
+
 def _dispatch(route: str, argv: list[str], display: str | None = None) -> int:
     # Lessons work for an internal initiative as for a client; the other routes are for clients.
     lessons = route == "lesson"
@@ -594,9 +644,8 @@ def _dispatch(route: str, argv: list[str], display: str | None = None) -> int:
             scope, _, _ = ws.load_engagement(root_arg, initiative, "initiative")
         elif (Path(root_arg).expanduser() / "client.json").is_file():
             # An inherited context is already client-scoped; validate it through its firm root.
-            candidate = Path(root_arg).expanduser().resolve()
-            scope, _, _ = ws.load_client(candidate.parent.parent, candidate.name)
-        elif lessons:
+            scope = _inherited_client(root_arg)
+        elif lessons or route == "advisory":
             # No client or initiative: the firm's lessons (the workspace root) and the platform's.
             scope, _ = ws.load_workspace(root_arg)
         else:
@@ -615,13 +664,8 @@ def _dispatch(route: str, argv: list[str], display: str | None = None) -> int:
     if not help_only and lessons and scope is None and args[0] in LESSON_NEEDS_WORKSPACE:
         raise ws.WorkspaceError(f"lesson {args[0]} needs a workspace: provide --workspace PATH with --client NAME "
                                 "or --initiative NAME (a firm lesson needs only --workspace PATH --scope firm)")
-    if not help_only and route == "meeting" and not any(a == "--output" or a.startswith("--output=") for a in args):
-        if scope is None:
-            raise ws.WorkspaceError("meeting needs --output PATH or --workspace PATH --client NAME")
-        from datetime import datetime, timezone
-        output = scope / "artifacts" / "meetings" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        ws._inside(scope, output)
-        args += ["--output", str(output)]
+    if not help_only and route == "meeting":
+        args = _meeting_args(scope, args)
     with delegated_context(scope, route, args, display):
         try:
             module = importlib.import_module(DELEGATES[route])
@@ -692,7 +736,7 @@ def _packaged_skills() -> dict[str, str]:
         page = item.joinpath("SKILL.md")
         if not (_SKILL_NAME.match(item.name) and page.is_file()):
             continue
-        meta = re.match(r"\A---\n(.*?)\n---\n", page.read_text(encoding="utf-8"), re.S)
+        meta = re.match(r"\A---\n(.*?)\n---\n", page.read_text(encoding="utf-8-sig"), re.S)
         line = next((row.partition(":")[2].strip().strip("\"'") for row in (meta.group(1).splitlines() if meta else [])
                      if row.startswith("description:")), "")
         first = re.split(r"(?<=[.;:])\s", line, maxsplit=1)[0]
@@ -719,7 +763,13 @@ def _skill_text(workspace: Path | None, spec: str) -> tuple[str, str] | None:
         relative = ["SKILL.md"]
     if workspace is not None:
         local = ws._inside(workspace, workspace.joinpath(".agents", "skills", parts[0], *relative))
-        if local.is_file():
+        try:
+            mode = local.stat().st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(mode):
+                raise ws.WorkspaceError("selected local skill must be a regular Markdown file")
             return local.read_text(encoding="utf-8"), "/".join([".agents/skills", parts[0], *relative])
     try:
         item = resources.files("torque").joinpath("data", "skills", parts[0], *relative)
@@ -746,12 +796,19 @@ def _workflows(args: argparse.Namespace) -> int:
     if raw is None:
         raise ws.WorkspaceError("workflow catalogue is not installed; reinstall the complete Torque package")
     try:
-        entries = json.loads(raw)
+        entries = json.loads(raw, object_pairs_hook=ws._unique_json_object)
         if isinstance(entries, dict):
             entries = entries.get("workflows", [])
-        if not isinstance(entries, list) or any(not isinstance(e, dict) or not e.get("name") for e in entries):
+        if not entries or not isinstance(entries, list):
             raise ValueError("invalid workflow entries")
-    except ValueError as exc:
+        names = set()
+        for row in entries:
+            name = row.get("name") if isinstance(row, dict) else None
+            if (not isinstance(name, str) or ws.slug_for(name) != name or name in names
+                    or any(not isinstance(row.get(key, ""), str) for key in ("description", "use_when"))):
+                raise ValueError("invalid workflow entry")
+            names.add(name)
+    except (ValueError, RecursionError) as exc:
         raise ws.WorkspaceError("installed workflow catalogue is invalid") from exc
     if args.action == "show":
         if not args.name:
@@ -762,8 +819,7 @@ def _workflows(args: argparse.Namespace) -> int:
         if selected:
             candidate = Path(selected).expanduser().resolve()
             if (candidate / "client.json").is_file():
-                client, _, _ = ws.load_client(candidate.parent.parent, candidate.name)
-                workspace = client.parent.parent
+                workspace = _inherited_client(selected).parent.parent
             else:
                 workspace, _ = ws.load_workspace(candidate)
         if entry is None:
@@ -781,7 +837,9 @@ def _workflows(args: argparse.Namespace) -> int:
             _print_json(entry)
         else:
             recipe = _workflow_text(workspace, ws.slug_for(args.name), _workflow_layout(args))
-            print(recipe if recipe is not None else json.dumps(entry, indent=2), end="\n")
+            if recipe is None:
+                raise ws.WorkspaceError(f"workflow {args.name} is missing. Reinstall the complete Torque package")
+            print(recipe)
     elif args.json:
         _print_json(entries)
     else:
@@ -811,7 +869,7 @@ SESSION_FIELDS = {"summary": ("text", None), "status": ("text", "prepared"), "ev
 INPUT_LIMIT = 1_000_000
 
 
-def _read_input(source: str) -> dict:
+def _read_input(source: str, owner: Path | None = None) -> dict:
     """The fields of a `--input` document: a JSON or YAML mapping, from a file or `-`."""
     where = "standard input" if source == "-" else source
     try:
@@ -826,32 +884,45 @@ def _read_input(source: str) -> dict:
                 finally:
                     reader.detach()  # stdin still owns the buffer
         else:
-            with open(source, encoding="utf-8-sig") as handle:
+            path = Path(source).resolve(strict=True)
+            if owner is not None and ws.foreign_engagement(owner, path):
+                raise ws.WorkspaceError("--input belongs to a different client or initiative")
+            if not stat.S_ISREG(path.stat().st_mode):
+                raise ws.WorkspaceError("--input needs a regular file or - for standard input")
+            with path.open(encoding="utf-8-sig") as handle:
                 text = handle.read(INPUT_LIMIT + 1)
     except FileNotFoundError as exc:
         raise ws.WorkspaceError(f"--input file does not exist: {source}") from exc
-    except (OSError, UnicodeError) as exc:
+    except (OSError, UnicodeError, RuntimeError) as exc:
         raise ws.WorkspaceError(f"cannot read --input {where} as UTF-8 text ({type(exc).__name__})") from exc
     if len(text) > INPUT_LIMIT:
         raise ws.WorkspaceError(f"--input {where} is longer than {INPUT_LIMIT:,} characters")
     try:
-        value = json.loads(text)
-    except ValueError:
+        value = json.loads(text, object_pairs_hook=ws._unique_json_object)
+    except json.JSONDecodeError:
         import yaml
+        from .checks.config import ConfigError, yaml_document
+
         try:
-            value = yaml.safe_load(text)
-        except yaml.YAMLError as exc:
-            raise ws.WorkspaceError(f"--input {where} is neither JSON nor YAML: "
-                                    f"{str(exc).splitlines()[0] if str(exc) else type(exc).__name__}") from exc
+            value = yaml_document(text)
+        except ConfigError as exc:
+            raise ws.WorkspaceError(f"{exc} in --input {where}") from None
+        except (yaml.YAMLError, ValueError, OverflowError, RecursionError, AttributeError, LookupError) as exc:
+            raise ws.WorkspaceError(f"--input {where} is neither JSON nor YAML ({type(exc).__name__})") from exc
+    except RecursionError as exc:
+        raise ws.WorkspaceError(f"--input {where} is nested too deeply") from exc
     if not isinstance(value, dict):
         raise ws.WorkspaceError(f"--input {where} must hold one mapping of fields, such as "
                                 '{"summary": "...", "status": "executed"}')
-    fields = {}
+    fields, seen = {}, set()
     for key, item in value.items():
         name = str(key).strip().replace("-", "_")
         if name not in SESSION_FIELDS:
-            raise ws.WorkspaceError(f"unknown field in --input {where}: {key}; the fields are "
+            raise ws.WorkspaceError(f"unknown field in --input {where}. The fields are "
                                     + ", ".join(sorted(SESSION_FIELDS)))
+        if name in seen:
+            raise ws.WorkspaceError(f"duplicate field in --input {where}: {name}")
+        seen.add(name)
         kind = SESSION_FIELDS[name][0]
         if item is None:
             continue
@@ -868,7 +939,9 @@ def _read_input(source: str) -> dict:
 def _session_fields(parsed: argparse.Namespace) -> dict:
     """The `session add` fields: each option given on the command line, else the
     `--input` document's value, else the default."""
-    document = _read_input(parsed.input) if parsed.input else {}
+    owner = (ws.load_engagement(parsed.workspace, *_scope(parsed))[0]
+             if parsed.input and parsed.input != "-" else None)
+    document = _read_input(parsed.input, owner) if parsed.input else {}
     fields = {}
     for name, (_, default) in SESSION_FIELDS.items():
         given = getattr(parsed, name, None)
@@ -942,11 +1015,13 @@ def _change(args: argparse.Namespace) -> int:
         result["linked_sessions"] = linked
         result["record_problems"] = problems
         if not args.json:
-            text = changes.render_change(*common, args.change_id, engagement_kind=kind, problems=[])
+            text = changes.render_change_text(result, kind)
+            empty = ("No readable linked sessions. The history is incomplete." if ws.skipped_sessions(problems)
+                     else f"None yet. Link one with torque session add ... --change {args.change_id}")
             text += "\n## Linked session records\n\n" + ("\n".join(
                 f"- {item['created_at']} [{item['status']}, user-reported] {item['id']}: {item['summary']}"
                 + "".join("\n  " + line for line in ws.session_link_lines(item)) for item in linked)
-                or f"None yet. Link one with torque session add ... --change {args.change_id}") + "\n"
+                or empty) + "\n"
             if problems:
                 text += "\n" + "\n".join(["## Records not shown", "", *ws.record_problem_lines(problems)]) + "\n"
             if action == "handoff" and args.output:
@@ -978,7 +1053,7 @@ def _change(args: argparse.Namespace) -> int:
     elif action == "list":
         for item in result:
             print(f"{item['id']}: {item['title']}")
-        if not result:
+        if not result and not problems:
             print("No changes yet. Use torque change create --help.")
         for line in ws.record_problem_lines(problems):
             print(line)
@@ -1579,7 +1654,7 @@ def _gate_hook_report(root: Path, launching: bool = False) -> dict:
     mode_root, mode, known = gate._workspace_mode(root)
     python = sys.executable.replace("\\", "/")
     hook: dict = {"configured": False, "commands": [], "matcher_covers_tools": False, "exec_form": False,
-                  "convertible": False,
+                  "convertible": False, "ungated": [],
                   "fail_closed_shim": False, "fails_closed_on_start": False, "isolated": False, "disabled_by": [],
                   "verified": None, "probe_exit": None, "allow_probe_exit": None, "blocks_every_call": False,
                   "timeouts": [], "probe_error": "", "recommended_command": gate.hook_command(python),
@@ -1595,6 +1670,8 @@ def _gate_hook_report(root: Path, launching: bool = False) -> dict:
     hook["configured"] = bool(rows)
     hook["commands"] = [call for _, call, _, _ in rows]
     hook["timeouts"] = [item.get("timeout") for *_, item in rows]
+    hook["ungated"] = [f"the torque.gate hook in .claude/{name} {why}" for name, _, _, item in rows
+                       if (why := permissions.ungated(item))]
     hook["convertible"] = any(isinstance(call, str) and permissions.torque_hook_python(item) is not None
                               for _, call, _, item in rows)
     hook["matcher_covers_tools"] = _matcher_covers([matcher for _, _, matcher, _ in rows])
@@ -1767,14 +1844,14 @@ def _links_out(root: Path) -> dict:
                 path = here / name
                 if name in _LINK_SCAN_SKIP or (here == root and name == "clients"):
                     continue
-                if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                if ws.is_link(path):
                     files.append(name)
                     continue
                 keep.append(name)
             dirs[:] = keep
             for name in files:
                 path = here / name
-                if not (path.is_symlink() or getattr(path, "is_junction", lambda: False)()):
+                if not ws.is_link(path):
                     continue
                 real = Path(os.path.realpath(str(path)))
                 label = origin or path.relative_to(root).as_posix()
@@ -1856,19 +1933,35 @@ def _lessons_doctor(folder: Path | None) -> dict:
                 "lines": [f"Lessons: could not be checked ({type(exc).__name__})"], "next_actions": []}
 
 
+def _workspace_around() -> Path | None:
+    """The workspace the working folder is in. For a hint only: no command selects one by itself."""
+    try:
+        here = Path.cwd().resolve()
+        return next((folder for folder in (here, *here.parents) if (folder / ws.CONFIG).is_file()), None)
+    except OSError:
+        return None
+
+
 def _doctor(args: argparse.Namespace) -> int:
+    from jsc_common import tools
+
+    live = getattr(args, "live", False)
+    if live and not (args.workspace and args.client):
+        raise ws.WorkspaceError("doctor --live needs --workspace PATH and --client NAME in connected mode")
     if args.client and not args.workspace:
         raise ws.WorkspaceError("doctor --client requires --workspace")
     report = {"python": sys.version.split()[0], "torque_version": __version__,
               "installation": {"package": str(Path(__file__).resolve().parent),
                                "python_executable": sys.executable},
-              "executables": {name: shutil.which(name) for name in ("sf", "git", "ffmpeg")},
+              "executables": {"sf": tools.which("sf"), "git": shutil.which("git"), "ffmpeg": shutil.which("ffmpeg")},
               "optional_modules": {name: importlib.util.find_spec(name) is not None
                                    for name in ("yaml", "playwright", "PIL")},
-              "org_calls": False, "workspace": None, "client": None}
+              "org_calls": False, "workspace": None, "client": None, "workspace_not_checked": None}
     in_use = hosts.DEFAULT
     if args.workspace:
         root, firm = ws.load_workspace(args.workspace)
+        if live and ws.access_mode(firm) != "connected":
+            raise ws.WorkspaceError("doctor --live needs a connected workspace")
         report["workspace"] = {"path": str(root), "name": firm["name"], "profile": firm["profile"]}
         # The host workspace.json names is the one whose hook decides readiness.
         in_use = hosts.for_workspace(firm)
@@ -1925,6 +2018,12 @@ def _doctor(args: argparse.Namespace) -> int:
     report["requested_capability"] = selected
     report["ready"] = report["capabilities"][selected]["local_dependencies_ready"]
     report["next_actions"] = []
+    if not args.workspace and (around := _workspace_around()):
+        report["workspace_not_checked"] = str(around)
+        report["next_actions"].append(
+            f"You are inside the Torque workspace {around}. It was not checked: this looked at the installation "
+            "only. To check the workspace, its hook and its AI access, run "
+            + ws.command_text(["torque", "doctor", "--workspace", str(around)]) + ".")
     access = report.get("ai_access")
     claude_in_use = in_use is hosts.CLAUDE
 
@@ -2063,6 +2162,9 @@ def _doctor(args: argparse.Namespace) -> int:
                 'The hook matcher does not cover every tool call. Set it to ".*": the gate checks '
                 "command-running tools such as Monitor and blocks tools it does not recognise, but only "
                 "for the calls the matcher sends it.")
+        if hook["ungated"]:
+            claude_finding("Build-only mode is not in force for every call: " + "; ".join(hook["ungated"])
+                           + ". Replace that entry with: " + claude_entry)
     if access and access["mode"] == "full":
         # In full mode the hook only keeps tools from changing a client's consent, approval
         # and control records; a missing one is advice, one that blocks every call is not.
@@ -2081,6 +2183,9 @@ def _doctor(args: argparse.Namespace) -> int:
         if hook["configured"] and hook["disabled_by"]:
             claude_finding("Claude Code will not run this workspace's hook: " + "; ".join(hook["disabled_by"])
                            + ", so record protection is not in force.", blocks=False)
+        if hook["ungated"]:
+            claude_finding("Record protection is not in force for every call: " + "; ".join(hook["ungated"])
+                           + ". Replace that entry with: " + claude_entry, blocks=False)
         agy = access["antigravity_hook"]
         if not agy["configured"]:
             if not claude_in_use and access["client_records"]:
@@ -2150,9 +2255,12 @@ def _doctor(args: argparse.Namespace) -> int:
             f"{len(skipped)} record(s) in this client's folder could not be read, so context and handoff skip them "
             f"and say so: {shown}. Torque never rewrites a record: check each file, then move it out of the "
             "folder or delete it.")
+    attempted = 0
     if access and access["mode"] == "connected":
         from . import doctor_connected
-        connected = doctor_connected.report(Path(root), args.client, live=getattr(args, "live", False))
+        connected = doctor_connected.report(Path(root), args.client, live=live)
+        attempted = len((connected.get("client") or {}).get("orgs", []))
+        report["org_calls"] = bool(attempted)
         access["connected"] = connected
         if not connected["ready"]:
             report["ready"] = False
@@ -2173,6 +2281,16 @@ def _doctor(args: argparse.Namespace) -> int:
                 f"workspace.json names {in_use.name} as this workspace's host. Doctor checks connected mode for "
                 "Claude Code only (its hook, its permission rules and the probes above), so it cannot say this "
                 "workspace is ready and reports it as not ready. See docs/hosts.md.")
+    elif report["client"]:
+        from . import consent
+        try:
+            item = consent.load_consent(root, args.client)
+            warnings = consent.agreement_problems(client, item)
+        except (OSError, ws.WorkspaceError):
+            warnings = ["the agreement record could not be read"]
+        if warnings:
+            report["client"]["agreement_problems"] = warnings
+            report["next_actions"] += [f"Check the agreement: {message}." for message in warnings]
     if report["client"] and report["client"]["evidence_problems"]:
         report["next_actions"].append(
             f"Review {report['client']['evidence_problems']} missing, changed or unavailable evidence references "
@@ -2188,6 +2306,8 @@ def _doctor(args: argparse.Namespace) -> int:
         report["next_actions"].append("The playwright module is installed but no Playwright browser was found, so Torque's own "
                                       "browser cannot start: run `python -m playwright install chromium`. Signing a host "
                                       "browser tab in with `torque browser login` works without it.")
+    from . import host_checks
+    report["host"] = host_checks.report()      # report only; never decides readiness or changes a setting
     if args.workspace:
         private_paths = ["workspace.json", "profile.md", ".torque", f"clients/{ws.slug_for(args.client)}" if args.client else "clients",
                          "initiatives"]
@@ -2200,8 +2320,6 @@ def _doctor(args: argparse.Namespace) -> int:
                 report["next_actions"].append("Some private paths are already tracked by Git. Ignore rules do not untrack existing files; review their repository visibility.")
         except (FileNotFoundError, subprocess.TimeoutExpired):
             report["git_tracking"] = {"checked": False, "tracked_private_paths": []}
-    from . import host_checks
-    report["host"] = host_checks.report()      # report only; never decides readiness or changes a setting
     if args.json:
         _print_json(report)
     else:
@@ -2216,7 +2334,8 @@ def _doctor(args: argparse.Namespace) -> int:
             access = report["ai_access"]
             if access["mode"] == "build-only":
                 h = access["hook"]
-                ok = h["verified"] and h["isolated"] and h["matcher_covers_tools"] and not h["disabled_by"]
+                ok = (h["verified"] and h["isolated"] and h["matcher_covers_tools"] and not h["disabled_by"]
+                      and not h["ungated"])
                 a = access["antigravity_hook"]
                 a_ok = a["verified"] and a["isolated"] and a["matcher_covers_tools"] and not a["disabled"]
                 if claude_in_use:
@@ -2256,7 +2375,7 @@ def _doctor(args: argparse.Namespace) -> int:
                                     f"off (no {what}; no consent or approval record to protect)")
                 if not h["configured"]:
                     print("Record protection: " + off("torque.gate hook in .claude/settings.json"))
-                elif h["verified"] and not h["disabled_by"]:
+                elif h["verified"] and not h["disabled_by"] and not h["ungated"]:
                     print("Record protection: hook command blocked a standalone record probe; host enforcement "
                           "not tested")
                 else:
@@ -2300,7 +2419,10 @@ def _doctor(args: argparse.Namespace) -> int:
         print(f"{selected}: {'local dependencies ready' if report['ready'] else problem}")
         for action in report["next_actions"]:
             print(f"Next: {action}")
-        print("Local inspection only. No org authentication, API calls or runtime tests were performed.")
+        if attempted:
+            print(f"Attempted live org identity checks for {attempted} approved alias(es).")
+        else:
+            print("Local inspection only. No org authentication, API calls or runtime tests were performed.")
     return 0 if report["ready"] else 3
 
 
@@ -2395,6 +2517,17 @@ def main(argv: list[str] | None = None) -> int:
         if extras:
             # Name the subcommand the words belong to, with its own usage (not the top level's).
             raise UsageError(_subparser_for(parser, args), "unrecognized arguments: " + " ".join(extras))
+        # argparse keeps the last value of a repeated option. Reject ambiguous destinations
+        # before doing any work, just as delegated commands do. The command tail is separate.
+        selectors = ("--workspace", "--path", "--client", "--initiative", "--target-org", "--change",
+                     "--input", "--output", "--since", "--host", "--before-state", "--before-state-object", "--mcp")
+        if parsed.command == "check":
+            selectors += ("--baseline", "--changed-from", "--source-dir")
+        if args[:3] != ["client", "consent", "record"]:  # consent can cover several orgs
+            selectors += ("--org",)
+        _scope_options(args, selectors)
+        if parsed.command in ("workspace", "demo") and not parsed.path.strip():
+            raise ws.WorkspaceError("the workspace path must be nonempty")
         if parsed.command is None:
             parser.print_help()
             return 0
@@ -2538,7 +2671,7 @@ def main(argv: list[str] | None = None) -> int:
             if parsed.json:
                 _print_json(context)
             else:
-                print(ws.context_text(context, kind, parsed.max_chars or ws.CONTEXT_BUDGET,
+                print(ws.context_text(context, kind, ws.CONTEXT_BUDGET if parsed.max_chars is None else parsed.max_chars,
                                       workspace=parsed.workspace), end="")
         elif parsed.command == "session":
             name, kind = _scope(parsed)
@@ -2594,7 +2727,7 @@ def main(argv: list[str] | None = None) -> int:
                     entries = [entry]
                 if parsed.json:
                     _print_json(entries[0] if parsed.action == "show" else entries)
-                    if problems and parsed.action == "list":
+                    if problems:
                         print("\n".join(ws.record_problem_lines(problems)), file=sys.stderr)
                 else:
                     for entry in entries:
@@ -2603,16 +2736,15 @@ def main(argv: list[str] | None = None) -> int:
                             print("  " + line)
                         if entry["evidence_integrity"] in ("missing", "changed", "unavailable"):
                             print(f"Evidence: {entry['evidence_integrity']} since recording.")
-                    if not entries:
+                    if not entries and not problems:
                         print(f"No session entries for this {'initiative' if kind == 'initiative' else 'client'}.")
-                    if parsed.action == "list":
-                        for line in ws.record_problem_lines(problems):
-                            print(line)
+                    for line in ws.record_problem_lines(problems):
+                        print(line)
         elif parsed.command == "handoff":
             name, kind = _scope(parsed)
-            data = ws.handoff_data(parsed.workspace, name, kind=kind, change=parsed.change,
-                                   everything=parsed.everything, **_window(parsed))
             json_body = parsed.format == "json" or (parsed.json and not parsed.output)
+            data = ws.handoff_data(parsed.workspace, name, kind=kind, change=parsed.change,
+                                   everything=parsed.everything, _markdown=not json_body, **_window(parsed))
             body = (json.dumps(data, indent=2, ensure_ascii=False) + "\n" if json_body
                     else ws.render_handoff_markdown(data, parsed.workspace, name, kind=kind))
             if parsed.output:
@@ -2650,6 +2782,11 @@ def main(argv: list[str] | None = None) -> int:
         return _failure(as_json, exc.code, str(exc), next_command=exc.next_command)
     except OSError as exc:
         return _failure(as_json, "os_error", _os_error_text(exc))
+    except RuntimeError as exc:
+        # pathlib raises RuntimeError for expanduser and, before 3.13, resolve loops.
+        if not str(exc).startswith(("Symlink loop from ", "Could not determine home directory")):
+            raise
+        return _failure(as_json, "invalid_input", str(exc))
     except ValueError as exc:
         return _failure(as_json, "invalid_input", str(exc))
 

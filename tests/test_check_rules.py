@@ -574,3 +574,17 @@ def test_a_permission_set_deploy_that_removes_grants(tmp_path):
     assert note["component"]["name"] == "Trimmed" and note["severity"] == "note"
     assert "Retrieve the set from the org and compare before deploying" in note["action"]
     assert not hits(now.check(), "access.permission-set-removes-grants")          # no scope: nothing to say
+
+
+@pytest.mark.parametrize("xml_text", [
+    '<?xml version="1.0" encoding="bad-acme-encoding"?><Flow/>',
+    "<Flow>" + "<a>" * 1200 + "</a>" * 1200 + "</Flow>",
+    "<PermissionSet><description>Acme</description></PermissionSet>",
+    '<Flow xmlns="https://example.com/foreign"><description>Acme</description></Flow>',
+])
+def test_unusable_flow_xml_is_an_unreadable_file(tmp_path, xml_text):
+    tree = Tree(tmp_path)
+    tree.add(f"{DEFAULT}/flows/Acme.flow-meta.xml", xml_text)
+    r = tree.check()
+    assert len(hits(r, "file.unreadable", "Acme")) == 1
+    assert r["coverage"]["checked"] == 0

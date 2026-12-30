@@ -204,3 +204,54 @@ def test_results_locator_cannot_copy_an_unrelated_private_file(tmp_path,monkeypa
     data={'result':{'successFilePath':str(outside)}}
     monkeypatch.setattr(module.c,'run_sf_subprocess',lambda *a,**k:(0,json.dumps(data),''))
     assert module._fetch_bulk_results('synthetic',BULK,private/'success.csv') is False
+
+
+@pytest.mark.parametrize("text", [
+    '{"result":{"success":false,"success":true}}',
+    '{"result":{"id":"001000000000001","id":"001000000000002"}}',
+    '[' * 1500 + ']' * 1500,
+], ids=["success", "identity", "nesting"])
+def test_command_reply_must_be_unambiguous(text):
+    assert common.parse_sf_json_safely(text) is None
+
+
+def test_package_inventory_status_requires_integer_zero(monkeypatch):
+    monkeypatch.setattr(common, "run_sf_subprocess", lambda *a, **kw: (0, '{"status":false,"result":[]}', ""))
+    assert common.installed_packages("acme") is None
+
+
+@pytest.mark.parametrize("payload", [
+    {"input_record_count": 2},
+    {"input_row_count": 2},
+    {"record_ids": ["001000000000001", "001000000000002"]},
+])
+def test_bulk_counts_must_cover_the_input(tmp_path, payload):
+    result = {"id": BULK, "state": "JobComplete", "processedRecords": 1, "failedRecords": 0}
+    ctx = SimpleNamespace(org=SimpleNamespace(alias="acme"), snap_dir=tmp_path, manifest={"payload": payload})
+    assert common.capture_bulk_outcome(ctx, {"result": result}, 0)[0] != "complete"
+
+
+
+@pytest.mark.parametrize("bad", [False, 1, "0", None])
+def test_job_envelope_cannot_contradict_completion(bad):
+    deploy = {"id": DEPLOY, "done": True, "success": True, "status": "Succeeded"}
+    bulk = {"id": BULK, "state": "JobComplete", "processedRecords": 1, "failedRecords": 0}
+    for outcome, row, job in [(deploy_outcome, deploy, DEPLOY), (bulk_outcome, bulk, BULK)]:
+        assert outcome({"status": bad, "result": row}) == ("partial", job)
+
+
+@pytest.mark.parametrize("bad", [False, "", 0, None])
+def test_bad_report_id_is_not_an_omitted_id(bad):
+    deploy = {"id": bad, "done": True, "success": True, "status": "Succeeded"}
+    bulk = {"id": bad, "state": "JobComplete", "processedRecords": 1, "failedRecords": 0}
+    assert deploy_outcome({"result": deploy}, 0, DEPLOY)[0] != "complete"
+    assert bulk_outcome({"result": bulk}, 0, BULK)[0] != "complete"
+
+
+@pytest.mark.parametrize("row", [
+    {"result": {"Status": "Success", "status": "Failed"}},
+    {"status": 1, "result": {"Status": "Success"}},
+    {"status": False, "result": {"Status": "Success"}},
+])
+def test_package_status_cannot_contradict_itself(row):
+    assert common.package_request(json.dumps(row), 0)[2] == "partial"

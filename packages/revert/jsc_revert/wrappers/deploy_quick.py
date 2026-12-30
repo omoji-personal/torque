@@ -19,7 +19,6 @@ op_type can be promoted back to REVERTIBLE_TRUE.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -53,13 +52,13 @@ def run(args: argparse.Namespace) -> int:
         ctx.manifest["payload"] = {
             "deploy_id": None,  # set after promotion
             "promoting_validation_id": job_id,
-            "expected_component_count": len(components),
+            "expected_component_count": len(components) if components is not None else None,
             "expected_components": components,  # no cap — forensic record
             "deploy_mode": "quick_promote",
             "report_cwd": str(Path.cwd()),
         }
         ctx.set_revert_capabilities()
-        ctx.update_phase("pre_snapshot", status="complete",
+        ctx.update_phase("pre_snapshot", status="complete" if components is not None else "partial",
             duration_seconds=round(time.monotonic() - t0, 2))
         ctx.save()
 
@@ -74,7 +73,7 @@ def run(args: argparse.Namespace) -> int:
                "--wait", str(wait_min), "--json"]
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=timeout_s)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
         sf_json = c.parse_sf_json_safely(stdout)
         from ..job_outcomes import deploy_outcome
         snap_status, deploy_id = deploy_outcome(sf_json, exit_code)
@@ -88,6 +87,7 @@ def run(args: argparse.Namespace) -> int:
         # Codex-R1-P1-02: auto-enqueue if pending
         deploy_id = ctx.manifest["payload"].get("deploy_id")
         if snap_status == "pending_finalize_required" and deploy_id:
+            ctx.save()
             c.auto_enqueue_if_pending(ctx, snap_status, deploy_id)
         ctx.update_phase("post_finalize", status="complete", duration_seconds=0.0)
         ctx.save()
@@ -96,15 +96,11 @@ def run(args: argparse.Namespace) -> int:
         ctx.release_lock()
 
 
-def _query_deploy_components(target_org: str, deploy_id: str) -> list[dict]:
-    cmd = ["sf", "project", "deploy", "report",
-           "--target-org", target_org,
-           "--job-id", deploy_id, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=60)
-    if code != 0:
-        return []
-    try:
-        result = json.loads(stdout).get("result", {})
-        return result.get("details", {}).get("componentSuccesses", []) or []
-    except json.JSONDecodeError:
-        return []
+def _query_deploy_components(target_org: str, deploy_id: str) -> list[dict] | None:
+    result = c.deployment_report(target_org, deploy_id, timeout_seconds=60)
+    details = result.get("details")
+    rows = details.get("componentSuccesses") if isinstance(details, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and row.get("fullName") for row in rows):
+        print("warning: Validation component list unavailable. Verify the saved baseline.", file=sys.stderr)
+        return None
+    return rows

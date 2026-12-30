@@ -22,8 +22,8 @@ lesson memory, and documentation all remain available.
 Explain the distinction between preparing, executing, and verifying when it affects
 the task. Do not label browser QA read-only: a chosen user journey can write records.
 Do not describe local file generation as an org write. In a build-only workspace the consultant runs the
-org commands; in a connected one each write needs their approval. Use the installed command help to
-inspect optional dependencies.
+org commands. Connected writes need approval, which can cover a browser window.
+Use `torque doctor` to check local dependencies and command help to see the options.
 
 **Conversation input:** $ARGUMENTS
 Use supplied context and existing authorization. Ask only for consequential missing information. Keep work and evidence in the selected private client workspace.

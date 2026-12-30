@@ -10,6 +10,7 @@ Output: <selected-client>/state/qa-tests/<org>/<iso-ts>-<flow>/manifest.json
 """
 
 from __future__ import annotations
+from jsc_common.console import print_text
 from jsc_common.workspace import state_dir
 
 import argparse
@@ -103,7 +104,11 @@ def cmd_sanitize_replay(args: argparse.Namespace) -> int:
     if not p.exists():
         print(f"error: file not found: {p}", file=sys.stderr)
         return 1
-    content = p.read_text(encoding="utf-8")
+    try:
+        content = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        print(f"Replay text could not be read ({type(exc).__name__}). No scan completed.", file=sys.stderr)
+        return 1
     violations = auth.scan_replay_script(content)
     if violations:
         print(f"REJECTED: {p} contains {len(violations)} forbidden pattern(s):")
@@ -171,22 +176,22 @@ def _run_flow_with_profiles(
         return code
     print(f"\nSummary: {len(results)} matrix cells, "
           f"{sum(r.overall_status == 'FAIL' for r in results)} FAIL; exit code {code}")
-    print(redact(report.coverage_line(results)))
+    print_text(redact(report.coverage_line(results)))
     return code
 
 
 def _print_flow_result(result: runner.FlowResult) -> None:
     icon = "✓" if result.overall_status == "PASS" else "✗"
-    print(redact(f"  {icon} {result.flow_name} / {result.profile}: {result.overall_status} "
-          f"({result.duration_seconds:.1f}s)"))
+    print_text(redact(f"  {icon} {result.flow_name} / {result.profile}: {result.overall_status} "
+                      f"({result.duration_seconds:.1f}s)"))
     if result.error:
-        print(f"    ERROR: {redact(result.error)}")
+        print_text(f"    ERROR: {redact(result.error)}")
     for step in result.steps:
         sicon = {"PASS": "✓", "FAIL": "✗", "SKIP": "·"}.get(step.status, "?")
         fidelity_tag = "" if step.fidelity == "USER_FIDELITY" else f" [{step.fidelity}]"
-        print(redact(f"      {sicon} {step.step_name}: {step.status}{fidelity_tag} ({step.duration_seconds:.1f}s)"))
+        print_text(redact(f"      {sicon} {step.step_name}: {step.status}{fidelity_tag} ({step.duration_seconds:.1f}s)"))
         if step.detail and step.status != "PASS":
-            print(f"        {redact(step.detail)[:200]}")
+            print_text(f"        {redact(step.detail)[:200]}")
 
 
 def _result_to_dict(r: runner.FlowResult) -> dict:
@@ -216,7 +221,7 @@ def cmd_suite_run(args: argparse.Namespace) -> int:
     config = {
         "sf": SfClient(args.target_org),
         "target_org": args.target_org,
-        "profiles": args.profiles.split(",") if args.profiles else ["admin"],
+        "profiles": list(dict.fromkeys(p.strip() for p in args.profiles.split(","))) if args.profiles else ["admin"],
         "manifest_path": args.manifest or str(artifact_child(Path(base), runid) / "manifest.json"),
         "runid": runid,
         "report_md_path": args.report,
@@ -356,7 +361,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, ValueError, ImportError, SyntaxError) as exc:
+        print(f"Browser command incomplete ({type(exc).__name__}). Check flow files and output paths.",
+              file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

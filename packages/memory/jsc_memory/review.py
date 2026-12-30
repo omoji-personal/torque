@@ -204,14 +204,27 @@ def proposals_dir(scopes: Scopes) -> Path | None:
     return storage.state_dir(root) / "proposals" if root else None
 
 
+def write_draft(path: Path, text: str) -> Path:
+    """Reuse identical output or publish under the next free name. Keep edited drafts."""
+    for n in range(1, 1001):
+        dest = path if n == 1 else path.with_name(f"{path.stem}-{n}.md")
+        body = text.replace(f"--apply {path.name}`", f"--apply {dest.name}`")
+        try:
+            storage._atomic_write(dest, body, new=True)
+        except FileExistsError:
+            if not dest.is_file() or dest.read_bytes() != body.encode("utf-8"):
+                continue
+        return dest
+    raise record.LessonError("No free draft name in the proposals folder.")
+
+
 def write(scopes: Scopes, report: dict) -> Path | None:
-    """Save the report as .torque/lessons/proposals/<date>.md; today's file is replaced."""
+    """Keep the report under .torque/lessons/proposals/ with today's date."""
     folder = proposals_dir(scopes)
     if folder is None:
         return None
     path = storage._private_dir(folder) / f"{report['date']}.md"
-    storage._atomic_write(path, render(report))
-    return path
+    return write_draft(path, render(report))
 
 
 def stats(scopes: Scopes, since: str | None = None) -> dict:

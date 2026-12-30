@@ -39,14 +39,14 @@ from jsc_common.workspace import state_dir
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
 import time
 import uuid
 from pathlib import Path
 
-from . import __version__
+from . import __version__, bundle, evidence_json
+from .org_sequence import _lease_edit
 
 
 VALID_OPERATIONS = (
@@ -64,27 +64,26 @@ DEFAULT_REVERT_DIR = None  # compatibility symbol; defaults resolve at call time
 _SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-def _stub_manifest_dir(target_org: str, snapshot_id: str) -> Path:
+def _stub_manifest_dir(target_org: str, snapshot_id: str, *, new: bool = False) -> Path:
     """Phase I.3 stub: write under <selected-client>/state/revert/<org>/<snap>/.
     Phase I.4 will use the full org_id_short-keyed structure.
 
     Both path segments are sanitized so a caller-supplied snapshot_id (the
     *_post / *_failed handlers read it from the bridge payload) cannot traverse
     out of the revert root."""
-    if not isinstance(snapshot_id, str) or not _SNAPSHOT_ID_RE.match(snapshot_id):
-        raise ValueError(
-            f"invalid snapshot_id {snapshot_id!r} "
-            f"(must match {_SNAPSHOT_ID_RE.pattern}; no path separators / traversal)"
-        )
+    if not isinstance(snapshot_id, str) or not _SNAPSHOT_ID_RE.fullmatch(snapshot_id):
+        raise ValueError("invalid snapshot_id")
+    if not isinstance(target_org, str) or not target_org.strip():
+        raise ValueError("invalid target_org")
     base = state_dir("revert", legacy_env="JSC_REVERT_DIR")
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     safe_org = "".join(c if c.isalnum() or c == "-" else "_" for c in target_org)
     snap_dir = base / safe_org / snapshot_id
-    # Defense in depth: confirm the resolved path stays under base/safe_org.
-    org_root = (base / safe_org).resolve()
-    if os.path.commonpath([org_root, snap_dir.resolve()]) != str(org_root):
-        raise ValueError(f"snapshot_id {snapshot_id!r} escapes the org snapshot root")
-    snap_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for part in (snap_dir.parent, snap_dir, snap_dir / "manifest.json"):
+        if part.is_symlink() or (part.exists() and bundle.is_link(part)):
+            raise ValueError("Unexpected link in snapshot path")
+    snap_dir.parent.mkdir(exist_ok=True, mode=0o700)
+    snap_dir.mkdir(exist_ok=not new, mode=0o700)
     return snap_dir
 
 
@@ -100,7 +99,7 @@ def handle_apex_run_pre(payload: dict) -> dict:
         raise ValueError("apex_run_pre payload missing target_org / targetOrg")
 
     snapshot_id = uuid.uuid4().hex[:16]
-    snap_dir = _stub_manifest_dir(target_org, snapshot_id)
+    snap_dir = _stub_manifest_dir(target_org, snapshot_id, new=True)
     apex_sha = hashlib.sha256(apex_code.encode()).hexdigest()
 
     manifest = {
@@ -120,10 +119,36 @@ def handle_apex_run_pre(payload: dict) -> dict:
             "touch_method": "declared" if payload.get("touched_objects") else "unknown",
         },
     }
-    (snap_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    # Also persist apex source for forensic recovery
-    (snap_dir / "apex_input.apex").write_text(apex_code, encoding="utf-8")
+    bundle.atomic_write_text(snap_dir / "apex_input.apex", apex_code)
+    bundle.atomic_write_json(snap_dir / "manifest.json", manifest)
     return {"snapshot_id": snapshot_id, "status": "pre_only", "manifest_dir": str(snap_dir)}
+
+
+def _finalize(path: Path, original: bytes, manifest: dict, target_org: str, snapshot_id: str, operation: str) -> None:
+    # Two aliases can have the same folder spelling. Check the original identity
+    # and claim the pending state only once, even with simultaneous callbacks.
+    with _lease_edit(path):
+        if bundle.is_link(path) or path.read_bytes() != original:
+            raise ValueError("Pending snapshot changed while saving")
+        current = evidence_json.loads(original.decode("utf-8-sig"))
+        for record in (manifest, current):
+            if (record.get("snapshot_id") != snapshot_id or record.get("operation_type") != operation
+                    or record.get("phase_i3_stub") is not True
+                    or record["payload"].get("target_org") != target_org):
+                raise ValueError("Callback does not match this bridge snapshot")
+        if current.get("snapshot_status") != "pre_only" or current.get("phase") != "pre":
+            raise ValueError("Bridge snapshot is no longer pending")
+        if operation == "apex_run":
+            source = path.with_name("apex_input.apex")
+            if bundle.is_link(source):
+                raise ValueError("Linked Apex source")
+            data = source.read_bytes()
+            # Older Windows captures wrote text with native line endings.
+            candidates = (data, data.replace(b"\r\n", b"\n"))
+            if current["payload"].get("apex_input_sha256") not in {
+                    "sha256:" + hashlib.sha256(raw).hexdigest() for raw in candidates}:
+                raise ValueError("Saved Apex source changed")
+        bundle.atomic_write_json(path, manifest)
 
 
 def handle_apex_run_post(payload: dict) -> dict:
@@ -138,17 +163,19 @@ def handle_apex_run_post(payload: dict) -> dict:
     if not manifest_path.exists():
         raise FileNotFoundError(f"no pre-manifest at {manifest_path}; cannot finalize")
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["snapshot_status"] = "complete"
-    manifest["phase"] = "complete"
+    original = manifest_path.read_bytes()
+    manifest = evidence_json.loads(original.decode("utf-8-sig"))
+    result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+    complete = result.get("success") is True and result.get("compiled") is True and not result.get("exceptionMessage")
+    manifest["snapshot_status"] = manifest["phase"] = "complete" if complete else "partial"
     manifest["finalized_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     manifest["payload"]["result_summary"] = {
-        "success": payload.get("result", {}).get("success"),
-        "compiled": payload.get("result", {}).get("compiled"),
-        "exception_message": payload.get("result", {}).get("exceptionMessage"),
+        "success": result.get("success"),
+        "compiled": result.get("compiled"),
+        "exception_message": result.get("exceptionMessage"),
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    return {"snapshot_id": snapshot_id, "status": "complete", "manifest_dir": str(snap_dir)}
+    _finalize(manifest_path, original, manifest, target_org, snapshot_id, "apex_run")
+    return {"snapshot_id": snapshot_id, "status": manifest["snapshot_status"], "manifest_dir": str(snap_dir)}
 
 
 def handle_apex_run_failed(payload: dict) -> dict:
@@ -184,18 +211,21 @@ def handle_apex_run_failed(payload: dict) -> dict:
                            "integration bug — caller passed unknown/stale snapshot_id",
             },
         }
-        manifest_path.write_text(json.dumps(orphan, indent=2), encoding="utf-8")
+        with _lease_edit(manifest_path):
+            if not manifest_path.exists():
+                bundle.atomic_write_json(manifest_path, orphan)
         raise FileNotFoundError(
             f"apex_run_failed: no pre-manifest for snapshot_id={snapshot_id!r}. "
             f"Orphan failure manifest persisted at {manifest_path} for forensics. "
             f"Caller likely passed a wrong/stale snapshot_id."
         )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    original = manifest_path.read_bytes()
+    manifest = evidence_json.loads(original.decode("utf-8-sig"))
     manifest["snapshot_status"] = "failed"
     manifest["phase"] = "failed"
     manifest["failed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     manifest["payload"]["error_message"] = payload.get("error", "")
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _finalize(manifest_path, original, manifest, target_org, snapshot_id, "apex_run")
     return {"snapshot_id": snapshot_id, "status": "failed", "manifest_dir": str(snap_dir)}
 
 
@@ -205,7 +235,7 @@ def handle_deploy_pre(payload: dict) -> dict:
     if not target_org:
         raise ValueError("deploy_pre payload missing target_org / targetOrg")
     snapshot_id = uuid.uuid4().hex[:16]
-    snap_dir = _stub_manifest_dir(target_org, snapshot_id)
+    snap_dir = _stub_manifest_dir(target_org, snapshot_id, new=True)
     manifest = {
         "schema_version": 4, "snapshot_id": snapshot_id,
         "captured_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -222,7 +252,7 @@ def handle_deploy_pre(payload: dict) -> dict:
             },
         },
     }
-    (snap_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    bundle.atomic_write_json(snap_dir / "manifest.json", manifest)
     return {"snapshot_id": snapshot_id, "status": "pre_only", "manifest_dir": str(snap_dir)}
 
 
@@ -235,14 +265,15 @@ def handle_deploy_post(payload: dict) -> dict:
     manifest_path = snap_dir / "manifest.json"
     if not manifest_path.exists():
         raise FileNotFoundError(f"no pre-manifest at {manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["snapshot_status"] = "complete"
-    manifest["phase"] = "complete"
+    original = manifest_path.read_bytes()
+    manifest = evidence_json.loads(original.decode("utf-8-sig"))
+    complete = payload.get("status") == "Succeeded" or (type(payload.get("status")) is int and payload["status"] == 0)
+    manifest["snapshot_status"] = manifest["phase"] = "complete" if complete else "partial"
     manifest["finalized_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     manifest["payload"]["deploy_id"] = payload.get("deploy_id")
     manifest["payload"]["deploy_status_code"] = payload.get("status")
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    return {"snapshot_id": snapshot_id, "status": "complete", "manifest_dir": str(snap_dir)}
+    _finalize(manifest_path, original, manifest, target_org, snapshot_id, "deploy_metadata")
+    return {"snapshot_id": snapshot_id, "status": manifest["snapshot_status"], "manifest_dir": str(snap_dir)}
 
 
 def handle_deploy_failed(payload: dict) -> dict:
@@ -268,17 +299,20 @@ def handle_deploy_failed(payload: dict) -> dict:
                            "integration bug — caller passed unknown/stale snapshot_id",
             },
         }
-        manifest_path.write_text(json.dumps(orphan, indent=2), encoding="utf-8")
+        with _lease_edit(manifest_path):
+            if not manifest_path.exists():
+                bundle.atomic_write_json(manifest_path, orphan)
         raise FileNotFoundError(
             f"deploy_failed: no pre-manifest for snapshot_id={snapshot_id!r}. "
             f"Orphan failure manifest persisted at {manifest_path} for forensics."
         )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    original = manifest_path.read_bytes()
+    manifest = evidence_json.loads(original.decode("utf-8-sig"))
     manifest["snapshot_status"] = "failed"
     manifest["phase"] = "failed"
     manifest["failed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     manifest["payload"]["error_message"] = payload.get("error", "")
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _finalize(manifest_path, original, manifest, target_org, snapshot_id, "deploy_metadata")
     return {"snapshot_id": snapshot_id, "status": "failed", "manifest_dir": str(snap_dir)}
 
 
@@ -309,12 +343,13 @@ def main() -> int:
         return 1
 
     try:
-        raw = sys.stdin.read()
+        stream = getattr(sys.stdin, "buffer", None)
+        raw = stream.read().decode("utf-8") if stream is not None else sys.stdin.read()
         if not raw.strip():
             sys.stderr.write("error: empty stdin payload\n")
             return 1
-        payload = json.loads(raw)
-    except json.JSONDecodeError as e:
+        payload = evidence_json.loads(raw)
+    except ValueError as e:
         sys.stderr.write(f"error: invalid JSON on stdin: {e}\n")
         return 1
 
@@ -322,11 +357,12 @@ def main() -> int:
     try:
         result = handler(payload)
     except Exception as e:
-        sys.stderr.write(f"error: {args.operation} handler failed: {type(e).__name__}: {e}\n")
+        sys.stderr.write(f"error: {args.operation} failed ({type(e).__name__}). "
+                         "Check target_org, snapshot_id and the saved capture.\n")
         return 1
 
     print(json.dumps(result))
-    return 0
+    return 1 if result.get("status") == "partial" else 0
 
 
 if __name__ == "__main__":

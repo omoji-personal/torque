@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from typing import Any
 import re
-from .update_fields import requested_fields, restore_assignments, selected_before_values
+from .update_fields import record_target_matches, requested_fields, restore_assignments, selected_before_values
 
 
 # Tristate enum values
@@ -115,7 +115,8 @@ def _forensic_recovery_path(operation_type: str) -> str:
         ),
         "data_record_import": (
             "Snapshot captured payload.inserted_record_ids if visible from sf import tree output. "
-            "Manual revert: `sf data delete record --record-id <id>` for each, in reverse-FK order."
+            "Verify each ID against the submitted plan and results before any manual removal. "
+            "Use --target-org and --sobject for the original org and object, and review child records first."
         ),
         "data_bulk_update": (
             "Snapshot captured payload.before_json and before_csv for review. Manual revert: "
@@ -132,24 +133,23 @@ def _forensic_recovery_path(operation_type: str) -> str:
             "`sf data delete bulk` only those verified IDs."
         ),
         "data_bulk_delete": (
-            "Snapshot captured payload.before_csv (the full row content of all deleted records). "
-            "Manual revert: `sf data import bulk --file <before_csv> --sobject <obj>` — original "
-            "IDs and CreatedById/CreatedDate audit fields cannot be exactly preserved."
+            "Check the Recycle Bin first. Verify which rows were deleted in this job. "
+            "For rows that cannot be undeleted, check payload.before_csv and payload.before_json if available. "
+            "Exclude read-only fields and existing records before recreating anything. Use --target-org "
+            "with the verified original org. New records have different IDs."
         ),
         "data_bulk_import": (
-            "Snapshot captured payload.input_snapshot_path (copy of the import CSV), "
-            "payload.bulk_job_id, payload.after_success_csv (from `sf data bulk results`), "
-            "AND payload.inserted_record_ids (extracted from the success CSV). "
-            "Manual revert: build a delete file from payload.inserted_record_ids and "
-            "`sf data delete bulk --file <delete.csv> --sobject <obj>`."
+            "Check payload.bulk_job_id and compare payload.input_snapshot_path with that job's "
+            "successful results. Verify payload.inserted_record_ids against those results if present. "
+            "Only consider deleting confirmed new records after checking dependencies and the original --target-org."
         ),
         "org_assign_permset": (
-            "Snapshot captured payload.created_psa_ids. Manual revert: `sf data delete record "
-            "--sobject PermissionSetAssignment --record-id <id>` for each captured PSA id."
+            "Verify the original org and each new assignment in payload.created_psa_ids before removal. "
+            "Use `sf data delete record --target-org <alias> --sobject PermissionSetAssignment --record-id <id>`."
         ),
         "org_assign_permsetlicense": (
-            "Snapshot captured payload.created_psl_ids. Manual revert: `sf data delete record "
-            "--sobject PermissionSetLicenseAssign --record-id <id>` for each captured PSL id."
+            "Verify the original org and each new assignment in payload.created_psl_ids before removal. "
+            "Use `sf data delete record --target-org <alias> --sobject PermissionSetLicenseAssign --record-id <id>`."
         ),
         "revert": (
             "Torque cannot automatically undo a revert. Check what the revert "
@@ -205,6 +205,35 @@ def _has_restorable_before_state(payload: dict) -> bool:
         isinstance(f, dict) and str(f.get("before_state", "")).strip().lower() == "present"
         for f in files
     )
+
+
+def has_absent_metadata(snap: dict) -> bool:
+    files = snap["payload"].get("files") if snap["operation_type"] == "deploy_metadata" else None
+    return isinstance(files, list) and any(isinstance(f, dict) and f.get("before_state") == "absent" for f in files)
+
+
+def metadata_left(records: list[dict]) -> str:
+    new = dict.fromkeys(f"{row.get('type', '?')}:{row.get('fullName', '?')}" for row in records
+                        if row["before_state"] == "absent")
+    return f"{', '.join(new)}. These new components stay in Salesforce. Review them by hand." if new else ""
+
+
+def _missing_versions(records: list[dict], *, partial: bool = False) -> dict:
+    new, old = [], []
+    for entry in records:
+        names = new if entry["before_state"] == "absent" else old
+        names.append(f"{entry.get('type', '?')}:{entry.get('fullName', '?')}")
+    guidance = (f"Nothing to restore for {', '.join(dict.fromkeys(new))}. These components were ABSENT before "
+                "the deploy. Check the result and review them by hand in Salesforce. Torque leaves them in place "
+                "and does not generate destructiveChanges.")
+    if partial:
+        guidance = (f"Not undone: {metadata_left(records)} There is nothing to restore for them. "
+                    f"Undo can restore only the versions saved in metadata-before/ for {', '.join(dict.fromkeys(old))}.")
+    elif old:
+        guidance += f" Saved versions in metadata-before/ for {', '.join(dict.fromkeys(old))}. Restore them by hand."
+    return {"automatic_revertible": REVERTIBLE_BEST_EFFORT if partial else REVERTIBLE_FALSE,
+            "manual_recovery_path": guidance,
+            "side_effects_warning": ["Absence alone cannot show that the deploy created anything."]}
 
 
 def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
@@ -322,12 +351,7 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
         if sel.get('dry_run'):
             why = 'This was a dry run; the pre-snapshot retrieve was intentionally skipped.'
         elif net_new:
-            names = ", ".join(f.get("fullName", "?") for f in absent[:4])
-            why = (
-                f"These components were ABSENT beforehand ({names}{'…' if len(absent) > 4 else ''}). "
-                "Check the deploy result and current org before taking any action. "
-                "Absence alone cannot show that the deploy created anything. "
-                "Torque does not generate destructiveChanges for new components.")
+            return _missing_versions(absent)
         elif "--metadata" in used:
             why = (
                 "This deploy DID use --metadata, so the selector is not the "
@@ -361,7 +385,7 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
     if operation_type == "deploy_metadata":
         from .metadata_scope import MetadataScopeError, selected_records
         try:
-            selected_records(payload)
+            records = selected_records(payload, include_absent=True)
         except MetadataScopeError as exc:
             return {
                 "automatic_revertible": REVERTIBLE_FALSE,
@@ -371,6 +395,13 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
                     "Review the original selectors and captured files; an incomplete capture cannot undo all components.",
                 ],
             }
+        if any(row.get("before_state") == "absent" for row in records):
+            from .stale_detector import validated_baseline
+            try:
+                validated_baseline({"payload": payload})
+            except MetadataScopeError:
+                return _missing_versions(records)
+            return _missing_versions(records, partial=True)
         readiness = payload.get('recovery_readiness')
         if readiness in ('in_flight', 'unknown'):
             guidance = (
@@ -394,9 +425,10 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
             return {
                 "automatic_revertible": REVERTIBLE_FALSE,
                 "manual_recovery_path": (
-                    "Hard-deleted records bypass Recycle Bin. Snapshot persisted "
-                    "before-state CSV at payload.before_csv_path. Restore via "
-                    "`sf data import bulk` from the before-state, accepting that "
+                    "Hard-deleted records bypass the Recycle Bin. Check payload.before_csv and "
+                    "payload.before_json for bulk work, or payload.before_row for one record, if available. "
+                    "Verify the deleted IDs, exclude read-only fields and use --target-org with the "
+                    "verified original org before recreating any rows. Remember that "
                     "original Salesforce IDs, audit fields (CreatedById, "
                     "CreatedDate, LastModifiedDate), sharing rules, child "
                     "relationships, attachments/files, and any automation "
@@ -416,6 +448,12 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
     # permanent: a hard purge or the 15-day retention window elapsing makes the
     # record unrecoverable. (data_bulk_delete soft stays FALSE — no bulk
     # undelete planner case.)
+    if operation_type == "data_record_delete" and payload.get("delete_mode") == "tooling":
+        return {
+            "automatic_revertible": REVERTIBLE_FALSE,
+            "manual_recovery_path": "This was a Tooling API delete. Check the saved before_row and verify recovery options for this object.",
+            "side_effects_warning": ["Recycle Bin recovery is unverified for this operation."],
+        }
     if operation_type == "data_record_delete" and payload.get("delete_mode") == "soft":
         return {
             "automatic_revertible": REVERTIBLE_BEST_EFFORT,
@@ -519,9 +557,8 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
                 "  - Cascade-deletes propagate beyond the snapshotted records\n"
                 "  - Sharing rules / files / attachments need separate handling\n"
                 "  - Automation (triggers, flows) created downstream side-effects\n"
-                "Manual recovery: review snapshot manifest payload.records.created "
-                "for the specific record IDs; query for inbound FKs via Tooling "
-                "EntityDefinition before invoking revert."
+                "Verify payload.record_id in the original org. Check for later edits "
+                "and references from other records before deleting it."
             ),
             "side_effects_warning": [
                 "Created records may be referenced by records created in later operations — "
@@ -538,6 +575,7 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
             'side_effects_warning': [
                 'Replay does not remove trigger- or flow-created children. Automation runs again and can rewrite fields.',
                 'Fields outside the input are not restored. Replay overwrites later edits; review them first.',
+                'Compare replay.csv with before.json. Restore literal #N/A text manually. A replay cell containing #N/A clears the field.',
                 'Relationship columns restore links by external ID only; a blank relationship cell leaves the current link unchanged. '
                 'Check the captured Relationship.Id in before.json: only a null parent Id establishes a previously empty parent. '
                 'In a reviewed replay file, replace the relationship column with the actual lookup field and restore the captured parent Id, '
@@ -579,20 +617,38 @@ def effective_capabilities(snap: dict) -> dict[str, Any]:
     the P0 this module was fixed for, and it is most dangerous in the executor,
     where it gates whether a revert actually runs.
 
-    Falls back to the stored block if recomputation raises — an unreadable
-    manifest should not crash `revert-show`. It returns the stored value
-    unchanged when the two agree, so callers can compare identity to detect a
-    stale snapshot.
+    If evaluation fails, report manual recovery without repeating private
+    snapshot values or the error text in ordinary output.
     """
-    # isinstance-guarded: a hand-edited or truncated manifest can carry a
-    # non-dict here, and every caller immediately does .get() on the result.
-    # Falling back to a raw stored value would turn a bad manifest into an
-    # AttributeError in the middle of `revert-show` (Antigravity R3).
-    stored = snap.get("revert_capabilities")
-    stored = stored if isinstance(stored, dict) else {}
     try:
         payload = snap.get("payload") or {}
-        if snap["operation_type"] == "data_record_update" and isinstance(payload, dict) and "fields_updated" not in payload:
+        if snap["operation_type"] == "deploy_metadata":
+            from .metadata_scope import failed_retrieve
+            if failed_retrieve(snap):
+                return {"automatic_revertible": False,
+                        "manual_recovery_path": "The pre-deploy retrieve was incomplete. Check the saved files "
+                                                "and restore only verified prior versions.",
+                        "side_effects_warning": []}
+        if "snapshot_id" in snap and not record_target_matches(snap["operation_type"], payload, snap.get("wrapper_command")):
+            return {
+                "automatic_revertible": False,
+                "manual_recovery_path": "The saved rows do not confirm a consistent record target. "
+                                        "Verify the object, record ID and command outcome before recovery.",
+                "side_effects_warning": [],
+            }
+        if snap["operation_type"] == "data_record_delete" and "snapshot_id" in snap:
+            if "--use-tooling-api" in str(snap.get("wrapper_command", "")).split():
+                payload = {**payload, "delete_mode": "tooling"}
+            if (payload.get("delete_mode") not in ("soft", "hard", "tooling")
+                    or payload.get("delete_mode") == "soft" and not payload.get("before_row")):
+                return {
+                    "automatic_revertible": False,
+                    "manual_recovery_path": "The delete mode or the saved before_row is missing or unclear. "
+                                            "Verify the original delete command, object and record ID. "
+                                            "For a soft delete, check the original org's Recycle Bin.",
+                    "side_effects_warning": [],
+                }
+        if snap["operation_type"] == "data_record_update" and isinstance(payload, dict):
             payload = {**payload, "fields_updated": requested_fields(payload, snap.get("wrapper_command"))}
         return compute_revertibility(snap["operation_type"], payload)
     except Exception as e:
@@ -607,12 +663,11 @@ def effective_capabilities(snap: dict) -> dict[str, Any]:
             "automatic_revertible": REVERTIBLE_FALSE,
             "manual_recovery_path": (
                 "Revertibility could not be evaluated for this snapshot "
-                f"({type(e).__name__}: {str(e)[:120]}). The manifest is "
+                f"({type(e).__name__}). The manifest is "
                 "malformed or was written by an incompatible version. Treating "
                 "it as NOT revertible; inspect the bundle by hand before acting."
             ),
             "side_effects_warning": [
-                "Capability evaluation FAILED — this is not a positive finding of non-revertibility",
-                f"stored value was {stored.get('automatic_revertible')!r} and is not being trusted",
+                "Capability evaluation failed. The stored value cannot be trusted.",
             ],
         }

@@ -49,7 +49,8 @@ def test_unreadable_run_prevents_using_earlier_screenshots(tmp_path, monkeypatch
 
 def test_admin_requires_all_expected_permission_sets(monkeypatch):
     def query(args, **kwargs):
-        admin = {"IsActive": True, "Profile": {"Name": "Admin", "UserLicense": {"Name": "Full"}}}
+        admin = {"Id": "005000000000001AAA", "IsActive": True,
+                 "Profile": {"Name": "Admin", "UserLicense": {"Name": "Full"}}}
         records = [] if "PermissionSetAssignment" in args[args.index("--query") + 1] else [admin]
         return SimpleNamespace(returncode=0, stdout=json.dumps({"result": {"records": records}}))
 
@@ -94,3 +95,57 @@ def test_explicit_preference_runs_beside_separately_required_check(monkeypatch):
     args = SimpleNamespace(org="acme", change_type=[], description="A3 A4", prefer_surface=["Funct-MCP"])
     cli.cmd_run(args)
     assert called == ["Funct-Pl", "Funct-MCP"]
+
+
+
+@pytest.mark.parametrize("defect", ["invalid", "bytes", "examples", "risk", "name", "extra_row", "version"])
+def test_bad_router_is_a_private_command_error(tmp_path, monkeypatch, capsys, defect):
+    row = change("A3", {"MetaAPI": "required_manual"})
+    table = {"schema_version": 1, "surfaces": {"MetaAPI": {}}, "change_types": [row]}
+    if defect == "examples":
+        row["examples"] = None
+    if defect == "risk":
+        row["risk_modifiers"] = []
+    if defect == "name":
+        row["name"] = 5
+    if defect == "extra_row":
+        table["change_types"].append({"note": "private Acme note"})
+    if defect == "version":
+        table["schema_version"] = True
+    path = tmp_path / "router.yaml"
+    path.write_bytes({"invalid": b"[private Acme note:", "bytes": b"\xff"}.get(defect, json.dumps(table).encode()))
+    monkeypatch.setenv("TORQUE_QA_ROUTER", str(path))
+    monkeypatch.setattr(cli, "_is_production_alias", lambda alias: False)
+    assert cli.main(["run", "A3", "--org", "acme"]) == 2
+    assert "private Acme note" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["key", "case"])
+def test_duplicate_requirements_cannot_be_overwritten(tmp_path, mode):
+    first = change("A3", {"Side-Eff": "required_automated"})
+    rows = [first, change("a3", {"MetaAPI": "required_automated"})] if mode == "case" else [first]
+    text = json.dumps({"schema_version": 1, "surfaces": {"MetaAPI": {}, "Side-Eff": {}}, "change_types": rows})
+    if mode == "key":
+        text = text.replace('"Side-Eff": "required_automated"', '"Side-Eff": "required_automated", "Side-Eff": "optional"')
+    path = tmp_path / "router.yaml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(router.RouterValidationError):
+        router.load_router(path)
+
+
+def test_custom_router_ids_work_in_text_and_as_options(monkeypatch):
+    row = change("beta-9", {"MetaAPI": "required_manual"})
+    table = {"change_types": [row]}
+    monkeypatch.setattr(router, "load_router", lambda: table)
+    monkeypatch.setattr(cli, "_is_production_alias", lambda alias: False)
+    called = []
+
+    def check(surface, *a, **kw):
+        called.append(surface)
+        return dispatcher.DispatchResult(surface, "PASS", "ok")
+
+    monkeypatch.setattr(dispatcher, "dispatch_surface", check)
+    assert router.match_change_types("updated Beta-9", table) == [row]
+    assert router.match_change_types_scored("updated Beta-9", table) == [(row, 100)]
+    assert cli.main(["run", "xyzzy", "--change-type", "beta-9", "--org", "acme"]) == 0
+    assert called == ["MetaAPI"]

@@ -23,7 +23,6 @@ _NON_QUERYABLE_VIEWS = {
     "AttachedContentDocument", "AttachedContentNote", "EmailStatus",
     "LookedUpFromActivity",
 }
-_NOT_A_TABLE = ("INVALID_TYPE_FOR_OPERATION", "does not support query")
 DEFAULT_RELATIONSHIP_QUERY_BUDGET = 12
 
 
@@ -45,7 +44,18 @@ def _scope(client: SfClient, req: ImpactRequest) -> int:
     return total_size(client.query(req.target_org, query))
 
 
-def _triggers(client: SfClient, req: ImpactRequest) -> list[str]:
+def _text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _api_name(value) -> bool:
+    try:
+        return _text(value) and bool(require_api_name(value))
+    except ValueError:
+        return False
+
+
+def _triggers(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[str]:
     usage = {
         "insert": ("UsageBeforeInsert", "UsageAfterInsert"),
         "update": ("UsageBeforeUpdate", "UsageAfterUpdate"),
@@ -58,11 +68,21 @@ def _triggers(client: SfClient, req: ImpactRequest) -> list[str]:
         f"WHERE TableEnumOrId = '{req.sobject}'",
         tooling=True,
     ))
-    return [row["Name"] for row in rows
-            if row.get("Status") == "Active" and any(row.get(field) for field in usage)]
+    out = []
+    for index, row in enumerate(rows, 1):
+        name, status = row.get("Name"), row.get("Status")
+        if not _text(name) or status not in ("Active", "Inactive", "Deleted"):
+            unknowns.append(f"triggers: row {index} has no usable name or status")
+        elif status == "Active":
+            flags = [row.get(field) for field in usage]
+            if not all(isinstance(flag, bool) for flag in flags):
+                unknowns.append(f"triggers: {name} has unclear {req.operation} usage")
+            elif any(flags):
+                out.append(name)
+    return out
 
 
-def _flows(client: SfClient, req: ImpactRequest) -> list[str]:
+def _flows(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[str]:
     rows = records(client.query(
         req.target_org,
         "SELECT ApiName, Label, TriggerType, RecordTriggerType, TriggerOrder, IsActive "
@@ -70,22 +90,29 @@ def _flows(client: SfClient, req: ImpactRequest) -> list[str]:
         f"WHERE TriggerObjectOrEventId = '{req.sobject}' AND IsActive = true",
     ))
     out: list[str] = []
-    for row in rows:
-        trigger_type = row.get("TriggerType") or ""
-        if req.operation == "delete" and "Delete" not in trigger_type:
+    for index, row in enumerate(rows, 1):
+        name = row.get("Label") or row.get("ApiName")
+        trigger_type, record_type = row.get("TriggerType"), row.get("RecordTriggerType")
+        saving = trigger_type in ("RecordBeforeSave", "RecordAfterSave")
+        deleting = trigger_type in ("RecordBeforeDelete", "RecordAfterDelete")
+        if _text(name) and row.get("IsActive") is True and trigger_type in ("Scheduled", "PlatformEvent"):
+            continue                    # not started by a saved record
+        if (not _text(name) or row.get("IsActive") is not True
+                or not (saving and record_type in ("Create", "Update", "CreateAndUpdate")
+                        or deleting and record_type == "Delete")):
+            unknowns.append(f"flows: row {index} has an unclear name, trigger type or active state")
             continue
-        if req.operation in ("insert", "update") and "Delete" in trigger_type:
+        if req.operation == "delete" and not deleting:
             continue
-        record_type = row.get("RecordTriggerType") or ""
         if req.operation == "insert" and record_type not in ("Create", "CreateAndUpdate"):
             continue
         if req.operation == "update" and record_type not in ("Update", "CreateAndUpdate"):
             continue
-        out.append(f"{row.get('Label') or row.get('ApiName')} [{trigger_type or 'unknown'}]")
+        out.append(f"{name} [{trigger_type}]")
     return out
 
 
-def _validation_rules(client: SfClient, req: ImpactRequest) -> list[str]:
+def _validation_rules(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[str]:
     if req.operation == "delete":
         return []
     rows = records(client.query(
@@ -94,7 +121,13 @@ def _validation_rules(client: SfClient, req: ImpactRequest) -> list[str]:
         f"WHERE EntityDefinition.QualifiedApiName = '{req.sobject}'",
         tooling=True,
     ))
-    return [row["ValidationName"] for row in rows if row.get("Active")]
+    out = []
+    for index, row in enumerate(rows, 1):
+        if not _text(row.get("ValidationName")) or not isinstance(row.get("Active"), bool):
+            unknowns.append(f"validation_rules: row {index} has no usable name or active state")
+        elif row["Active"]:
+            out.append(row["ValidationName"])
+    return out
 
 
 def _workflow_rules(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[str]:
@@ -111,7 +144,10 @@ def _workflow_rules(client: SfClient, req: ImpactRequest, unknowns: list[str]) -
         out.append(
             f"({len(rows) - 25} further workflow rule(s) UNDETERMINED — cap reached)"
         )
-    for row in rows[:25]:
+    for index, row in enumerate(rows[:25], 1):
+        if not _text(row.get("Name")) or not _text(row.get("Id")) or not row["Id"].isalnum():
+            unknowns.append(f"workflow_rules: row {index} has no usable name or ID")
+            continue
         try:
             metadata_rows = records(client.query(
                 req.target_org,
@@ -129,12 +165,33 @@ def _workflow_rules(client: SfClient, req: ImpactRequest, unknowns: list[str]) -
     return out
 
 
+def _fields(description: dict, obj: str, unknowns: list[str]):
+    fields = description.get("fields") if isinstance(description, dict) else None
+    if not isinstance(fields, list):
+        unknowns.append(f"rollups: {obj} has no readable fields list")
+        return
+    for index, field in enumerate(fields, 1):
+        if not isinstance(field, dict) or not _text(field.get("type")):
+            unknowns.append(f"rollups: {obj} field {index} has no usable type")
+        else:
+            yield field
+
+
 def _rollups(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[str]:
     description = client.describe(req.target_org, req.sobject)
     parents: list[str] = []
-    for field in description.get("fields") or []:
-        if field.get("type") == "reference" and field.get("relationshipName"):
-            for parent in field.get("referenceTo") or []:
+    for field in _fields(description, req.sobject, unknowns):
+        if field["type"] == "reference":
+            targets = field.get("referenceTo")
+            if targets == [] or ("relationshipName" in field and field["relationshipName"] is None):
+                continue                # described without a parent or its name: no roll-up uses it
+            if not _text(field.get("relationshipName")) or not isinstance(targets, list) or not targets:
+                unknowns.append(f"rollups: incomplete reference field on {req.sobject}")
+                continue
+            for parent in targets:
+                if not _api_name(parent):
+                    unknowns.append(f"rollups: unreadable parent for {field['relationshipName']}")
+                    continue
                 if parent not in parents:
                     parents.append(parent)
     out: list[str] = []
@@ -150,8 +207,11 @@ def _rollups(client: SfClient, req: ImpactRequest, unknowns: list[str]) -> list[
             out.append(f"{parent}.* (UNDETERMINED — describe failed)")
             unknowns.append(out[-1])
             continue
-        for field in parent_description.get("fields") or []:
+        for field in _fields(parent_description, parent, unknowns):
             if field.get("type") == "summary":
+                if not _text(field.get("name")):
+                    unknowns.append(f"rollups: unnamed summary on {parent}")
+                    continue
                 out.append(
                     f"{parent}.{field.get('name')} "
                     "(candidate; summarized relationship UNDETERMINED)"
@@ -168,22 +228,28 @@ def _delete_relationships(client: SfClient, req: ImpactRequest) -> dict:
     lookups: list[tuple[str, str]] = []
     restrictions: list[tuple[str, str]] = []
     views: list[str] = []
-    relationships = description.get("childRelationships")
+    unknowns: list[str] = []
+    relationships = description.get("childRelationships") if isinstance(description, dict) else None
     if not isinstance(relationships, list):
         raise Unknown("Object description omitted the child relationships list")
-    for relation in relationships:
+    for index, relation in enumerate(relationships, 1):
         if not isinstance(relation, dict):
-            raise Unknown("Object description has an unreadable child relationship")
+            unknowns.append(f"delete_relationships: unreadable child relationship {index}")
+            continue
         child, field = relation.get("childSObject"), relation.get("field")
-        if not child or not field:
-            raise Unknown("A child relationship has no object or field name")
+        if not _api_name(child) or not _api_name(field):
+            unknowns.append(f"delete_relationships: relationship {index} lacks an object or field name")
+            continue
         if child in _NON_QUERYABLE_VIEWS:
             if child not in views:
                 views.append(child)
             continue
+        if not all(isinstance(relation.get(key), bool) for key in ("cascadeDelete", "restrictedDelete")):
+            unknowns.append(f"delete_relationships: {child}.{field} has unclear delete flags")
+            continue
         pair = (child, field)
-        bucket = cascades if relation.get("cascadeDelete") else (
-            restrictions if relation.get("restrictedDelete") else lookups
+        bucket = cascades if relation["cascadeDelete"] else (
+            restrictions if relation["restrictedDelete"] else lookups
         )
         if pair not in bucket:
             bucket.append(pair)
@@ -191,7 +257,6 @@ def _delete_relationships(client: SfClient, req: ImpactRequest) -> dict:
     parent_query = f"SELECT Id FROM {req.sobject}"
     if req.where:
         parent_query += f" WHERE {req.where}"
-    unknowns: list[str] = []
     queries_used = 0
     budget_exhausted = False
 
@@ -220,7 +285,10 @@ def _delete_relationships(client: SfClient, req: ImpactRequest) -> dict:
                 if count or kind != "lookup-orphan":
                     out.append({"sobject": child, "field": field, "count": count})
             except Unknown as exc:
-                if any(marker in str(exc) for marker in _NOT_A_TABLE):
+                code = exc.code or str(exc).partition(":")[0]
+                unsupported = (exc.unsupported_object.casefold() == child.casefold() if exc.unsupported_object
+                               else code == "INVALID_TYPE_FOR_OPERATION")
+                if child.endswith(("ChangeEvent", "__e")) and unsupported:
                     if child not in views:
                         views.append(child)
                     continue
@@ -268,9 +336,9 @@ def build_impact(client: SfClient, req: ImpactRequest) -> dict:
             unknowns.append(f"{name}: {exc}")
 
     part("scope", _scope)
-    part("triggers", _triggers)
-    part("flows", _flows)
-    part("validation_rules", _validation_rules)
+    part("triggers", _triggers, unknowns)
+    part("flows", _flows, unknowns)
+    part("validation_rules", _validation_rules, unknowns)
     part("workflow_rules", _workflow_rules, unknowns)
     part("rollups", _rollups, unknowns)
     if req.operation == "delete" and report.get("scope") == 0:
@@ -314,7 +382,7 @@ def render_impact(report: dict) -> str:
     ]
     for key in ("triggers", "flows", "validation_rules", "workflow_rules", "rollups"):
         value = report.get(key)
-        if value is None:
+        if value is None or (not value and any(item.startswith(key + ":") for item in report["undetermined"])):
             lines.append(f"  {key:12}: UNDETERMINED")
         elif value:
             lines.append(f"  {key:12}: {len(value)}")

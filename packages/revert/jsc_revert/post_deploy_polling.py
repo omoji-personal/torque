@@ -34,6 +34,7 @@ from __future__ import annotations
 from jsc_common.workspace import state_dir
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import re
@@ -45,8 +46,8 @@ from pathlib import Path
 from typing import Any
 
 from .org_sequence import _lock_exclusive, _unlock
-from . import bundle, manifest as mf
-from .job_outcomes import bulk_outcome, deploy_outcome, package_outcome
+from . import bundle, evidence_json, manifest as mf
+from .job_outcomes import bulk_outcome, deploy_outcome, package_response
 
 # ── Defaults (operator override via env) ─────────────────────────────────────
 DEFAULT_QUEUE_DIR = None
@@ -122,8 +123,15 @@ def enqueue(snapshot_id: str, org_id_short: str, alias: str,
         "status": "pending",
     }
     with _queue_lock(qd):
-        with queue_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        if queue_file.is_symlink():
+            raise ValueError("The polling queue must be a local file.")
+        with open(queue_file, "a+b", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+            separator = b""
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    separator = b"\n"
+            f.write(separator + json.dumps(entry).encode("utf-8") + b"\n")
     return entry["queue_entry_id"]
 
 
@@ -131,7 +139,9 @@ def poll_once(queue_dir: Path | None = None, target_org: str | None = None) -> d
     """Run one pass of the queue, or of one org's entries in it. Returns {polled, completed, failed, deferred}."""
     qd = queue_dir or _queue_dir()
     queue_file = qd / "queue.jsonl"
-    if not queue_file.exists():
+    try:
+        queue_file.lstat()
+    except FileNotFoundError:
         return {"polled": 0, "completed": 0, "partial": 0, "failed": 0, "deferred": 0, "exhausted": 0}
 
     stats = {"polled": 0, "completed": 0, "partial": 0, "failed": 0, "deferred": 0, "exhausted": 0}
@@ -147,33 +157,30 @@ def poll_once(queue_dir: Path | None = None, target_org: str | None = None) -> d
                     or not isinstance(e.get("observation_paths", []), list)
                     or type(e.get("retry_count")) is not int or e["retry_count"] < 0):
                 continue
-            if e.get("status") in _TOMBSTONE_STATUSES or (target_org is not None and e.get("alias") != target_org):
+            if e.get("status") != "pending" or (target_org is not None and e.get("alias") != target_org):
                 continue
             stats["polled"] += 1
             if e["next_poll_at"] > now:
                 stats["deferred"] += 1
                 continue
             outcome = _poll_one(e)
-            if outcome == "complete":
-                e["status"] = "complete"
-                stats["completed"] += 1
-                _update_snapshot_manifest(e, "complete")
-            elif outcome == "applied_partial":
-                e["status"] = "applied_partial"
-                stats["partial"] += 1
-                _update_snapshot_manifest(e, "applied_partial")
-            elif outcome == "failed":
-                e["status"] = "failed"
-                stats["failed"] += 1
-                _update_snapshot_manifest(e, "failed")
+            terminal = {"complete": "completed", "applied_partial": "partial", "failed": "failed"}
+            if outcome in terminal:
+                if _update_snapshot_manifest(e, outcome) is False:
+                    stats["deferred"] += 1
+                    continue
+                e["status"] = outcome
+                stats[terminal[outcome]] += 1
             elif outcome == "deferred":
                 stats["deferred"] += 1
             elif outcome == "pending":
                 e["retry_count"] += 1
                 if e["retry_count"] >= DEFAULT_MAX_RETRIES:
+                    if _update_snapshot_manifest(e, "polling_exhausted") is False:
+                        stats["deferred"] += 1
+                        continue
                     e["status"] = "polling_exhausted"
                     stats["exhausted"] += 1
-                    _update_snapshot_manifest(e, "polling_exhausted")
                 else:
                     delay = _exp_backoff(e["retry_count"])
                     e["next_poll_at"] = _iso_now(offset_s=delay)
@@ -194,22 +201,26 @@ def run_daemon(queue_dir: Path | None = None,
     stop = {"flag": False}
     def _handler(signum, frame):
         stop["flag"] = True
-    signal.signal(signal.SIGINT, _handler)
-    signal.signal(signal.SIGTERM, _handler)
 
-    started = time.monotonic()
-    while not stop["flag"]:
-        stats = poll_once(qd, target_org)
-        if stats["polled"] > 0 or stats["completed"] + stats["failed"] + stats["exhausted"] > 0:
-            print(f"[post-deploy-poll] {stats}", flush=True)
-        if timeout_s and (time.monotonic() - started) > timeout_s:
-            print("[post-deploy-poll] timeout reached, exiting", flush=True)
-            break
-        # Sleep poll_interval_s but wake on signal
-        for _ in range(poll_interval_s):
-            if stop["flag"]:
+    with ExitStack() as handlers:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.signal(number, _handler)
+            handlers.callback(signal.signal, number, signal.SIG_DFL if previous is None else previous)
+
+        deadline = time.monotonic() + timeout_s if timeout_s else None
+        while not stop["flag"]:
+            if deadline is not None and time.monotonic() >= deadline:
+                print("[post-deploy-poll] timeout reached, exiting", flush=True)
                 break
-            time.sleep(1)
+            stats = poll_once(qd, target_org)
+            if stats["polled"] > 0 or stats["completed"] + stats["failed"] + stats["exhausted"] > 0:
+                print(f"[post-deploy-poll] {stats}", flush=True)
+            # Finish an active poll, but never sleep past the deadline or start a late poll.
+            for _ in range(poll_interval_s):
+                wait = 1 if deadline is None else min(1, deadline - time.monotonic())
+                if stop["flag"] or wait <= 0:
+                    break
+                time.sleep(wait)
 
     return 0
 
@@ -222,47 +233,43 @@ def _iso_now(offset_s: int = 0) -> str:
     return (datetime.now(timezone.utc) + timedelta(seconds=offset_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@contextmanager
 def _queue_lock(queue_dir: Path):
     """Context manager for per-queue-dir advisory lock to prevent two daemons racing."""
-    lock_path = queue_dir / ".lock"
-
-    class _LockCtx:
-        def __init__(self, path):
-            self.path = path
-            self.fd = None
-        def __enter__(self):
-            self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-            _lock_exclusive(self.fd)
-            return self
-        def __exit__(self, *a):
-            if self.fd is not None:
-                _unlock(self.fd)
-                os.close(self.fd)
-    return _LockCtx(lock_path)
+    fd = os.open(queue_dir / ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        _lock_exclusive(fd)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
 
 
-def _load_entries(queue_file: Path) -> list[dict]:
+def _load_entries(queue_file: Path) -> list:
     entries = []
-    if not queue_file.exists():
+    if queue_file.is_symlink():
+        raise ValueError("The polling queue must be a local file.")
+    try:
+        stream = queue_file.open("rb")
+    except FileNotFoundError:
         return entries
-    with queue_file.open(encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
+    with stream as f:
+        for number, line in enumerate(f, 1):
+            if not line.strip():
                 continue
             try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue  # skip malformed
+                entries.append(evidence_json.loads(line.decode("utf-8-sig")))
+            except (ValueError, RecursionError):
+                print(f"warning: kept unreadable queue line {number} for review", file=sys.stderr)
+                entries.append(line)
     return entries
 
 
-def _rewrite_queue(queue_file: Path, entries: list[dict]):
-    tmp = queue_file.with_suffix(".jsonl.tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        for e in entries:
-            f.write(json.dumps(e) + "\n")
-    tmp.replace(queue_file)
+def _rewrite_queue(queue_file: Path, entries: list):
+    content = b"".join(e if isinstance(e, bytes) else (json.dumps(e) + "\n").encode("utf-8") for e in entries)
+    bundle.atomic_write_bytes(queue_file, content)
 
 
 def _same_job(left, right) -> bool:
@@ -273,6 +280,8 @@ def _same_job(left, right) -> bool:
 
 def _check_job(entry: dict, saved: dict) -> None:
     """Check the operation and its submitted ID on each read of the manifest."""
+    if "org" in saved and saved["org"].get("alias", entry["alias"]) != entry["alias"]:
+        raise ValueError("Queued org alias differs from the snapshot")
     if "operation_type" in saved:
         kind = saved["operation_type"]
         if kind != entry.get("operation_type", kind):
@@ -314,13 +323,15 @@ def _poll_one(entry: dict) -> str:
         status = saved.get('snapshot_status')
         if status in ('complete', 'failed', 'applied_partial'):
             return status  # The wrapper already finished and may have removed its stage.
-        report_cwd = saved.get('payload', {}).get('report_cwd') or snap_dir
+        report_cwd = saved.get('payload', {}).get('report_cwd', str(snap_dir))
+        if not isinstance(report_cwd, str) or not report_cwd.strip() or "\x00" in report_cwd:
+            return "pending"
 
     def observe(command):
         try:
             proc = tool_launch.run(command, capture_output=True, text=True, encoding="utf-8", errors="strict",
                                   timeout=60, cwd=report_cwd)
-        except (subprocess.TimeoutExpired, FileNotFoundError, UnicodeDecodeError) as exc:
+        except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as exc:
             if isinstance(exc, UnicodeDecodeError):
                 bundle.atomic_write_bytes(snap_dir / ("poll-invalid-utf8-" + uuid.uuid4().hex + ".bin"), exc.object)
             if snap_dir:
@@ -332,12 +343,12 @@ def _poll_one(entry: dict) -> str:
             return None, None
         stdout = proc.stdout
         try:
-            parsed = json.loads(stdout)
+            parsed = evidence_json.loads(stdout)
             result = parsed.get("result") if isinstance(parsed, dict) else None
-            if isinstance(result, dict) and "statusCode" in result and "headers" in result:
+            if isinstance(result, dict) and "headers" in result:
                 parsed = {**parsed, "result": {key: value for key, value in result.items() if key != "headers"}}
                 stdout = json.dumps(parsed)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError):
             parsed = None
         if snap_dir:
             artifact = snap_dir / ("poll-" + uuid.uuid4().hex + ".json")
@@ -351,25 +362,36 @@ def _poll_one(entry: dict) -> str:
         return "pending"
     op_type = entry.get("operation_type", "")
     if op_type.startswith("data_bulk_"):
-        status, job_id = bulk_outcome(data, code, entry.get("job_id"))
+        payload = saved.get("payload")
+        status, job_id = bulk_outcome(data, code, entry.get("job_id"), payload=payload)
+        results_command = ["sf", "data", "bulk", "results",
+                           "--target-org", entry["alias"], "--job-id", job_id, "--json"]
+        results, results_code = data, code
         # Current CLI errors retain JobComplete but omit counts. Results is a
         # read-only lookup; it writes CSVs only inside the located private bundle.
         if status in ("partial", "pending_finalize_required") and job_id and snap_dir:
-            result_data, result_code = observe(["sf", "data", "bulk", "results",
-                "--target-org", entry["alias"], "--job-id", job_id, "--json"])
-            status, _ = bulk_outcome(result_data, result_code, job_id)
+            results, results_code = observe(results_command)
+            status, _ = bulk_outcome(results, results_code, job_id, payload=payload)
             if status in ("partial", "pending_finalize_required"):
                 result_data, result_code = observe(["sf", "api", "request", "rest",
                     f"/services/data/v62.0/jobs/ingest/{job_id}", "--method", "GET",
                     "--target-org", entry["alias"], "--json"])
-                status, _ = bulk_outcome(result_data, result_code, job_id)
+                status, _ = bulk_outcome(result_data, result_code, job_id, payload=payload)
+        if (op_type in ("data_bulk_upsert", "data_bulk_import") and status in ("complete", "applied_partial") and job_id
+                and saved.get("snapshot_status") == "pending_finalize_required"):
+            from .wrappers import data_bulk_upsert as upsert
+            path = snap_dir / "after_success.csv"
+            copied = upsert.copy_results(results, results_code, job_id, path)
+            if not copied and results is data:  # Resume supplied counts alone.
+                copied = upsert.copy_results(*observe(results_command), job_id, path)
+            entry["_copied_results"] = copied
     elif op_type in ("package_install", "package_uninstall"):
         result = data.get("result")
         if not isinstance(result, dict):
             return "pending"
         if any(key in result and not _same_job(result[key], entry["job_id"]) for key in ("Id", "id")):
             return "pending"
-        status = package_outcome(result.get("Status") or result.get("status"), code)
+        _, status = package_response(data, code)
     else:
         status, _ = deploy_outcome(data, code, entry.get("job_id"))
     if status in ("complete", "applied_partial", "failed"):
@@ -388,12 +410,26 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
     Codex-R1-P2-01 closure: update both `post_deploy_polling` block AND the
     top-level `snapshot_status` field when the job reaches a terminal state.
     """
+    from . import org_sequence
+    from contextlib import nullcontext
+    copied = entry.pop("_copied_results", False)
     try:
         snap_dir, m = mf.load_by_id(entry["org_id_short"], entry["alias"],
                                      entry["snapshot_id"])
         _check_job(entry, m)
-    except (FileNotFoundError, ValueError):
-        return
+        org = m.get("org", {}).get("org_id_18")
+        with org_sequence.idle_org(org[:15]) if org else nullcontext():
+            if org and mf.load_by_id(entry["org_id_short"], entry["alias"], entry["snapshot_id"]) != (snap_dir, m):
+                return False  # A discard or wrapper save won the race.
+            return _save_outcome(snap_dir, m, entry, final_status, copied)
+    except org_sequence.LockConflictError:
+        return False
+    except (OSError, ValueError):
+        print("warning: could not match the polling result to a readable snapshot", file=sys.stderr)
+        return False
+
+
+def _save_outcome(snap_dir, m, entry, final_status, copied):
     m.setdefault("post_deploy_polling", {})
     m["post_deploy_polling"].update({
         "queue_entry_id": entry["queue_entry_id"],
@@ -416,10 +452,25 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
         # Only overwrite if the wrapper left it as pending_finalize_required
         if m.get("snapshot_status") == "pending_finalize_required":
             m["snapshot_status"] = new_snapshot_status
-            if (new_snapshot_status == "complete" and m.get("operation_type") == "data_bulk_upsert"
-                    and m["payload"].get("pre_query_status") == "error"):
-                # A finished job cannot supply the missing before-state.
-                m["snapshot_status"] = "partial"
+            if (new_snapshot_status == "complete" and m.get("operation_type") in ("package_install", "package_uninstall")
+                    and m.get("phases", {}).get("post_finalize", {}).get("status") == "deferred"):
+                m.update(snapshot_status="partial", mutation_succeeded=True)
+                m["phases"]["post_finalize"].update(status="partial", error="Request completed after the original inventory check. Verify installed versions in the org.")
+            if (new_snapshot_status == "complete"
+                    and m.get("operation_type") in ("deploy_metadata", "data_bulk_update")
+                    and m.get("phases", {}).get("pre_snapshot", {}).get("status") in ("failed", "partial")):
+                m.update(snapshot_status="partial", mutation_succeeded=True)
+            if (new_snapshot_status in ("complete", "applied_partial")
+                    and m.get("operation_type") in ("data_bulk_upsert", "data_bulk_import")):
+                from .wrappers import data_bulk_import, data_bulk_upsert
+                wrapper = data_bulk_upsert if m["operation_type"] == "data_bulk_upsert" else data_bulk_import
+                problem = wrapper.check_results(m["payload"], snap_dir / "after_success.csv",
+                                                copied, new_snapshot_status == "complete")
+                if problem:
+                    print(f"warning: {problem}", file=sys.stderr)
+                    m.setdefault("phases", {}).setdefault("post_finalize", {}).update(status="partial", error=problem)
+                if new_snapshot_status == "complete" and problem:
+                    m.update(snapshot_status="partial", mutation_succeeded=True)
             if m.get('operation_type') == 'deploy_metadata' and not m.get('payload', {}).get('after_state'):
                 # The wrapper's org lease ended before this observation. A fresh
                 # retrieve cannot establish that no intervening write occurred.
@@ -431,6 +482,7 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
     mf.save(snap_dir, m)
     from . import deploy_stage
     deploy_stage.cleanup(m)
+    return True
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -465,11 +517,14 @@ def main(argv: list[str] | None = None) -> int:
         return run_daemon(qd, poll_interval_s=args.interval, timeout_s=args.timeout, target_org=args.target_org)
     if args.cmd == "show":
         qf = (qd or _queue_dir()) / "queue.jsonl"
-        if not qf.exists():
+        try:
+            qf.lstat()
+        except FileNotFoundError:
             print("(queue empty)")
             return 0
         for e in _load_entries(qf):
-            print(json.dumps(e))
+            if not isinstance(e, bytes):
+                print(json.dumps(e))
         return 0
     return 1
 

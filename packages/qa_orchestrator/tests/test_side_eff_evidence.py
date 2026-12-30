@@ -82,6 +82,35 @@ def test_an_org_with_no_debug_logs_is_manual_required_with_the_next_step(monkeyp
     assert "VERDICT: INCOMPLETE." in text and "FAILURES" not in text
 
 
+def test_qa_children_share_utf8_even_under_a_different_code_page(tmp_path, monkeypatch):
+    from jsc_qa import dispatcher
+
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    monkeypatch.setenv("TORQUE_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("JSC_QA_ADV_PROBE_OUT", str(tmp_path / "output"))
+    source = tmp_path / "Acme.cls"
+    source.write_text("public class Acme {}", encoding="utf-8")
+    adapter = tmp_path / "config" / "acme.py"
+    adapter.parent.mkdir()
+    adapter.touch()
+    monkeypatch.setenv("TORQUE_PARITY_SCRIPT", str(adapter))
+    monkeypatch.setenv("TORQUE_BASELINE_ORG", "beta")
+    calls = []
+
+    def child(cmd, **options):
+        calls.append((options.get("encoding"), options.get("env", os.environ).get("PYTHONIOENCODING")))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(dispatcher.subprocess, "run", child)
+    dispatcher.dispatch_side_eff("acme", "")
+    dispatcher.dispatch_parity("acme", "")
+    dispatcher.dispatch_funct_pl("acme", "smoke_login check")
+    dispatcher.dispatch_multi_prof("acme", "smoke_login check")
+    dispatcher.dispatch_adv_probe("acme", str(source))
+    assert calls == [("utf-8", "utf-8")] * 5
+    assert os.environ["PYTHONIOENCODING"] == "cp1252"
+
+
 def test_a_qa_run_on_an_org_without_debug_logs_is_incomplete_not_failed(tmp_path):
     # The audit's reproduction, end to end: real processes, an org with no ApexLog rows.
     folder = _fake_sf(tmp_path / "bin")

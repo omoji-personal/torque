@@ -65,7 +65,7 @@ def _name_words(text: str, words: dict[str, tuple[str, float]]) -> list[Span]:
     # folding İ produces two characters, one of them a combining mark.
     for match in patterns.own_words(text, (part for part, _ in words.values())):
         value = text[match.start:match.end]
-        part, score = words[value.casefold()]
+        part, score = words[patterns.term_key(value)]
         # "Will" and "May" are names, "will" and "may" are not.
         if value == part or not value.islower():
             found.append(Span(match.start, match.end, "PERSON", score, "repeat"))
@@ -79,7 +79,7 @@ def _repeat(text: str, spans: list[Span], seeds: dict[str, tuple[str, Span]],
     for match in patterns.own_words(text, (value for value, _ in seeds.values())):
         if (match.start, match.end) not in known:
             value = text[match.start:match.end]
-            _, seed = seeds[value.casefold()]
+            _, seed = seeds[patterns.term_key(value)]
             if value in _SMALL or (value.casefold() in _SMALL and seed.score < _SURE_NAME):
                 continue  # one "The" taken for a name does not make every "the" one
             copies.append(Span(match.start, match.end, seed.type, seed.score, "repeat"))
@@ -102,13 +102,13 @@ def find_many(texts: Sequence[str], detectors: Sequence[Detector], words: Iterab
             if span.type not in _REPEATED:
                 continue
             value = text[span.start:span.end]
-            key = value.casefold()
+            key = patterns.term_key(value)
             if key not in seeds or span.score > seeds[key][1].score:
                 seeds[key] = (value, span)
             if span.type == "PERSON" and span.score >= _SURE_NAME:
                 for part in _NAME_WORD.findall(value):
                     if part.casefold() not in _NOT_ALONE and not part.islower():
-                        names[part.casefold()] = (part, span.score)
+                        names[patterns.term_key(part)] = (part, span.score)
     return [_repeat(text, spans, seeds, names) for text, spans in zip(texts, hits)]
 
 

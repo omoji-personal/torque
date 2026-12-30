@@ -119,14 +119,16 @@ async def vf_input_with_fallback(
             await loc.select_option(value=value, timeout=5000)
         else:
             await loc.fill(value, timeout=5000)
+        if await loc.input_value(timeout=5000) != value:
+            raise ValueError("the control did not retain the requested value")
         return StepResult(
             step_name=f"input {locator_str}",
             status="PASS", fidelity="USER_FIDELITY",
             duration_seconds=time.monotonic() - t0,
-            detail=f"set value={value!r} via real UI",
+            detail="set value via real UI",
         )
     except Exception as ui_err:
-        ui_err_msg = f"{type(ui_err).__name__}: {ui_err}"
+        ui_err_msg = type(ui_err).__name__
 
     # Tier 2 — actionFunction (if caller provided JS)
     if action_function_js:
@@ -138,10 +140,10 @@ async def vf_input_with_fallback(
                 step_name=f"input {locator_str}",
                 status="PASS", fidelity="VF_ACTION_FUNCTION",
                 duration_seconds=time.monotonic() - t0,
-                detail=f"set value={value!r} via VF actionFunction (UI tier failed: {ui_err_msg})",
+                detail=f"set value via VF actionFunction (UI tier failed: {ui_err_msg})",
             )
         except Exception as af_err:
-            ui_err_msg = f"{ui_err_msg}; actionFunction also failed: {type(af_err).__name__}: {af_err}"
+            ui_err_msg = f"{ui_err_msg}; actionFunction also failed: {type(af_err).__name__}"
 
     # Tier 3 — Backend Apex (LABEL EXPLICITLY)
     if apex_diagnostic_fn and target_org:
@@ -152,7 +154,7 @@ async def vf_input_with_fallback(
                 status="PASS", fidelity="BACKEND_DIAGNOSTIC",
                 duration_seconds=time.monotonic() - t0,
                 detail=(
-                    f"set value={value!r} via Apex diagnostic — "
+                    f"set value via Apex diagnostic — "
                     f"NOT a browser PASS, only backend coverage. UI failed: {ui_err_msg}"
                 ),
             )
@@ -161,7 +163,7 @@ async def vf_input_with_fallback(
                 step_name=f"input {locator_str}",
                 status="FAIL", fidelity="USER_FIDELITY",
                 duration_seconds=time.monotonic() - t0,
-                detail=f"all 3 tiers failed. UI: {ui_err_msg}; Apex: {type(apex_err).__name__}: {apex_err}",
+                detail=f"all 3 tiers failed. UI: {ui_err_msg}; Apex: {type(apex_err).__name__}",
             )
 
     return StepResult(
@@ -206,9 +208,9 @@ async def set_cascading_picklist(
         if (await parent_loc.input_value(timeout=5000) != parent_value
                 or await child_loc.input_value(timeout=5000) != child_value):
             return False, "the selected picklist values did not match the requested values"
-        return True, f"parent={parent_value}, child={child_value}"
+        return True, "Parent and child selections verified"
     except Exception as e:
-        return False, f"cascading picklist failed: {e}"
+        return False, f"cascading picklist failed: {type(e).__name__}"
 
 
 # ── Run a single flow + variation ─────────────────────────────────────────
@@ -218,6 +220,7 @@ async def run_flow_variation(
     flow, variation, target_org: str, run_dir: Path,
     test_user: dict | None = None, headed: bool = False,
     sf_client=None, values: dict | None = None, runid: str | None = None,
+    expected_org_id: str | None = None,
 ) -> "FlowResult":
     """Execute only in the requested browser identity and report restoration."""
     from .diagnostics import exception_detail, redact
@@ -249,6 +252,8 @@ async def run_flow_variation(
         # is launched and sent to it (it is valid once, for about a minute).
         try:
             admin_auth = auth.get_admin_auth(sf, target_org)
+            if expected_org_id and admin_auth.org_id_18[:15] != expected_org_id[:15]:
+                raise auth.AuthError("The org changed since it was selected. No flow was executed.")
         except Exception as exc:
             result.overall_status = "FAIL"
             result.error = "Authentication failed: " + exception_detail(exc)
@@ -323,8 +328,8 @@ async def run_flow_variation(
 async def _verify_org_by_username(page, identity: dict, admin_auth, user_id: str, *, strict: bool) -> None:
     """Before Login As, read the page user's Username in the page and compare it with the
     username sf resolves for the alias. Usernames are globally unique, so a match proves
-    the org and the user. A mismatch or an unreadable username stops a connected
-    (guarded) run; elsewhere (a15 behavior) it is recorded, never as a match."""
+    the org and the user. A mismatch stops any run. An unreadable username also stops
+    a connected (guarded) run."""
     expected = getattr(admin_auth, "username", "") or ""
     try:
         if not expected:
@@ -338,9 +343,7 @@ async def _verify_org_by_username(page, identity: dict, admin_auth, user_id: str
     identity["observed_username"] = observed
     if observed.casefold() != expected.casefold():
         identity["org_status"] = "MISMATCH"
-        if strict:
-            raise auth.AuthError("The browser's user is not the org alias's user; flow was not executed")
-        return
+        raise auth.AuthError("The browser's user is not the org alias's user; flow was not executed")
     identity.update(org_status="MATCHED", observed_org_id_18=admin_auth.org_id_18, org_verified_by="username")
 
 

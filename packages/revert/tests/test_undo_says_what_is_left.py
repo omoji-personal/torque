@@ -24,6 +24,7 @@ def world(tmp_path, monkeypatch):
 
     def record(target, sobject, record_id):
         """The record in the org: as the update left it, plus what someone changed since (state.now)."""
+        assert (target, sobject, record_id) == ("synthetic", "Account", "001000000000001AAA")
         state.reads += 1
         if state.now is None:
             return None
@@ -66,6 +67,31 @@ def test_an_undo_with_nothing_left_over_succeeds(world, capsys, before, after):
 def test_a_failed_undo_keeps_its_own_exit_code(world):
     world.returncode = 20
     assert world.undo(snapshot({"Name": "Old"}, {"Name": "New"})) == 20
+
+
+def test_changed_snapshot_stops_undo(world, tmp_path, monkeypatch, capsys):
+    original = snapshot({"Name": "Old"}, {"Name": "New"})
+    revised = snapshot({"Name": "Other"}, {"Name": "New"})
+    versions = iter([original, revised])
+    monkeypatch.setattr(revert_executor.mf, "load_by_id", lambda *args: (tmp_path, next(versions)))
+    assert world.undo(original) == revert_executor.EXIT_STALE_BLOCKED
+    assert "snapshot changed" in capsys.readouterr().err
+    assert not world.commands
+
+
+@pytest.mark.parametrize("status", [-2, -15, 130, 143, 0xC000013A, -1073741510, None])
+def test_interrupted_recovery_needs_inspection(world, capsys, monkeypatch, status):
+    if status is None:
+        def interrupted(*args, **kwargs):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(revert_executor.subprocess, "run", interrupted)
+    world.returncode = status
+    try:
+        result = world.undo(snapshot({"Name": "Old"}, {"Name": "New"}))
+    except KeyboardInterrupt:
+        pytest.fail("the recovery command did not explain the interrupted write")
+    assert result == revert_executor.EXIT_POST_FINALIZE_FAILED
+    assert "inspect the target before retrying" in capsys.readouterr().err.lower()
 
 
 UNWRITABLE = [{"Opt_In__c": "True", "Phone": "1"}, {"Opt_In__c": '{"a":1}', "Phone": "1"}, {"Opt_In__c": "O'Brien", "Phone": "1"}]
@@ -180,3 +206,278 @@ def test_a_field_that_already_holds_its_old_value_is_not_in_the_way(world, now):
     """Put back by hand, or by an undo whose answer was lost."""
     world.now = now
     assert world.undo(snapshot(*UPDATED)) == 21 and len(world.commands) == 1
+
+
+def test_missing_after_field_is_named_in_preview_and_undo(world, capsys):
+    snap = snapshot({"Phone": "123", "Name": "Acme"}, {"Name": "Beta"})
+    world.now = {"Phone": None, "Name": "Later"}
+    world.preview(snap)
+    text = capsys.readouterr().out
+    assert "Phone" in text and "after" in text.lower() and "Changed since" in text
+    assert world.undo(snap) == 50 and not world.commands
+    warning = capsys.readouterr().err
+    assert "Phone" in warning and "Name" in warning and "123" not in warning
+    assert world.undo(snap, force=True) == 0 and len(world.commands) == 1
+
+
+def test_unknown_after_field_does_not_count_as_a_known_blank(world, capsys):
+    world.now = {"Phone": None}
+    assert world.undo(snapshot({"Phone": "123"}, {})) == 50 and not world.commands
+    assert "Phone" in capsys.readouterr().err
+    assert world.undo(snapshot({"Phone": "123"}, {"phone": None})) == 0
+
+
+@pytest.mark.parametrize("current", [{}, None])
+def test_missing_after_field_is_named_even_when_the_current_read_fails(world, capsys, current):
+    world.now = current
+    assert world.undo(snapshot({"Phone": "123"}, {}), force=True) == 50 and not world.commands
+    message = capsys.readouterr().err
+    assert "Phone" in message and "after" in message and "123" not in message
+
+
+def test_undo_keeps_private_values_in_the_child_command(world, capsys):
+    snap = snapshot({"Name": "Acme confidential"}, {"Name": "Beta"})
+    snap["invoking_intent"] = {"reason": "Acme confidential reason"}
+    world.preview(snap)
+    world.snap = snap
+    assert revert_executor.execute_revert(snap["snapshot_id"], "synthetic", reason="Acme confidential reason") == 0
+    output = capsys.readouterr()
+    assert "Acme confidential" not in output.out + output.err
+    command, = world.commands
+    assert command[command.index("--values") + 1] == "Name='Acme confidential'"
+    assert command[command.index("--invoking-intent") + 1] == "Acme confidential reason"
+
+
+def test_undo_timeout_keeps_partial_output_private(world, monkeypatch, capsys):
+    import subprocess
+
+    def interrupted(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, 1, output=b"acme private", stderr=b"beta private")
+
+    monkeypatch.setattr(revert_executor.subprocess, "run", interrupted)
+    assert world.undo(snapshot({"Name": "Old"}, {"Name": "New"})) != 0
+    message = capsys.readouterr().err
+    assert "acme private" not in message and "beta private" not in message
+    assert "partial stdout" not in message and "partial stderr" not in message and "before retrying" in message
+
+
+def test_corrupt_after_row_cannot_start_an_undo(world):
+    snap = snapshot({"Name": "Acme", "Phone": None})
+    snap["payload"]["after_row"] = ["unreadable"]
+    assert world.undo(snap, force=True) != 0
+    assert world.commands == []
+
+
+def test_undo_cannot_overtake_a_discard_before_it_gets_the_lease(world, monkeypatch, tmp_path):
+    snap = snapshot({"Name": "Acme"}, {"Name": "Beta"})
+    reads = iter([snap, dict(snap, snapshot_status="abandoned")])
+    monkeypatch.setattr(rp.mf, "load_by_id", lambda *_: (tmp_path, next(reads)))
+    assert world.undo(snap) != 0
+    assert not world.commands
+
+
+def test_a_relabelled_update_cannot_be_undone_with_delete(world):
+    snap = dict(snapshot({"Name": "Acme"}, {"Name": "Beta"}), operation_type="data_record_create")
+    assert world.undo(snap, force=True) != 0
+    assert not world.commands
+
+
+def test_a_boolean_in_a_damaged_after_row_does_not_hide_a_later_number(world):
+    world.now = {"Count__c": 1}
+    assert world.undo(snapshot({"Count__c": 2}, {"Count__c": True})) == 50
+    assert not world.commands
+
+
+@pytest.mark.parametrize("side", ["after", "live"])
+def test_ambiguous_field_case_blocks_a_write(world, side):
+    state = snapshot({"Name": "before"}, {"Name": "acme"})
+    if side == "after":
+        state["payload"]["after_row"]["name"] = "beta"
+    else:
+        world.now = {"Name": "beta", "name": "acme"}
+    assert world.undo(state, force=True) in (50, 51)
+    assert not world.commands
+
+
+STAMP = {"SystemModstamp": "2026-01-02T03:04:06.000+0000"}     # every record an org returns has one
+
+
+def created_snapshot(after):
+    snap = dict(snapshot({}, after), operation_type="data_record_create")
+    snap["payload"]["before_row"] = None
+    return snap
+
+
+def test_undo_of_creation_checks_for_later_edits_before_deleting(world, capsys):
+    snap = created_snapshot({"Name": "Acme", "Note__c": None, **STAMP})
+    world.now = {"Note__c": "private beta"}
+    assert world.preview(snap) == 0
+    preview = capsys.readouterr().out
+    assert world.undo(snap) == 50
+    assert "--force" in preview and "changed since creation" in preview and "private beta" not in preview
+    error = capsys.readouterr().err
+    assert not world.commands and "changed since creation" in error and "private beta" not in error
+    assert world.undo(snap, force=True) == 0
+    assert len(world.commands) == 1 and "delete" in world.commands[0]
+
+
+def test_undo_of_creation_accepts_an_unchanged_record(world):
+    snap = created_snapshot({"Name": "Acme", **STAMP, "attributes": {"type": "Account"}})
+    world.now = {"attributes": {"type": "Account", "url": "https://example.com"}}
+    assert world.undo(snap) == 0
+    assert len(world.commands) == 1 and world.reads == 1
+
+
+@pytest.mark.parametrize("after", [None, {}])
+def test_creation_saved_with_just_an_id_requires_review_before_deletion(world, after):
+    snap = created_snapshot(after)
+    assert world.undo(snap) == 50
+    assert not world.commands
+    assert world.undo(snap, force=True) == 0
+    assert len(world.commands) == 1
+
+
+@pytest.mark.parametrize("after", [None, {"Name": "Acme"}])
+def test_undo_of_creation_stops_if_the_live_record_is_unknown(world, after):
+    world.now = None
+    assert world.undo(created_snapshot(after), force=True) == 50
+    assert not world.commands
+
+
+def test_creation_recovery_names_the_saved_id():
+    advice = rc.effective_capabilities(created_snapshot({"Name": "Acme"}))["manual_recovery_path"]
+    assert "payload.record_id" in advice and "payload.records.created" not in advice
+
+
+@pytest.mark.parametrize("operation,key", [("org_assign_permset", "created_psa_ids"),
+                                           ("org_assign_permsetlicense", "created_psl_ids")])
+def test_manual_assignment_recovery_targets_the_original_org(operation, key):
+    advice = rc.compute_revertibility(operation, {key: ["0Pa000000000001"]})["manual_recovery_path"]
+    assert "--target-org" in advice and key in advice
+
+
+@pytest.mark.parametrize("mode,before,command", [
+    ("soft", None, ""), ("soft", {}, ""), ("unknown", {"Name": "Acme"}, ""),
+    (None, {"Name": "Acme"}, ""), ("soft", {"Name": "Acme"}, "data delete --use-tooling-api"),
+])
+def test_loaded_delete_without_an_undelete_plan_does_not_promise_one(mode, before, command, tmp_path):
+    snap = dict(snapshot({}, delete_mode=mode), operation_type="data_record_delete", wrapper_command=command)
+    snap["payload"]["before_row"] = before
+    assert rp.build_revert_command(snap, tmp_path) is None
+    caps = rc.effective_capabilities(snap)
+    assert caps["automatic_revertible"] is False
+    assert "created records" not in caps["manual_recovery_path"]
+
+
+@pytest.mark.parametrize("stamp", [STAMP, {}])
+def test_incomplete_create_readback_cannot_rule_out_later_edits(world, capsys, stamp):
+    snap = created_snapshot({"Name": "Acme", **stamp})
+    snap["payload"]["after_row_capture_status"] = "not_captured"
+    assert world.undo(snap) == 50
+    assert "saved row after creation has no reliable modification reference" in capsys.readouterr().err
+    assert not world.commands
+
+
+def test_creation_undo_checks_newly_populated_fields(world, capsys):
+    world.now = {"Note__c": "private beta"}
+    assert world.undo(created_snapshot({"Name": "Acme", **STAMP})) == 50
+    error = capsys.readouterr().err
+    assert not world.commands and "changed since creation" in error and "private beta" not in error
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_preview_keeps_a_damaged_recovery_flag_private(world, capsys, broken):
+    snap = snapshot({"Name": "Acme"}, {"Name": "Beta"})
+    snap["revert_capabilities"] = {"automatic_revertible": "acme private note"}
+    if broken:
+        snap["operation_type"] = "deploy_metadata"
+        snap["payload"] = {"files": [{"before_state": "absent", "fullName": None}]}
+    assert world.preview(snap) == 0
+    output = capsys.readouterr().out
+    assert "acme private note" not in output
+    assert "predates" not in output and "recomputed" in output
+    assert "acme private note" not in str(rc.effective_capabilities(snap))
+
+
+@pytest.mark.parametrize("flag", [True, False, "best-effort"])
+def test_preview_can_still_show_recognized_old_capabilities(world, capsys, flag):
+    snap = snapshot({"Name": "Acme"}, {"Name": "Beta"})
+    snap["revert_capabilities"] = {"automatic_revertible": flag}
+    assert world.preview(snap) == 0
+    output = capsys.readouterr().out
+    assert ("stored: " + str(flag) in output) is (flag is not True)
+
+
+def test_recovery_advice_does_not_repeat_a_private_evaluation_error(monkeypatch):
+    def unreadable(*args):
+        raise ValueError("acme private note")
+
+    monkeypatch.setattr(rc, "compute_revertibility", unreadable)
+    advice = rc.effective_capabilities(snapshot({"Name": "Acme"}))
+    assert advice["automatic_revertible"] is False
+    assert "ValueError" in advice["manual_recovery_path"]
+    assert "acme private note" not in str(advice)
+
+
+@pytest.mark.parametrize("reply", [
+    '{"result":{"success":true,"id":"001000000000002"}}',
+    '{"result":{"success":false,"id":"001000000000001"}}',
+    '{"result":{"success":"false","id":"001000000000001"}}',
+    '{"status":1,"result":{"id":"001000000000001"}}',
+    '{"result":{"id":"001000000000002","id":"001000000000001"}}',
+    '{"result":{"id":"001000000000001","errors":["acme private"]}}',
+    'acme private',
+])
+def test_undo_checks_the_creation_reply_even_after_an_interruption(tmp_path, world, capsys, reply):
+    (tmp_path / "underlying-result.json").write_text(reply, encoding="utf-8")
+    snap = created_snapshot(None)
+    assert world.undo(snap, force=True) != 0
+    assert not world.commands
+    world.preview(snap)
+    output = capsys.readouterr()
+    assert "To undo:" not in output.out and "acme private" not in output.out + output.err
+    assert "underlying-result.json" in output.out + output.err
+
+
+@pytest.mark.parametrize("returned", ["001000000000001", "001000000000001AAA"])
+def test_a_matching_old_creation_result_is_still_usable(tmp_path, world, returned):
+    import json
+    (tmp_path / "underlying-result.json").write_text(json.dumps({"result": {"id": returned}}), encoding="utf-8")
+    assert world.undo(created_snapshot({"Name": "Acme", **STAMP})) == 0
+    assert len(world.commands) == 1
+
+
+def test_creation_result_is_checked_again_after_reading_the_record(tmp_path, world, monkeypatch, capsys):
+    path = tmp_path / "underlying-result.json"
+    path.write_text('{"result":{"id":"001000000000001"}}', encoding="utf-8")
+
+    def another_window(target, sobject, record_id):
+        assert (target, sobject, record_id) == ("synthetic", "Account", "001000000000001AAA")
+        path.write_text('{"result":{"id":"001000000000002"}}', encoding="utf-8")
+        return {"Id": "001000000000001AAA", "Name": "Acme", **STAMP}
+
+    monkeypatch.setattr("jsc_revert.wrappers.data_update._query_record", another_window)
+    assert world.undo(created_snapshot({"Name": "Acme", **STAMP})) == revert_executor.EXIT_STALE_BLOCKED
+    assert "Check underlying-result.json again" in capsys.readouterr().err
+    assert not world.commands
+
+
+def test_undo_of_creation_respects_the_original_object(world):
+    snap = created_snapshot(None)
+    snap["wrapper_command"] = "jsc data create -o acme --sobject Contact --values 'Name=Acme'"
+    assert world.undo(snap, force=True) != 0
+    assert not world.commands
+
+
+def test_creation_preview_does_not_promise_an_undo_with_an_unconfirmed_target(tmp_path, world, capsys):
+    (tmp_path / "underlying-result.json").write_text('{"result":{"id":"001000000000002"}}', encoding="utf-8")
+    assert world.preview(created_snapshot(None)) == 0
+    output = capsys.readouterr().out
+    assert "automatic_revertible:  False" in output and "underlying-result.json" in output
+
+
+def test_missing_recorded_creation_reply_blocks_a_delete(tmp_path, world):
+    snap = created_snapshot({"Name": "Acme"})
+    snap["phases"] = {"underlying_command": {"raw_artifact_paths": ["acme/underlying-result.json"]}}
+    assert world.undo(snap, force=True) != 0
+    assert not world.commands

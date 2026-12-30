@@ -31,6 +31,7 @@ import json
 import sys
 from pathlib import Path
 
+from jsc_common.console import print_text
 from . import intent_marker
 from . import org_detect
 
@@ -59,7 +60,6 @@ def cmd_revert_token_grant(args: argparse.Namespace) -> int:
     print(f"Token minted at: {path}")
     print(f"  operation_type: {args.operation_type}")
     print(f"  org_id_18:      {org.org_id_18} ({org.alias})")
-    print(f"  reason:         {args.reason}")
     minutes = intent_marker.MAX_TTL_BY_OP_TYPE[args.operation_type] // 60 if args.expires_in is None else args.expires_in
     print(f"  expires:        {minutes} minutes from now")
     if not cmd_to_fingerprint:
@@ -196,19 +196,35 @@ def cmd_revert_show(args: argparse.Namespace) -> int:
     if org is None:
         print(org_detect.unresolved(args.org), file=sys.stderr)
         return 1
-    snaps = manifest.list_snapshots(org.org_id_short, org.alias, limit=args.limit)
+    unreadable = []
+    snaps = manifest.list_snapshots(org.org_id_short, org.alias, limit=args.limit, unreadable=unreadable)
+    if unreadable:
+        print(f"warning: {len(unreadable)} unreadable snapshot(s). Check {unreadable[0]}", file=sys.stderr)
+        if not snaps:
+            return 1
     if not snaps:
-        print(f"No snapshots for {args.org} ({org.org_id_18}).")
+        print_text(f"No snapshots for {args.org} ({org.org_id_18}).")
         return 0
-    print(f"Snapshots for {args.org} ({org.org_id_18}) — newest first:\n")
+    print_text(f"Snapshots for {args.org} ({org.org_id_18}) — newest first:\n")
     for snap_dir, m in snaps:
         # Re-derived, like preview and exec — a listing that shows ✓ for a
         # snapshot the executor will refuse is worse than showing nothing.
         from . import revert_capabilities as _rcap
-        revert_status = "✓" if _rcap.effective_capabilities(m).get("automatic_revertible") is True else "?"
-        print(f"  [{m.get('snapshot_status') or '?':24}] {m['snapshot_id']}  "
-              f"op={m['operation_type']:22} captured={m.get('captured_at') or '?'}  "
-              f"auto-revert={revert_status}")
+        capabilities = _rcap.effective_capabilities(m)
+        ready = capabilities.get("automatic_revertible") is True
+        if ready and m["operation_type"] == "deploy_metadata":
+            from .metadata_scope import recovery_files
+            from .stale_detector import validated_baseline
+            try:
+                ready = bool(validated_baseline(m) and recovery_files(m["payload"], snap_dir))
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                ready = False
+        revert_status = "✓" if ready else "?"
+        print_text(f"  [{m.get('snapshot_status') or '?':24}] {m['snapshot_id']}  "
+                   f"op={m['operation_type']:22} captured={m.get('captured_at') or '?'}  "
+                   f"auto-revert={revert_status}")
+        if capabilities.get("manual_recovery_path") and _rcap.has_absent_metadata(m):
+            print_text(f"    {capabilities['manual_recovery_path']}")
     return 0
 
 
@@ -228,18 +244,19 @@ def cmd_revert(args: argparse.Namespace) -> int:
 
 
 def cmd_revert_discard(args: argparse.Namespace) -> int:
-    from . import manifest
+    from . import manifest, org_sequence
     org = org_detect.resolve_org(args.org)
     if org is None:
         print(org_detect.unresolved(args.org), file=sys.stderr)
         return 1
     try:
-        snap_dir, m = manifest.load_by_id(org.org_id_short, org.alias, args.snapshot_id)
-    except (FileNotFoundError, ValueError) as e:
+        with org_sequence.idle_org(org.org_id_short):
+            snap_dir, m = manifest.load_by_id(org.org_id_short, org.alias, args.snapshot_id)
+            m["snapshot_status"] = "abandoned"
+            manifest.save(snap_dir, m)
+    except (FileNotFoundError, ValueError, org_sequence.LockConflictError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    m["snapshot_status"] = "abandoned"
-    manifest.save(snap_dir, m)
     print(f"Snapshot {args.snapshot_id} marked abandoned.")
     return 0
 
@@ -256,7 +273,8 @@ def _add_revert_chain_args(p: argparse.ArgumentParser, default_operation_type: s
     """
     p.add_argument("--parent-snapshot-id", default=None, help="for revert chains (forensic)")
     p.add_argument("--invoking-intent", default=None, help="reason for this op")
-    p.add_argument("--operation-type", default=default_operation_type, help="for revert chains")
+    p.add_argument("--operation-type", default=default_operation_type, choices=(default_operation_type, "revert"),
+                   help="for revert chains")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -304,7 +322,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--dry-run", action="store_true")
     d.add_argument("--parent-snapshot-id", default=None, help="for revert chains (forensic)")
     d.add_argument("--invoking-intent", default=None, help="reason for this op")
-    d.add_argument("--operation-type", default="deploy_metadata", help="for revert chains")
+    d.add_argument("--operation-type", default="deploy_metadata", choices=("deploy_metadata", "revert"),
+                   metavar="OPERATION_TYPE", help="for revert chains")
     d.set_defaults(func=cmd_deploy)
 
     # ── apex run ──────────────────────────────────────────────────────────
@@ -577,6 +596,10 @@ def main(argv: list[str] | None = None) -> int:
         return 40
     except IncompleteSubprocessOutput as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 30
+    except (OSError, ValueError) as exc:
+        print(f"error: could not finish the operation ({type(exc).__name__}). Check the input, "
+              "snapshot folder and target org before retrying a write.", file=sys.stderr)
         return 30
 
 

@@ -159,14 +159,27 @@ def test_force_is_explicit_and_no_hidden_files_remain(tmp_path):
     assert len(list(out.iterdir())) == 2
 
 
+def test_draft_directory_must_be_direct(tmp_path):
+    target = make_source(tmp_path)
+    drafts, linked = tmp_path / "drafts", tmp_path / "linked"
+    drafts.mkdir()
+    try:
+        linked.symlink_to(drafts, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("links unavailable")
+    with pytest.raises(ValueError, match="Choose a direct draft directory"):
+        write_test_class(target, linked)
+    assert not list(drafts.iterdir())
+
+
 @pytest.mark.parametrize("force", [False, True])
-def test_output_symlink_never_overwrites_target(tmp_path, force):
+def test_output_symlink_never_overwrites_target(tmp_path, force, make_link):
     target = make_source(tmp_path)
     retained = tmp_path / "retained.txt"
     retained.write_text("do not overwrite", encoding="utf-8")
     output = tmp_path / "out"
     output.mkdir()
-    (output / "ExampleAdversarialTest.cls").symlink_to(retained)
+    make_link(output / "ExampleAdversarialTest.cls", retained)
     with pytest.raises(ValueError, match="regular file"):
         write_test_class(target, output, force=force)
     assert retained.read_text(encoding="utf-8") == "do not overwrite"

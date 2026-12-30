@@ -25,11 +25,11 @@ OTHER_PSA = "0Pa000000000002AAA"
     ({"successes": [{"value": {"id": PSA}}]}, 0, [PSA], "captured", "complete", 0),
     ([{"id": PSA}, {"id": PSA}, {"value": {"id": OTHER_PSA}}], 0, [PSA, OTHER_PSA], "captured", "complete", 0),
     ({"successes": [{"id": PSA}, {"value": "Synthetic_Access"}]}, 0, [PSA], "partial", "complete", 0),
-    ({"successes": [{"id": "005000000000001AAA"}, {"value": None}, "unexpected-row"]}, 0, [], "not_returned", "complete", 0),
+    ({"successes": [{"id": "005000000000001AAA"}, {"value": None}, "unexpected-row"]}, 0, [], "not_returned", "partial", 30),
     ({"successes": [{"id": PSA}], "failures": [{"message": "synthetic denial"}]}, 68, [PSA], "captured", "applied_partial", 21),
     ({"successes": [], "failures": [{"message": "synthetic denial"}]}, 1, [], "not_returned", "failed", 20),
     ([{"id": PSA, "success": False, "errors": ["synthetic denial"]}], 1, [], "not_returned", "failed", 20),
-    (None, 0, [], "unrecognized_response", "complete", 0),
+    (None, 0, [], "unrecognized_response", "partial", 30),
     ("unexpected-result", 1, [], "unrecognized_response", "failed", 20),
 ])
 def test_assignment_response_saved_without_shape_crash(tmp_path, monkeypatch, capsys,

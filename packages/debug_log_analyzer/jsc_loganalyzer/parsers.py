@@ -88,19 +88,22 @@ def parse_unhandled_exception(log: str, lines: list[str]) -> list[Finding]:
     findings: list[Finding] = []
     seen: set[str] = set()
     for event in _events(lines):
+        if event.name in ("EXECUTION_STARTED", "EXECUTION_FINISHED"):
+            seen.clear()
         if event.name != "FATAL_ERROR":
             continue
         error = event.fields.strip()
         if error in seen:
             continue
         seen.add(error)
+        kind = re.match(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Exception\b", error)
         findings.append(
             Finding(
                 category="unhandled-exception",
                 severity=1,
-                message=f"Unhandled exception ended the transaction: {error[:150]}",
+                message="Unhandled exception ended the transaction" + (f": {kind[0]}" if kind else ""),
                 line=event.line + 1,
-                context=lines[event.line][:200],
+                context=f"FATAL_ERROR at log line {event.line + 1}",
             )
         )
     return findings
@@ -172,7 +175,7 @@ def parse_governor_asymptotic(log: str, lines: list[str]) -> list[Finding]:
                     severity=sev,
                     message=f"{kind}: {used}/{limit} ({pct:.0f}%)",
                     line=i + 1,
-                    context=line.strip()[:200],
+                    context=m.group(0)[:200],
                 )
             )
     return findings
@@ -182,14 +185,14 @@ def parse_missing_callout_response(log: str, lines: list[str]) -> list[Finding]:
     """For every CALLOUT_REQUEST, expect a CALLOUT_RESPONSE within ~50 subsequent lines."""
     findings: list[Finding] = []
     events = _events(lines)
-    responses = iter(e.line for e in events if e.name == "CALLOUT_RESPONSE")
+    responses = iter(e for e in events if e.name in ("CALLOUT_RESPONSE", "EXECUTION_STARTED", "EXECUTION_FINISHED"))
     response = next(responses, None)
     for event in events:
         if event.name != "CALLOUT_REQUEST":
             continue
-        while response is not None and response <= event.line:
+        while response is not None and response.line <= event.line:
             response = next(responses, None)
-        if response is not None and response <= event.line + 50:
+        if response is not None and response.name == "CALLOUT_RESPONSE" and response.line <= event.line + 50:
             response = next(responses, None)
         else:
             findings.append(
@@ -198,7 +201,7 @@ def parse_missing_callout_response(log: str, lines: list[str]) -> list[Finding]:
                     severity=1,
                     message="CALLOUT_REQUEST with no CALLOUT_RESPONSE in next 50 lines",
                     line=event.line + 1,
-                    context=lines[event.line][:200],
+                    context=f"CALLOUT_REQUEST at log line {event.line + 1}",
                 )
             )
     return findings
@@ -216,6 +219,8 @@ def parse_trigger_recursion(log: str, lines: list[str]) -> list[Finding]:
     running: dict[tuple[str, str], int] = {}
     deepest: dict[tuple[str, str], tuple[int, int]] = {}  # (depth, index of the line)
     for record in _events(lines):
+        if record.name in ("EXECUTION_STARTED", "EXECUTION_FINISHED"):
+            running.clear()
         unit = _trigger_unit(record)
         if unit is None:
             continue
@@ -237,7 +242,7 @@ def parse_trigger_recursion(log: str, lines: list[str]) -> list[Finding]:
         findings.append(Finding(category="trigger-recursion-deep", severity=severity,
                                 message=f"Trigger {trigger} ({event}) re-entered itself while still running, "
                                         f"{depth} levels deep{suffix}",
-                                line=i + 1, context=lines[i][:200]))
+                                line=i + 1, context=f"CODE_UNIT_STARTED at log line {i + 1}"))
     return findings
 
 
@@ -255,7 +260,11 @@ def parse_vr_inside_trigger(log: str, lines: list[str]) -> list[Finding]:
     running: list[str] = []
     rule = ""
     for record in _events(lines):
+        if record.name in ("EXECUTION_STARTED", "EXECUTION_FINISHED"):
+            running.clear()
         unit = _trigger_unit(record)
+        if record.name in ("EXECUTION_STARTED", "EXECUTION_FINISHED", "CODE_UNIT_STARTED", "CODE_UNIT_FINISHED"):
+            rule = ""
         if unit is not None:
             edge, trigger, event = unit
             label = f"{trigger} ({event})"
@@ -263,6 +272,8 @@ def parse_vr_inside_trigger(log: str, lines: list[str]) -> list[Finding]:
                 running.append(label)
             elif label in running:
                 del running[len(running) - 1 - running[::-1].index(label)]
+        elif record.name in ("VALIDATION_PASS", "VALIDATION_ERROR"):
+            rule = ""
         elif record.name == "VALIDATION_RULE":
             rule = record.fields.rstrip().rsplit("|", 1)[-1]
         elif record.name == "VALIDATION_FAIL" and running:
@@ -273,9 +284,11 @@ def parse_vr_inside_trigger(log: str, lines: list[str]) -> list[Finding]:
                     message=f"Validation rule {rule or '(unnamed)'} rejected DML from trigger {running[-1]} "
                             "(data quality issue upstream)",
                     line=record.line + 1,
-                    context=lines[record.line][:200],
+                    context=f"VALIDATION_FAIL at log line {record.line + 1}",
                 )
             )
+        if record.name == "VALIDATION_FAIL":
+            rule = ""
     return findings
 
 
@@ -316,7 +329,7 @@ def parse_unbounded_soql(log: str, lines: list[str]) -> list[Finding]:
                     severity=2,
                     message="SOQL with no WHERE and no LIMIT — latent governor-limit blast at scale",
                     line=event.line + 1,
-                    context=full_query[:200],
+                    context=re.sub(r"'(?:\\.|[^'\\])*'|'.*$", "'…'", full_query)[:200],
                 )
             )
     return findings
@@ -332,7 +345,7 @@ PARSERS = [
 ]
 
 
-def run_all_parsers(log: str) -> list[Finding]:
+def run_all_parsers(log: str, *, failed: list[str] | None = None) -> list[Finding]:
     """Run every parser; return aggregated findings."""
     lines = log.splitlines()
     findings: list[Finding] = []
@@ -340,5 +353,6 @@ def run_all_parsers(log: str) -> list[Finding]:
         try:
             findings.extend(parser(log, lines))
         except Exception:  # noqa: BLE001 — parsers must not crash the analyzer
-            continue
+            if failed is not None:
+                failed.append(parser.__name__)
     return findings

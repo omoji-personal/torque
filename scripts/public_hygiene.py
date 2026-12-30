@@ -92,7 +92,7 @@ def distribution_text(path: Path):
 
 
 def denylist_patterns(path: Path):
-    terms = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+    terms = [line.strip() for line in path.read_text(encoding="utf-8-sig").splitlines()
              if line.strip() and not line.lstrip().startswith("#")]
     if not terms:
         raise ValueError("Private denylist contains no terms")

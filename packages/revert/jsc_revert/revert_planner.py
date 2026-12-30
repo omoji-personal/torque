@@ -10,9 +10,10 @@ import shutil
 import sys
 from pathlib import Path
 
+from jsc_common.console import print_text
 from . import manifest as mf, org_detect, revert_capabilities, stale_detector
-from .update_fields import restore_assignments, selected_before_values
-from .metadata_scope import MetadataScopeError, recovery_files
+from .update_fields import record_target_matches, restore_assignments, selected_before_values
+from .metadata_scope import MetadataScopeError, failed_retrieve, recovery_files
 
 
 def preview(snapshot_id: str, target_org: str) -> int:
@@ -35,11 +36,12 @@ def preview(snapshot_id: str, target_org: str) -> int:
     print(f"\n=== Revert preview for snapshot {snapshot_id} ===")
     print(f"  operation_type:        {m['operation_type']}")
     print(f"  captured_at:           {m.get('captured_at') or '?'}")
-    print(f"  org:                   {m['org']['alias']} ({m['org']['org_id_18']}, "
-          f"type={org.detected_org_type}, IsSandbox={org.is_sandbox})")
+    print_text(f"  org:                   {m['org']['alias']} ({m['org']['org_id_18']}, "
+               f"type={org.detected_org_type}, IsSandbox={org.is_sandbox})")
     print(f"  snapshot_status:       {m.get('snapshot_status') or '?'}")
     print(f"  parent_snapshot_id:    {m.get('parent_snapshot_id') or 'none'}")
-    print(f"  invoking_intent:       {m.get('invoking_intent', {}).get('reason', '')}")
+    if m.get("invoking_intent"):
+        print("  invoking_intent:       recorded in the private manifest")
 
     # Re-derive rather than trust the stored value. Snapshots written before
     # the capture-aware gate landed carry automatic_revertible: true for
@@ -48,36 +50,55 @@ def preview(snapshot_id: str, target_org: str) -> int:
     # persisted payload is cheap and pure. If the two disagree, say so out loud
     # rather than silently substituting — a snapshot whose stored promise was
     # wrong is information the operator wants.
-    stored = m.get("revert_capabilities", {}) or {}
+    stored = (m.get("revert_capabilities") or {}).get("automatic_revertible")
+    if type(stored) is not bool and stored not in (None, revert_capabilities.REVERTIBLE_BEST_EFFORT):
+        stored = "unrecognized"
     rc = revert_capabilities.effective_capabilities(m)
-    if rc.get("automatic_revertible") != stored.get("automatic_revertible"):
-        print(f"\n  ⚠️  stored revert_capabilities disagree with a fresh evaluation:")
-        print(f"       stored: {stored.get('automatic_revertible')}   "
-              f"recomputed: {rc.get('automatic_revertible')}")
-        print(f"       Using the recomputed value. The snapshot predates the "
-              f"capture-aware gate.")
+    metadata_plan = None
+    if m["operation_type"] == "deploy_metadata" and rc.get("automatic_revertible"):
+        metadata_plan = build_revert_command(m, snap_dir)
+        if metadata_plan is None:
+            rc = {"automatic_revertible": False, "manual_recovery_path":
+                  "Check the saved retrieve result and source files before restoring any metadata."}
+    if (m["operation_type"] == "data_record_create" and rc.get("automatic_revertible")
+            and not creation_result_matches(snap_dir, m)):
+        rc = {"automatic_revertible": False, "manual_recovery_path":
+              f"Check underlying-result.json before deleting record {m['payload']['record_id']}. "
+              "The saved reply does not confirm its creation."}
+    if rc.get("automatic_revertible") != stored:
+        print_text(f"\n  ⚠️  stored revert_capabilities disagree with a fresh evaluation:")
+        print(f"       stored: {stored}   recomputed: {rc.get('automatic_revertible')}")
+        print("       Using the recomputed value.")
 
     print(f"\n  automatic_revertible:  {rc.get('automatic_revertible')}")
     if rc.get("manual_recovery_path"):
-        print(f"  manual_recovery_path:  {rc['manual_recovery_path']}")
+        print_text(f"  manual_recovery_path:  {rc['manual_recovery_path']}")
     if rc.get("side_effects_warning"):
         print(f"  side_effects_warning:")
         for w in rc["side_effects_warning"]:
-            print(f"    - {w}")
+            print_text(f"    - {w}")
 
     if rc.get("automatic_revertible") is False:
-        print(f"\n  ⚠️  This operation is NOT automatically revertible.")
+        print_text(f"\n  ⚠️  This operation is NOT automatically revertible.")
         print(f"     Use the manual recovery guidance above. `torque recover run` will refuse.")
         return 0
 
     # Build the revert command
-    revert_cmd = build_revert_command(m, snap_dir)
+    revert_cmd = metadata_plan or build_revert_command(m, snap_dir)
     if revert_cmd is None:
         print(f"\n  No revert plan defined for operation_type {m['operation_type']}.")
         return 0
 
-    print(f"\n  To undo: torque recover run {snapshot_id} --org {target_org}  (and the --workspace and --client you used here)")
-    print(f"  It runs: {' '.join(revert_cmd)}")
+    if m["operation_type"] in ("data_record_update", "data_record_create"):
+        may_force, problem = stale_detector.record_changes(m, target_org)
+        if problem:
+            print(f"  {problem[0].upper()}{problem[1:]}.")
+            print(f"  `torque recover run` will refuse{' without --force' if may_force else ''}.")
+            if m["operation_type"] == "data_record_create":
+                return 0
+
+    print_text(f"\n  To undo: torque recover run {snapshot_id} --org {target_org}  (and the --workspace and --client you used here)")
+    print_text(f"  It runs: {display_command(revert_cmd)}")
     if m["operation_type"] == "deploy_metadata":
         print("  Do not run that second line yourself: only `torque recover run` first looks for changes made since the deploy.")
 
@@ -87,12 +108,6 @@ def preview(snapshot_id: str, target_org: str) -> int:
         print(f"  Not undone: {', '.join(blank)}, blank before the change. Clear by hand in Salesforce.")
     if m.get("snapshot_status") in NOTHING_TO_UNDO:
         print(f"  This snapshot is marked {m['snapshot_status']}: `torque recover run` will refuse without --force.")
-    if m["operation_type"] == "data_record_update":
-        may_force, problem = stale_detector.record_changes(m, target_org)
-        if problem:
-            print(f"  {problem[0].upper()}{problem[1:]}.")
-            print(f"  `torque recover run` will refuse{' without --force' if may_force else ''}.")
-
     # Drift check for metadata operations
     if m["operation_type"] == "deploy_metadata":
         print(f"\n  Checking drift...")
@@ -104,12 +119,20 @@ def preview(snapshot_id: str, target_org: str) -> int:
                 if count:
                     print(f"    {state}: {count}")
             if stale_detector.is_blocking(drift):
-                print(f"  ⚠️  {summary['absent']} absent + {summary['renamed_unknown']} renamed_unknown components.")
-                print(f"     Revert will REFUSE without --force.")
+                print_text(f"  ⚠️  {summary['absent']} absent + {summary['renamed_unknown']} renamed_unknown components.")
+                partial = rc.get("automatic_revertible") == revert_capabilities.REVERTIBLE_BEST_EFFORT
+                modifier = "even with" if stale_detector.is_unknown(drift, require_present=partial) else "without"
+                print(f"     Revert will REFUSE {modifier} --force.")
         else:
             print(f"  (no metadata components in snapshot to check)")
 
     return 0
+
+
+def display_command(command: list[str]) -> str:
+    """Keep the before-image and free-text reason out of ordinary output."""
+    return " ".join("[withheld]" if i and command[i - 1] in ("--values", "--invoking-intent")
+                    else word for i, word in enumerate(command))
 
 
 def _jsc_bin() -> str:
@@ -125,16 +148,47 @@ def _jsc_command() -> list[str]:
     return [console] if console else [sys.executable, "-m", "jsc_revert.cli"]
 
 
+def creation_result_matches(snap_dir: Path | None, manifest: dict) -> bool:
+    """Older snapshots can lack a separate reply. Never ignore a contradictory one."""
+    if snap_dir is None:
+        return True
+    from .wrappers._common import parse_sf_json_safely, success_result
+    path = snap_dir / "underlying-result.json"
+    try:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            phase = manifest.get("phases", {}).get("underlying_command", {})
+            paths = phase.get("raw_artifact_paths", [])
+            return isinstance(paths, list) and not any(str(p).endswith(path.name) for p in paths)
+        if mf.bundle.is_link(path) or not path.is_file():
+            return False
+        reply = success_result(parse_sf_json_safely(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return False
+    if not reply or reply.get("success", True) is not True or reply.get("errors", []) != []:
+        return False
+    returned = reply.get("id")
+    target = manifest["payload"]["record_id"]
+    return returned == target or (isinstance(returned, str) and {len(returned), len(target)} == {15, 18}
+                                  and returned.isascii() and returned.isalnum() and returned[:15] == target[:15])
+
+
 def build_revert_command(manifest: dict, snap_dir: Path) -> list[str] | None:
     """Build the wrapper command to revert a snapshot. Returns None if no plan exists."""
     op = manifest["operation_type"]
     payload = manifest.get("payload", {})
     target_org = manifest["org"]["alias"]
     parent_snap_id = manifest["snapshot_id"]
+    if not record_target_matches(op, payload, manifest.get("wrapper_command")):
+        return None
 
     if op == "deploy_metadata":
+        if failed_retrieve(manifest):
+            return None
         try:
-            source_files = recovery_files(payload, snap_dir)
+            capability = revert_capabilities.effective_capabilities(manifest)["automatic_revertible"]
+            source_files = recovery_files(payload, snap_dir, partial=capability == revert_capabilities.REVERTIBLE_BEST_EFFORT)
         except MetadataScopeError as exc:
             print(f"error: metadata recovery scope: {exc}", file=sys.stderr)
             return None
@@ -170,15 +224,18 @@ def build_revert_command(manifest: dict, snap_dir: Path) -> list[str] | None:
                 "--values", " ".join(restore.assignments)]
 
     if op == "data_record_create":
-        if not payload.get("record_id"):
-            return None  # never got an id, can't delete
+        if not creation_result_matches(snap_dir, manifest):
+            print(f"Recovery stopped. Check underlying-result.json before deleting record {payload['record_id']}. "
+                  "The saved reply does not confirm its creation.",
+                  file=sys.stderr)
+            return None
         return [*_jsc_command(), "data", "delete", "-o", target_org,
                 "--sobject", payload["object_api_name"],
                 "--record-id", payload["record_id"]]
 
     if op == "data_record_delete":
-        if payload.get("delete_mode") == "hard":
-            return None  # not auto-revertible (bypassed Recycle Bin)
+        if payload.get("delete_mode") != "soft" or "--use-tooling-api" in str(manifest.get("wrapper_command", "")).split():
+            return None  # Only confirmed soft data deletes have an undelete plan.
         if not payload.get("before_row") or not payload.get("record_id"):
             return None
         # Soft-deleted record: undelete via the dedicated `jsc data undelete`

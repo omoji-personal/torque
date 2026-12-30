@@ -15,7 +15,7 @@ FLOW = "force-app/main/default/flows/New.flow-meta.xml"
 BY_NAME = "sf project deploy start -m Flow:New"
 BY_FOLDER = "sf project deploy start --source-dir force-app/main/default/flows"
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="named pipes are POSIX")
+pipes = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX")
 
 
 @pytest.fixture
@@ -27,6 +27,9 @@ def folder(setup):
     (folder / FLOW).write_text("a", encoding="utf-8")
     (folder / "sfdx-project.json").write_text(json.dumps({"packageDirectories": [{"path": "force-app"}]}),
                                               encoding="utf-8")
+    if not hasattr(signal, "SIGALRM"):
+        yield folder
+        return
     before = signal.signal(signal.SIGALRM, late)
     signal.alarm(5)
     yield folder
@@ -51,6 +54,7 @@ def put_pipe(path, linked):
         path.symlink_to(pipe)
 
 
+@pipes
 @pytest.mark.parametrize("linked", [False, True])
 @pytest.mark.parametrize("command", [BY_NAME, "sf project deploy start"])
 def test_a_project_file_that_is_a_pipe_is_refused_and_never_read(setup, folder, command, linked):
@@ -61,6 +65,7 @@ def test_a_project_file_that_is_a_pipe_is_refused_and_never_read(setup, folder, 
     assert "not a regular file" in problem
 
 
+@pipes
 @pytest.mark.parametrize("command,swapped", [(BY_FOLDER, FLOW), (BY_NAME, FLOW), (BY_NAME, "sfdx-project.json")])
 def test_a_file_swapped_for_a_link_to_a_pipe_after_the_approval_is_never_read(setup, folder, command, swapped):
     use = approve(setup, folder, command)
@@ -79,6 +84,7 @@ def test_a_file_over_the_size_limit_is_not_read(folder):
         tracemalloc.stop()
 
 
+@pipes
 @pytest.mark.parametrize("linked", [False, True])
 @pytest.mark.parametrize("option", ["--manifest", "--post-destructive-changes"])
 def test_a_manifest_that_is_a_pipe_is_never_read(folder, option, linked):
@@ -88,6 +94,7 @@ def test_a_manifest_that_is_a_pipe_is_never_read(folder, option, linked):
         before_state.write_components(["sf", "project", "deploy", "start", option, "package.xml"], folder)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="chmod cannot deny directory search on Windows")
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root may look up any file")
 @pytest.mark.parametrize("command", [BY_FOLDER, BY_NAME, "sf project deploy start -d " + FLOW])
 def test_a_file_that_cannot_be_looked_up_is_refused(folder, command):

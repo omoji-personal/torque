@@ -202,3 +202,11 @@ def test_a_command_about_an_earlier_deploy_does_not_say_that_nothing_was_changed
     said = capsys.readouterr().err
     assert "Nothing was changed" not in said and "This command changed nothing" in said
     assert "0Af000000000001AAA" in said and "may still be running" in said and "run the same line again" in said
+
+
+@pytest.mark.parametrize("deep", [True, False])
+def test_org_query_with_ambiguous_evidence_is_unknown(monkeypatch, deep):
+    data = json.dumps(authority(edition="Enterprise Edition"))
+    reply = "[" * 2000 if deep else data.replace('"IsSandbox": false', '"IsSandbox": false, "IsSandbox": true')
+    fake_commands(monkeypatch, reply)
+    assert od.resolve_org("client-test", 3) is None

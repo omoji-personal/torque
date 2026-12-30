@@ -21,10 +21,12 @@ Save what this session did, what each check rested on and what it taught, so the
    `--accepted-by <who>`.
 4. Before you save, ask two questions and add each answer as a lesson: what would have saved time
    in this session, and what worked that was not obvious? Write each as
-   `When: ... Do: ... Because: ...`. Add `--learned-from consultant` when it is the consultant's
-   correction or instruction (it is active at once); your own finding is saved as a candidate for
-   review. Use `--learned-scope firm` only for a lesson that names no client. If the session
-   taught nothing, add nothing.
+   `When: ... Do: ... Because: ...`. A new lesson from the agent starts as a candidate. Add
+   `--learned-from consultant` for the consultant's own corrections or instructions. New ones are
+   active at once. Use `--learned-scope firm` only for lessons that hold for every client and
+   name none. Both options apply to every `--learned` in this record. Save lessons with a different
+   source or scope separately with `torque lesson add --session <session-id> --workspace <private-path> --client <client-name> ...`.
+   A same-day duplicate can leave a candidate unchanged. If the session taught nothing, add nothing.
 5. Save:
 
    ```sh
@@ -35,9 +37,9 @@ Save what this session did, what each check rested on and what it taught, so the
    was wrong, add a new one with `--corrects <its id>`. When you finished an earlier incomplete
    item, use `--resolves <its id>` on the new record. Keep the old file intact. For a long summary,
    pass the fields in a file with `--input <file>`. Read what the command prints before you run it
-   again: `torque session add --help` says what each exit code means (exit 4: the record is saved
-   and only a lesson was refused; save that lesson with the line it printed).
-6. Mark the lessons Torque showed you in this session: `torque lesson helpful <id>` for one that
+   again. `torque session add --help` explains exit 4. The record is saved. Fix each failed
+   lesson and use the retry command Torque printed for it.
+6. Append the same workspace and client options to each feedback command. Use `torque lesson helpful <id>` for one that
    helped, `torque lesson stale <id> --reason <why>` for one that was wrong. If a candidate hint
    fixed something, verify it: `torque lesson verify <id> --evidence reproduced` (it becomes
    active for this client, with its basis).

@@ -22,4 +22,4 @@ review_by: 2027-02-22
 supersedes: []
 promoted_to: []
 ---
-Check: the action runs when the screen loads in a browser test. A screen with `<actions>` and no `<triggers>` is a finding.
+Check: test the event that should run the action. `torque check metadata PATH` can flag a missing trigger. It skips an action named by a screen component input, such as a button.

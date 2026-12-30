@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 import sys
 
+from jsc_common.console import print_text
 from . import feedback, intake, promote, recall, review, storage
 from . import lesson as record
 from .lesson import Lesson, LessonError
@@ -34,13 +35,19 @@ _LEGACY_STATES = {"pending": "candidate", "active": "active", "archive": "retire
 
 
 def _out(args: argparse.Namespace, payload: dict, text: str) -> None:
-    print(json.dumps(payload, indent=2, ensure_ascii=False) if args.json else text)
+    if not args.json:
+        print_text(text)
+        return
+    # Let JSON escape non-ASCII characters on a legacy code page. Python's
+    # backslash escapes for non-BMP characters would make the JSON invalid.
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(json.dumps(payload, indent=2, ensure_ascii=encoding.lower() != "utf-8"))
 
 
 def _fail(args: argparse.Namespace, code: int, message: str, **more) -> int:
     """Say what went wrong and what to do next: on stderr, and as JSON when asked."""
     if getattr(args, "json", False):
-        print(json.dumps({"error": message, "exit_code": code, **more}, indent=2, ensure_ascii=False))
+        _out(args, {"error": message, "exit_code": code, **more}, "")
     print(f"torque lesson: {message}", file=sys.stderr)
     return code
 
@@ -57,11 +64,21 @@ def _row(item: Lesson, tally: Tally | None = None) -> str:
             + (f"; {counted}" if counted else "") + ")")
 
 
+def _decode_input(data: bytes) -> str:
+    # Decode in one pass: an incremental utf-8-sig reader can drop a truncated BOM.
+    # Keep the universal newlines of a text stream.
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _read_text(args: argparse.Namespace) -> str:
     words = list(args.text or [])
-    if words == ["-"]:
-        return sys.stdin.read()
-    return " ".join(words)
+    if words != ["-"]:
+        return " ".join(words)
+    stream = getattr(sys.stdin, "buffer", None)
+    try:
+        return _decode_input(stream.read()) if stream is not None else sys.stdin.read()
+    except UnicodeDecodeError:
+        raise LessonError("cannot read standard input as UTF-8 text.") from None
 
 
 def _file_text(path: str, scopes: Scopes) -> str:
@@ -70,8 +87,15 @@ def _file_text(path: str, scopes: Scopes) -> str:
                           "not read there. Select the client it belongs to (--client NAME) to keep its lesson "
                           "with it.")
     try:
-        with open(path, encoding="utf-8") as stream:
-            return stream.read(storage.MAX_BYTES + 1)[:storage.MAX_BYTES]
+        # At most a three-byte BOM and one extra CR per LF can be discarded.
+        raw_limit = 2 * storage.MAX_BYTES + 3
+        with open(path, "rb") as stream:
+            data = stream.read(raw_limit + 1)
+        if len(data) <= raw_limit:
+            text = _decode_input(data)
+            if len(text.encode("utf-8")) <= storage.MAX_BYTES:
+                return text
+        raise LessonError("Input exceeds 256 KB. Shorten the note before saving.")
     except (OSError, UnicodeDecodeError) as exc:
         raise LessonError(f"cannot read {path} as UTF-8 text ({type(exc).__name__}).") from None
 
@@ -209,7 +233,8 @@ def cmd_show(args: argparse.Namespace, scopes: Scopes) -> int:
         return cmd_list(args, scopes)
     item = storage.resolve(recall.everything(scopes), args.id)
     tally = storage.tally(storage.events_for(scopes)).get(item.id) or Tally()
-    _out(args, {**recall.summary(item, tally), "body": item.body, "evidence": item.evidence,
+    evidence = [{k: v for k, v in row.items() if k in ("type", "ref", "date")} for row in item.evidence]
+    _out(args, {**recall.summary(item, tally), "body": item.body, "evidence": evidence,
                 "supersedes": item.supersedes}, _full(item, tally))
     return EXIT_OK
 
@@ -313,7 +338,7 @@ def cmd_stats(args: argparse.Namespace, scopes: Scopes) -> int:
 
 
 def cmd_harvest(args: argparse.Namespace, scopes: Scopes) -> int:
-    report = intake.harvest(scopes, args.host, args.dir, args.since)
+    report = intake.harvest(scopes, args.host, args.dir, args.since, display_limit=None if args.json else args.limit)
     files = report["files"]
     if not report["found"]:
         text = [report["note"]]
@@ -532,6 +557,9 @@ def main(argv: list[str] | None = None) -> int:
         return _fail(args, EXIT_READ_ONLY, str(exc))
     except LessonError as exc:
         return _fail(args, EXIT_USAGE, str(exc))
+    except (OSError, UnicodeError) as exc:
+        return _fail(args, EXIT_FAILED, f"File operation incomplete ({type(exc).__name__}). "
+                     "Check the lesson and its events before retrying.")
 
 
 if __name__ == "__main__":

@@ -64,8 +64,9 @@ So after any flow deploy, "it deployed" tells you nothing about what runs. Read 
 6. Deploy the flow together with what it needs (new fields, the permission set). Salesforce's
    own deploy skill orders a split deployment as objects and fields, permission sets, Apex,
    flows as Draft, then activation and verification [SK-DEPLOY].
-7. Read back with `torque advisory flow`. If the intended version is not active, activate it
-   as its own step (section 4).
+7. Read back with `torque advisory flow`. If the readings disagree or the version is
+   uncertain, confirm the active version in Setup. If the intended version is not active,
+   activate it as its own step (section 4).
 8. Run the tests in `build-checklist.md`, step 9, against the active version.
 9. Report: flow, org, the version now active, the previous version, the deploy job id, and
    what was tested by whom.

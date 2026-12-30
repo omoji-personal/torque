@@ -1,5 +1,90 @@
 # Changelog
 
+## 2.0.0a30 - backups, partial undo and checks before and after a deploy, 2026-12-30 (not published to a package index)
+
+- **Deploys.** With `--metadata`, production deploys stop (exit 10) if the backup reports a problem, omits a
+  named component or lists it as both present and absent. A confirmed absence is fine. In a sandbox Torque can
+  warn, deploy and return 11 on success. When copying source, it refuses links and files that would collide.
+  Backups match types regardless of case and read URL-encoded names. Quick deploy warns if it lacks the component list.
+- **New components.** In 2.0.0a29 a new component alone could cause exit 30 after a successful deploy. With
+  complete checks before and after, `torque deploy --metadata` now returns 0. A failed read afterwards gives 30.
+- **Which components.** Undo now also knows list views, compact layouts, web links and custom permissions. For a kind
+  it does not know, such as a report, the deploy works but ends with 30, and Torque says that there is no undo.
+  [Package migration](docs/package-migration.md#recovery-and-local-state-safety) lists the kinds.
+- **Undo after deploying new and existing components together.** With complete records before and after,
+  undo restores the old versions, names the new components it leaves in Salesforce and returns 21 on success.
+  A later edit to either group stops undo (exit 50). `--force` can overwrite edits to existing components,
+  but a missing or unreadable component still stops this restore. Mixed deploys made with 2.0.0a29 need
+  manual recovery from `metadata-before/`. If all components were new, there is nothing to restore (exit 51).
+- **Record backups.** If Torque cannot verify an old value, it stops updates and upserts in production and
+  single upserts in any org (exit 10). In a bulk upsert, two possible keys differing only in case make the
+  backup incomplete unless one matches exactly. Sandbox updates and bulk upserts can proceed with a warning.
+  Even in a sandbox, deletes need more than IDs in the backup. Bulk delete must know which fields are hidden.
+  Unsupported `--operation-type` values and repeated JSON keys in a single upsert now give exit 2.
+- **Record undo.** If Torque sees a later edit to a record it created or cannot tell, it names the record and
+  stops (exit 50). `--force` can delete later edits but needs two matching reads. Conflicting IDs or update fields
+  can stop undo (exit 51). Undo Tooling API deletes by hand. An interrupted restore can give exit 30.
+- **Imports.** Bulk loads reject empty files, blank or repeated headers and rows of the wrong length (exit 10
+  for bulk import). Torque warns if it skips literal `#N/A` text in `replay.csv`. Restore it from `before.json`.
+  Tree imports use saved copies, stop for missing files (exit 10) and check the ID count, including children.
+- **Check the org before retrying.** Exit 30 can mean a file error or an unclear reply to a record change,
+  permission set or license assignment, package change or Apex run. A write can also succeed with exit 30 if
+  an upsert reply omits whether it created a record or a bulk import or upsert lacks verifiable result IDs.
+- **Jobs.** `torque revert deploy-abort` returns 0 for confirmed cancellation and 20 if the deploy already succeeded.
+  A wrong job ID or conflicting counts can give 30. A bulk load, update or delete that processes only some rows can
+  give 21 even with no reported failures. Polling retains damaged entries and warns. `recover show` flags
+  unreadable snapshots (exit 1 if none are readable). `recover discard` refuses duplicate IDs and busy orgs (exit 1).
+- **Approvals.** An approval counts as used as soon as its command has claimed it, also when the log cannot be written
+  afterwards. You then need a new one. A folder that holds other clients can no longer be approved as the files of a
+  command. One damaged line in the log no longer blocks later approvals. An approval appears once in the log. Lists show
+  the good records and name the bad files.
+- **Consent.** `torque client consent suspend` works while another account holds the lock.
+- **Connected mode** knows `sf` and `torque` by their own names. Started from another folder, also from
+  `node_modules`, or after a variable that can choose the program, they are asked about, and a write to an org is
+  refused even with an approval. Call them by name, with nothing before them. A web request whose Salesforce address
+  stands in a variable is asked about like one that writes it out. Search tools and tool servers stay out of the
+  folders in which the Salesforce CLI keeps its logins, as commands did already.
+- **Start of a connected session.** `torque launch` also refuses a hook entry that the AI program would not run or not
+  wait for. The setup command `torque approval permissions --write --with-hooks` repairs it.
+- **Build-only mode** stays out of the Salesforce CLI's stored logins, and reads more spellings of what it already
+  stops. It no longer stops a script that asks another web address and mentions an org only in a longer text that it
+  prints, keeps as a note or writes to a file.
+- **Browser.** `torque browser login --storage-state` checks the session marker and any saved checksum before
+  replacing a file (exit 2 on mismatch). Incomplete session data gives exit 9. If the page username differs from
+  the alias's username, the test stops in every mode. A picture check marked as blocked in production counts as
+  skipped. Suites reject reused run folders, shared report paths and conflicting org IDs in test-user files.
+- **QA.** Change type IDs can use any letter case. An unknown `--change-type` or a repeated field in the QA
+  rules stops the run (exit 2). Give one whole browser flow name. QA checks the steps, user, org and profile.
+  Prompt checks reject conflicting settings and multiple JSON answers. Replay needs valid model IDs and a positive
+  timeout. `torque probes` finds `.CLS` too and rejects name clashes with other drafts or known production classes.
+- **Logs and checks.** `torque logs` exits 2 if you give both a file and an org, a parser fails or even one log
+  has no events. Torque's Code Analyzer tool keeps existing reports (exit 2). A deploy report can now pass with
+  a null test result if both test counts are zero. Bad rows, conflicting baselines or invalid settings can stop
+  checks. Reports flag empty Apex files, hide differing custom metadata values and keep the case of tab names.
+- **Flows and access.** Flow names can differ in case. An optional change condition can trigger a warning about
+  repeated runs. Conflicting versions or incomplete access results can give an unknown answer. A permission set
+  marked Failed no longer counts as a grant. A field on another object makes `advisory receipt --strict` exit 3.
+- **Doctor and the start check** name a hook that is damaged, that Claude Code would not wait for, or that a start
+  option leaves out, each by its own reason.
+  `torque doctor` without `--workspace`, started inside a workspace, now says that it did not check that workspace
+  and prints the command that does.
+- **Records.** Blank or conflicting options and repeated session fields can give exit 2. Other clients' files can
+  stop sessions, masking or meetings. Session and change events need lower-case `.json`. A damaged later check can
+  turn a pass into `unknown`. Torque reads older single-check records, `.MD` notes and more files with a UTF-8 mark.
+- **Files.** Exports and handoffs replace their own unchanged backup and number other copies. Torque writes a
+  separate file if it sees an edit. A last-second save can still be lost. The demo appears only when ready.
+  Overlay upgrades stop for conflicting edits to both copies. Rollback rejects links and repeated or unrelated paths.
+- **Windows and Linux.** Torque refuses reserved names for new clients and initiatives and handles more long
+  paths and folder links. It retries some saves on Windows and prints more reports on older consoles. On Unix,
+  new workspace folders block group writes. More backup and polling files are readable only by their owner.
+- **Lessons and Apex.** Use UTF-8 for lesson text on standard input and for the file `torque revert apex run`
+  copies and submits. The MCP capture tool reads UTF-8 JSON and returns 1 for partial capture. Torque refuses
+  oversized lesson files, duplicate keys and private replacements for shared lessons. Edits can stop promotion.
+- **Meetings.** Torque checks previous output before sampling. Bad sampling settings give exit 2. A missing or
+  unreadable transcript or an end time earlier than its start can stop the run (exit 1).
+- **Masking.** Restore keeps prefixes and separates neighbouring placeholders. New lists treat extra digits as
+  part of the number. Recognised record IDs that differ only in case stay distinct even inside a web address.
+
 ## 2.0.0a29 - repairs from a review of the whole code: backups, undo, upgrades, reports, 2026-12-28 (not published to a package index)
 
 This version adds no new command. Torque's code, tests and guides were read from beginning to end by AI reviewers. Their
@@ -82,8 +167,8 @@ of these faults did harm in a client's org.
   [guide](docs/ai-access.md#what-it-cannot-stop) says what the gate still cannot see. A token in the session's
   environment is the real key: start the session without one.
 - **Check which version your workspace runs.** The workspace's hook names the Python it runs with, so a new version
-  installed in another place does not change it. `torque doctor` and `torque workspace upgrade` now say when the hook
-  still runs another version, and `torque workspace upgrade PATH --move-hook` points it at the one you are using
+  installed in another place does not change it. `torque doctor --workspace PATH` and `torque workspace upgrade` now say
+  when the hook still runs another version, and `torque workspace upgrade PATH --move-hook` points it at the one you are using
   ([guide](docs/workspace-upgrades.md#when-the-gate-still-runs-an-older-torque)).
 - Build-only mode now reads a command handed over as text as the command it is, for every shell, for programs it does
   not know, in code given to an interpreter and in a line for `crontab`. An option counts the same however it is

@@ -70,15 +70,17 @@ def test_success_without_usable_id_is_partial_not_retried(run_create, capsys, pa
     code, saved, calls, path = run_create(payload)
     assert code == common.EXIT_POST_FINALIZE_FAILED
     assert saved["snapshot_status"] == "partial"
-    assert saved["payload"]["create_command_succeeded"] is True
+    confirmed = isinstance(payload, dict) and bool(payload["result"])   # an unreadable answer confirms nothing
+    assert saved["payload"]["create_command_succeeded"] is (True if confirmed else None)
     assert saved["payload"]["record_id"] is None
     assert saved["revert_capabilities"]["automatic_revertible"] is False
-    assert saved["phases"]["underlying_command"]["status"] == "complete"
+    assert saved["phases"]["underlying_command"]["status"] == ("complete" if confirmed else "partial")
     assert saved["phases"]["underlying_command"]["exit_code"] == 0
     assert saved["phases"]["post_finalize"]["status"] == "partial"
     assert len(calls) == 1
     output = capsys.readouterr().err
-    assert "command succeeded" in output and "Do not retry creation" in output and str(path) in output
+    assert ("command succeeded" if confirmed else "Could not confirm creation") in output
+    assert "Do not retry creation" in output and str(path) in output
     assert PRIVATE_VALUE not in output
 
 

@@ -12,6 +12,8 @@ from jsc_common.workspace import state_dir
 
 import json
 import os
+import secrets
+import stat
 import sys
 from contextlib import contextmanager
 import time
@@ -27,6 +29,22 @@ def revert_dir() -> Path:
     base = state_dir("revert", legacy_env="JSC_REVERT_DIR")
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     return base
+
+
+def link_info(info: os.stat_result, *, writing: bool = False) -> bool:
+    """Reads reject redirects. Private writes reject every Windows reparse point."""
+    tag = getattr(info, "st_reparse_tag", 0)
+    if writing and (tag or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(tag & 0x20000000)  # name surrogate
+
+
+def is_link(path: Path, *, writing: bool = False) -> bool:
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return link_info(info, writing=writing)
 
 
 def org_dir(org_id_short: str, org_alias: str) -> Path:
@@ -48,6 +66,8 @@ def org_dir(org_id_short: str, org_alias: str) -> Path:
         from .org_detect import _pad_to_18
         d = d.with_name(d.name + "." + _pad_to_18(safe_short)[15:])
         d.mkdir(exist_ok=True, mode=0o700)
+    if is_link(d, writing=True):
+        raise ValueError("The snapshot org directory must not be a link or reparse point.")
     return d
 
 
@@ -58,7 +78,8 @@ def org_dirs(org_id_short: str) -> list[Path]:
     # Older stores can contain two histories under one spelling. The manifest
     # reader checks the exact ID before including any candidate.
     prefix = safe_short.casefold() + "-"
-    return sorted(d for d in revert_dir().iterdir() if d.name.casefold().startswith(prefix) and d.is_dir())
+    return sorted(d for d in revert_dir().iterdir()
+                  if d.name.casefold().startswith(prefix) and not is_link(d) and d.is_dir())
 
 
 def new_snapshot_dir(org_id_short: str, org_alias: str, snapshot_id: str | None = None) -> tuple[Path, str]:
@@ -68,7 +89,7 @@ def new_snapshot_dir(org_id_short: str, org_alias: str, snapshot_id: str | None 
     iso_ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     short_hash = snapshot_id[:8]
     snap_dir = org_dir(org_id_short, org_alias) / f"{iso_ts}-{short_hash}"
-    snap_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    snap_dir.mkdir(mode=0o700)
     return snap_dir, snapshot_id
 
 
@@ -101,7 +122,7 @@ def _parent_directory(path: Path):
                 if handle == wintypes.HANDLE(-1).value:
                     raise ctypes.WinError(ctypes.get_last_error())
                 handles.append(handle)
-                if current.lstat().st_file_attributes & 0x400:
+                if link_info(current.lstat(), writing=True):
                     raise OSError("Private write parent is a reparse point")
             yield None
         finally:
@@ -152,7 +173,8 @@ def atomic_write_bytes(path: Path, content: bytes, mode: int = 0o600) -> None:
     if sys.platform == "darwin" and path.parts[1:2] in (("var",), ("tmp",)):
         path = Path("/private").joinpath(*path.parts[1:])
     with _parent_directory(path) as parent_fd:
-        temp = f".{path.name}.{uuid.uuid4().hex}.tmp"
+        # Even a 247-unit Windows folder has room for this eleven-character name.
+        temp = "." + secrets.token_urlsafe(7)
         if parent_fd is None:
             fd = _windows_private_file(path.parent / temp)
         else:

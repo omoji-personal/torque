@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from jsc_qa import cli, dispatcher, router
 
 
@@ -245,10 +247,11 @@ class MetaApiDispatcherTests(unittest.TestCase):
                 self.assertIn("Invalid target org", result.detail)
                 run.assert_not_called()
 
+    @pytest.mark.usefixtures("windows_sf_cmd")
     def test_exact_job_and_target_are_passed_to_sf_without_latest_fallback(self):
         with mock.patch.object(
-            dispatcher.subprocess,
-            "run",
+            dispatcher,
+            "run_tool",
             return_value=_completed(_payload()),
         ) as run:
             result = dispatcher.dispatch_meta_api(

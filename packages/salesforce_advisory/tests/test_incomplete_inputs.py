@@ -72,9 +72,20 @@ def test_blank_assertions_leave_layers_unsettled():
     assert result["coverage"]["asserted"] == 0
 
 
+def test_a_flow_is_named_in_any_letter_case():
+    from jsc_advisory.flow import verify_flow
+
+    client = Answers(FlowDefinitionView={"records": [{"ApiName": "Case_Reminder", "IsActive": True}]},
+                     FlowDefinition={"records": [{"DeveloperName": "Case_Reminder", "ActiveVersionId": "3011",
+                                                  "LatestVersionId": "3011"}]})
+    report = verify_flow(client, "acme", "case_reminder")
+    assert report["status"] == "ACTIVE" and report["undetermined"] == []
+
+
 def test_flow_label_does_not_decide_coverage():
     client = Answers(FlowDefinitionView={"records": [
-        {"Label": "Handle UNDETERMINED Cases", "RecordTriggerType": "Update", "TriggerType": "RecordAfterSave"},
+        {"Label": "Handle UNDETERMINED Cases", "RecordTriggerType": "Update", "TriggerType": "RecordAfterSave",
+         "IsActive": True},
     ]})
     report = build_impact(client, ImpactRequest("acme", "Account"))
     assert report["complete_within_covered_surfaces"]

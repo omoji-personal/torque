@@ -306,6 +306,15 @@ def test_fixture_completion_contract(harness, output, complete):
     assert harness.standalone_summary(output)[0] is complete
 
 
+def test_no_self_test_is_lost_to_pytest(harness):
+    """The runner leaves a file that holds pytest tests to pytest, which never calls main():
+    one pytest test added to an executable self-test would silently drop all its fixtures."""
+    suites = [path for path in sorted((ROOT / "packages").glob("*/tests/test*.py"))
+              if "self-test" in path.read_text(encoding="utf-8-sig")]
+    assert len(suites) >= 12
+    assert [path.name for path in suites if harness.collected_by_pytest(path)] == []
+
+
 def _fake_repository(harness, monkeypatch, tmp_path, names):
     root = tmp_path / "source"
     (root / "scripts").mkdir(parents=True)

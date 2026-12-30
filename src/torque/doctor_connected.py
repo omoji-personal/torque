@@ -20,6 +20,7 @@ import subprocess
 import sys
 
 from . import consent, permissions, workspace as ws
+from .consent import COPY_CHANGED, agreement_problems
 from .delegation import setup_steps
 
 PROBE_CLIENT = "doctor-probe"
@@ -109,7 +110,7 @@ def _user_settings_path() -> Path:
     return Path(base) / "settings.json" if base else Path.home() / ".claude" / "settings.json"
 
 
-def _settings(root: Path) -> dict:
+def _settings(root: Path, problems: list[str] | None = None) -> dict:
     """The effective permissions across the user, project and local settings files:
     lists are combined; for a single value the local file wins over the project file,
     which wins over the user file (managed settings, if any, are outside this check)."""
@@ -118,11 +119,18 @@ def _settings(root: Path) -> dict:
               root / ".claude" / "settings.local.json"]
     for path in layers:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            path.stat()
+            data = ws._read_json(path)
+        except FileNotFoundError:
             continue
-        perms = data.get("permissions") if isinstance(data, dict) else None
+        except (OSError, ws.WorkspaceError):
+            if problems is not None:
+                problems.append(f"cannot read valid settings from {path}")
+            continue
+        perms = data.get("permissions", {})
         if not isinstance(perms, dict):
+            if problems is not None:
+                problems.append(f"expected a permissions object in {path}")
             continue
         for key, value in perms.items():
             if isinstance(value, list):
@@ -166,20 +174,16 @@ def approvals_by_kind(root: Path, client: str | None = None) -> dict:
     """Grants in the approval log by approver kind (F19): for `client`, or every
     client when none is given. A grant recorded without a kind (made before a16)
     is counted as "unrecorded"."""
-    from . import approval
+    return _grant_counts(approval_history(root, client))
+
+
+def _grant_counts(history: dict) -> dict:
     counts = {"human": 0, "ai": 0}
-    if client:
-        names = [client]
-    else:
-        clients = root / "clients"
-        names = sorted(p.name for p in clients.iterdir() if (p / "client.json").is_file()) if clients.is_dir() else []
-    for name in names:
-        for row in approval.approval_log(root, name):
-            if not _identity_ok(row) or row.get("kind") != "approval_grant":
-                continue
-            kind = row.get("approver_kind")
+    for item in history["identities"]:
+        if item["grants"]:
+            kind = item["kind"]
             key = kind if kind in ("human", "ai") else "unrecorded"
-            counts[key] = counts.get(key, 0) + 1
+            counts[key] = counts.get(key, 0) + item["grants"]
     return counts
 
 
@@ -192,8 +196,7 @@ def approval_history(root: Path, client: str | None = None) -> dict:
     if client:
         names = [client]
     else:
-        clients = root / "clients"
-        names = sorted(p.name for p in clients.iterdir() if (p / "client.json").is_file()) if clients.is_dir() else []
+        names = [row["slug"] for row in ws.list_clients(root)]
     launches: dict[tuple, int] = {}
     unverified = 0
     malformed = 0
@@ -348,7 +351,7 @@ def _sidecar_problems(root: Path, sidecar: dict | None, profile: str, entries: d
     except OSError:
         actual = None
     recorded = sidecar.get("settings_sha256")
-    if recorded != actual:
+    if actual is None or recorded != actual:
         now = f"hashes to {actual}" if actual else "cannot be read"
         problems.append(f"the permission sidecar {permissions.PROFILE_FILE} records settings_sha256 "
                         f"{recorded or 'none'}, but .claude/settings.json {now}: the rules changed after they were "
@@ -395,6 +398,7 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
             problems.append(f'set "timeout": {HOOK_TIMEOUT} on the torque.gate hook entry')
         if hook["disabled_by"]:
             problems.append("hooks are disabled by " + "; ".join(hook["disabled_by"]))
+        problems += hook["ungated"]
     # R43: the hook runs the interpreter written in settings; one this account cannot run fails open.
     commands = list(dict.fromkeys(command for event in HOOK_EVENTS for _, command in entries[event]))
     fix = rewrite_command(root, profile, sidecar, entries)
@@ -402,7 +406,7 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
     problems += list(dict.fromkeys(p for p in (_interpreter_problem(c, replace_python, root) for c in commands) if p))
     problems += _post_hook_problems(entries, hook["commands"], profile, fix)
     checked = profile if profile in permissions.PROFILES else "interactive"
-    drift = permissions.drift(_settings(root), permissions.generate(checked), checked)
+    drift = permissions.drift(_settings(root, problems), permissions.generate(checked), checked)
     gated = [item for item in drift if item.startswith(_GATED_DRIFT)]
     drift = [item for item in drift if item not in gated]
     if drift:
@@ -452,6 +456,9 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
         item = consent.load_consent(root, client)
         issues = consent.consent_problems(item, client=ws.slug_for(client))
         problems += [f"{client}: {issue}" for issue in issues]
+        for issue in agreement_problems(ws.load_client(root, client)[0], item):
+            # The account a session uses need not be able to read the private copy.
+            (problems if issue == COPY_CHANGED else advice).append(f"{client}: {issue}")
         client_view = {"consent": item.get("status") if item else None, "orgs": []}
         if live and item and not issues:
             if resolve is None:
@@ -561,14 +568,10 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
                 advice.append(f"remove the doctor's probe launch record {record_id}.launch from the client's "
                               "approvals/consumed folder")
     try:
-        by_kind = approvals_by_kind(root, client if client_view is not None else None)
-    except (OSError, ValueError, KeyError, ws.WorkspaceError) as exc:
-        by_kind = None
-        advice.append(f"approvals by kind could not be counted: {exc}")
-    try:
         history = approval_history(root, client if client_view is not None else None)
+        by_kind = _grant_counts(history)
     except (OSError, ValueError, KeyError, TypeError, ws.WorkspaceError, delegation.Refusal) as exc:
-        history = None
+        history = by_kind = None
         advice.append(f"launches and approval identities could not be read from the approval log: {exc}")
     if history and history.get("malformed"):
         advice.append(f"{history['malformed']} approval-log rows record an approver identity with malformed "
@@ -577,7 +580,7 @@ def report(root: Path, client: str | None, live: bool = False, resolve=None, pro
     return {"ready": not problems, "problems": problems, "advice": advice, "probes": probes, "checks": checks,
             "approval_verify": verify, "client": client_view, "profile": profile,
             "delegates": {role: delegation.delegate_for(config, role) for role in delegation.ROLES},
-            "setup_steps": setup_steps(root), "approvals_by_kind": by_kind, "approval_history": history}
+            "setup_steps": setup_steps(root, client), "approvals_by_kind": by_kind, "approval_history": history}
 
 
 def print_report(result: dict, out=None) -> None:

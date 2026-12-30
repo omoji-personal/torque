@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import stat
 import xml.etree.ElementTree as ET
 
 # Public nonprofit packages commonly installed in client orgs. A workspace adds
@@ -17,7 +18,8 @@ MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 
 def _manifest_members(path: Path) -> list[str]:
     try:
-        if path.stat().st_size > MAX_MANIFEST_BYTES:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_MANIFEST_BYTES:
             return []
         root = ET.fromstring(path.read_bytes())
     except (OSError, ET.ParseError, ValueError, LookupError):
@@ -29,8 +31,9 @@ def find_namespaces(argv: list[str], cwd: Path, extra: tuple[str, ...] = ()) -> 
     """Sorted managed namespace prefixes named by the command or its manifest."""
     managed = {n.casefold() for n in (*DEFAULT_MANAGED, *extra) if isinstance(n, str)}
     from . import argv_flags
+    from .before_state import DESTRUCTIVE_FLAGS
     texts = list(argv)
-    for value in argv_flags.values(argv, MANIFEST_FLAGS):
+    for value in argv_flags.values(argv, (*MANIFEST_FLAGS, *DESTRUCTIVE_FLAGS)):
         texts += _manifest_members(Path(cwd) / value)
     found = {m.group(1) for text in texts for m in _PREFIX.finditer(text)}
     return sorted(n for n in found if n.casefold() in managed)

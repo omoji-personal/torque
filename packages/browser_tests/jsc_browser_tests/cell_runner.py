@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from .runner import FlowResult
+from .runner import FlowResult, StepResult
 from .preconditions import evaluate as _evaluate_precondition, UnknownToken
 from .diagnostics import exception_detail, redact
 
@@ -27,6 +27,8 @@ def steps_status(steps) -> tuple[str, str | None]:
         return "SKIP", "All browser steps were skipped or not applicable"
     if not observed or any(s.fidelity == "BACKEND_DIAGNOSTIC" for s in steps):
         return "INCOMPLETE", "Backend diagnostics do not establish browser coverage"
+    if any(s.status in ("PASS", "WARN") and s not in observed for s in steps):
+        return "INCOMPLETE", "A browser step has unknown fidelity"
     if any(s.status == "SKIP" for s in steps):
         return "INCOMPLETE", "Some browser steps were skipped"
     return ("WARN" if any(s.status == "WARN" for s in steps) else "PASS"), None
@@ -34,7 +36,7 @@ def steps_status(steps) -> tuple[str, str | None]:
 
 async def run_cell(flow, ctx) -> FlowResult:
     result = FlowResult(
-        flow_name=getattr(flow, "name", None) or flow.spec.name,
+        flow_name=getattr(flow.spec, "name", None) or flow.name,
         profile=ctx.profile,
         target_org=ctx.target_org,
         overall_status="INCOMPLETE",
@@ -51,6 +53,13 @@ async def run_cell(flow, ctx) -> FlowResult:
             result.error = f"unknown precondition token: {_token}"
             result.duration_seconds = time.monotonic() - t0
             return result
+        except Exception as exc:
+            _ok, _reason = None, f"Check unavailable ({type(exc).__name__})"
+        if _ok is None:
+            result.overall_status = "INCOMPLETE"
+            result.error = f"Could not verify {_token}. {_reason}"
+            result.duration_seconds = time.monotonic() - t0
+            return result
         if not _ok:
             result.overall_status = "SKIP"
             result.side_effects = {"skipped": _reason, "requires": _token}
@@ -59,10 +68,21 @@ async def run_cell(flow, ctx) -> FlowResult:
     try:
         ctx.handles = await flow.provision(ctx) or {}
         steps = await flow.run(ctx.page, ctx, ctx.variation)
-        result.steps = steps or []
+        if steps is not None and (not isinstance(steps, (tuple, list))
+                                  or any(not isinstance(step, StepResult) for step in steps)):
+            raise ValueError("Flow returned invalid browser steps")
+        result.steps = list(steps or [])
         result.overall_status, result.error = steps_status(result.steps)
         try:
-            result.side_effects = await flow.verify_side_effects(ctx) or {}
+            checks = await flow.verify_side_effects(ctx)
+            if checks is not None and not isinstance(checks, dict):
+                raise ValueError("Flow returned invalid verification results")
+            result.side_effects = checks or {}
+            if (result.overall_status != "FAIL"
+                    and any(str(k).endswith("_check") and v not in ("PASS", "FAIL", "SKIP")
+                            for k, v in result.side_effects.items())):
+                result.overall_status = "INCOMPLETE"
+                result.error = "A verification check returned an unknown result"
             # verify_side_effects reports its assertions as dict values (by convention
             # "<name>_check": "PASS"|"FAIL"|"SKIP"). cell_runner previously ignored these
             # — a flow whose only assertion lived in the verify dict (e.g. accept_check,

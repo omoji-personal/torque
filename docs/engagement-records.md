@@ -36,17 +36,31 @@ Initiatives never get client-only powers: `--org` on `change create`,
 An archived initiative refuses new sessions, changes, notes and checks until
 `torque initiative set-state NAME active --workspace PATH` reopens it.
 `torque engagement list --workspace PATH` shows clients and initiatives together.
+Use the registered name or the listed slug. If typing an accent selects a different
+name, Torque stops. Copy the slug from the list to select the intended folder.
+
+When adding either kind, Torque checks the resulting folder name on every system.
+Windows reserves `con`, `prn`, `aux`, `nul`, `com1` through `com9` and `lpt1` through
+`lpt9`. Use a longer name such as `Acme Plan`. Older registrations keep working on
+systems that can store those names.
 
 A client needs no org alias (`torque client add NAME --workspace PATH` without `--org`).
 `torque client set-org --workspace PATH --client NAME --target-org ALIAS` sets or changes
 it: the registration (`client.json`) keeps the earlier alias in `org_history`, and the
 change is recorded as a session record, so `context` and `handoff` show it. An alias is a
 name for an org, not the org: no org is called, and the consent record, which binds approved
-aliases to org Ids for connected mode, is never changed by this command. The output names
-what depended on the old alias: whether consent approves the new one (connected mode refuses
-an unapproved alias until the owner records consent), and each change whose planned org is the
-old alias. In connected mode the gate reads the command as an org write, so it needs the
+aliases to org Ids for connected mode, is never changed by this command. If there is a
+readable consent record, the output says whether it approves the new alias. When the alias
+changes, Torque also lists readable changes that planned to use the old alias.
+In connected mode the gate reads the command as an org write, so it needs the
 owner's approval like any command that names an org with `--target-org`.
+
+`torque client consent sign-off` and `torque client consent show` check the saved
+agreement copy against its recorded hash and check the recording time. Both
+list problems with `--json`. `torque doctor --workspace PATH --client NAME` also
+reports a missing, changed or unreadable copy. The account running the check
+needs read access to the private copy. These warnings leave connected access
+unchanged. Inspect the original agreement before relying on the record.
 
 ## Session records
 
@@ -69,8 +83,13 @@ torque session add --workspace . --client sample --status verified \
 | `--accepted-by TEXT` | `accepted_by` | who, as you report, accepted the work; required with `--status accepted`; shown as "(reported)", never as Torque's confirmation |
 | `--corrects SESSION_ID` | `corrects` | an earlier record of the same client or initiative that this one corrects |
 | `--resolves SESSION_ID` | `resolves` | an earlier incomplete item of this client or initiative that the new record reports finished |
-| `--evidence FILE` (repeatable) | `evidence` | each file referenced and hashed, in order |
-| `--input FILE` or `-` | | the same fields as a JSON or YAML mapping (keys are the option names, `learned` included); an option on the command line wins over the file |
+| `--evidence FILE` (repeatable) | `evidence` | one reference and hash per distinct resolved path, in order |
+| `--input FILE` or `-` | | JSON or YAML session fields, including `learned`, up to 1,000,000 characters. Use option names without `--` (`as-user` or `as_user`). Pass the workspace and client or initiative separately. Command-line values replace file values. |
+
+Give each field once in the draft. Two spellings of one field count as a duplicate.
+An explicit field can override a shared YAML default with the same spelling.
+Keep the draft, evidence and any exported handoff out of other client and initiative
+folders, including those in a second workspace.
 
 `--status verified` without all of `--check`, `--as-user`, `--in-org` and `--not-covered`
 still saves and prints one hint naming each part still unstated (`hints` in `--json` output).
@@ -90,12 +109,14 @@ Earlier versions ignore resolution links and can still show the original item as
 
 Schema note. Records keep `"schema": "torque.session/1"`, `status_basis: user_reported` and
 `independently_verified: false`; every new field is optional and appears only when given.
-One evidence file is stored as an object, exactly as earlier versions wrote it; two or more
+One distinct evidence path is stored as an object, as in earlier versions. Two or more are stored
 as an ordered list of such objects. Readers return `evidence_items` (location, recorded
 SHA-256, integrity of each) and keep `evidence_integrity` and `evidence_location` (the
 first file's; with several, the integrity is the first that does not match). Torque 2.0.0a21
 and earlier read every record except one with several evidence files or the status
 `accepted`: it skips that record and names it as unreadable, never silently.
+Current readers also understand a single `check.kind` from an earlier build.
+They display it in `check.kinds` and leave the original file alone.
 
 ## Record what actually happened
 
@@ -116,21 +137,22 @@ torque change verify-deploy "$change_id" --workspace ../torque-private --client 
 
 Replace the job and component with actual values from the operation; the command
 is a live, read-only report, not a deploy. Repeat `--component` for the intended
-scope or supply `--manifest package.xml`. It retains the technical observation,
-requested scope and private raw report. A validation job is distinguished from a
+scope or supply `--manifest package.xml`. Torque saves the observation and requested
+scope, plus a private raw report when available. It distinguishes validation from
 deployment. Metadata success never marks the business criteria passed.
 
-A change can grow. `torque change criterion add CHANGE_ID --text TEXT` adds a criterion
-with the next ID (`AC3` after `AC2`), so a draft created without criteria can mature;
-`torque change criterion retire CHANGE_ID AC2 --reason TEXT` retires one. IDs are stable:
-a retired criterion keeps its ID (never reused) and its earlier checks, is no longer counted
+From the workspace root, `torque change criterion add CHANGE_ID --workspace . --client sample --text TEXT`
+adds a criterion with the next ID (`AC3` after `AC2`), even if the draft started with none.
+`torque change criterion retire CHANGE_ID AC2 --workspace . --client sample --reason TEXT` retires one.
+A retired criterion keeps its ID (never reused) and its earlier checks, is no longer counted
 as open, and cannot be checked again. `torque session add ... --change CHANGE_ID` links a
 session to a change in the same engagement. `change show` and `change handoff` list
 linked records (`linked_sessions` in JSON). Sessions can also stand alone.
 
 A failed check remains in history when a later check passes. The criterion table
-shows the latest reported check; the evidence history retains both. Decisions and
-next steps are append-only notes, so supersede stale instructions with a clear new
+shows the latest reported check and the evidence history retains both. If a later
+check is damaged, Torque can show `unknown` in place of an earlier pass.
+Decisions and next steps are append-only notes, so supersede stale instructions with a clear new
 note rather than assuming the software inferred that work was completed.
 
 ## Resume and hand over
@@ -146,7 +168,8 @@ open records (marked `incomplete` without a correction or resolution), open acce
 and corrections. Records marked `incomplete` that fall outside the window are counted in
 one line with the command that shows them, so open work does not drop out of sight. Then
 come the lessons, the notes and the changes, and the history last. It shows the 20 newest
-session records (`--limit N`, `--since DATE`, `--all` for every one) and says how many
+session records by default. `--limit N` sets the count and `--since DATE` filters by date.
+`--all` removes the count limit but keeps `--since` if given. The output says how many
 there are (`sessions_total`, `sessions_returned`, `sessions_truncated` and `more_command`
 in JSON). The text prints at most 40,000 characters (`--max-chars N`, at least 2,000):
 where things stand and lessons come first. The final line names cuts, including long
@@ -157,31 +180,52 @@ steps apiece. Use each `show_command` for its full history. A
 corrected record is shown with the records that correct it; a correction of a record
 outside the window is listed with that record's date, and older corrections are counted.
 
+For session history, context and handoffs, a date such as `--since 2026-11-01`
+starts at local midnight. A time without an offset is also local. To distinguish
+the two occurrences of 1:30 a.m. when daylight saving time ends, include the
+offset, as in `2026-11-01T01:30:00-04:00` or `2026-11-01T01:30:00-05:00`.
+Use `Z` for UTC. The filter includes records at the specified instant.
+
+Within an engagement's `context/` folder, Torque reads Markdown files in
+case-sensitive filename order on every system. Both `.md` and `.MD` work.
+A UTF-8 byte order mark at the start of a note takes no space in the text budget.
+
 Use `change show --json` for the full change. A focused `change handoff` includes the
 outcome, criteria, decisions, metadata observations, evidence and next actions.
 
 `torque handoff` opens with the latest record, open items, criteria and corrections.
 Lessons, notes, changes and session history follow. It includes the newest 20 records
 and up to 24,000 characters of notes by default. Set the window with `--since DATE` or
-`--limit N`. Use `--all` for the full journal and up to 65,536 characters per notes file.
-`--change ID` filters changes and linked sessions. Engagement notes and lessons remain.
+`--limit N`. Here `--all` ignores `--since` and includes up to 65,536 characters per notes file.
+`--change ID` filters changes and linked sessions even with `--all`. The heading names the change.
+Leave off `--change` for the full journal. Engagement notes and lessons remain.
 
 Review before sharing. Workspace evidence uses relative paths. External evidence can
 show the author's full folder path. Markdown includes decisions and observations that
 the `--format json` change summaries (`torque.handoff/1`) omit.
 
-`--output FILE` writes the document. Run again with the same file, it replaces the file it
-wrote last time (through a temporary file and a rename) and keeps the previous content as
-`FILE.bak`. A file that was edited since Torque wrote it, or that Torque did not write, is
+`--output FILE` writes the document. For `torque handoff`, use `--format json` for a JSON
+file. With `--output`, `--json` reports where the file was saved. A repeat export replaces
+an unchanged file through a temporary file and a rename and keeps the replaced text in
+`FILE.bak`. The next export replaces that backup. If `FILE.bak` holds anything else, Torque
+first saves it as `FILE.bak.1`, `FILE.bak.2` or the next free name.
+A file edited since Torque wrote it, or that Torque did not write, is
 kept. Torque writes `FILE.new` or stops if that exists too. `--force` replaces the original
-and keeps `FILE.bak`. Torque records each main file's hash in the
-engagement's `state/exports.json`. `change handoff --output` works the same way. Review
-private references before sending a report to a client; saving it does not send anything.
+and keeps `FILE.bak`. Even with `--force`, if Torque detects an edit during export,
+it writes the new text to `FILE.new` or the next free numbered copy.
+Finish editing first because a save between the last check and replacement can still be lost.
+Torque records each main file's hash in the
+engagement's `state/exports.json`. `change handoff --output` uses the same backup rules.
+For that command `--json` also sets the file format. Exports for one engagement take
+turns updating the file list. A damaged list stops the export. If saving the list
+fails after the document was written, check the named file before retrying.
+Review private references before sending a report to a client. Saving it does not send anything.
 
 Session evidence is a reference to the original file, while `change check
---evidence` captures a private copy. Session resumption and handoffs recheck the
-recorded hash and report changed, missing or unavailable files. An unchanged hash
-establishes byte consistency only; the session's result remains user-reported.
+--evidence` captures a private copy. Context and `torque handoff` recheck session evidence
+in their window. `change handoff` checks the change's copies and lists session summaries.
+For linked session evidence, use `torque handoff` with `--change ID`. Torque reports changed,
+missing or unavailable files. A matching hash confirms only the bytes. The result remains user-reported.
 These checks leave the original journal untouched. `torque doctor --workspace
 PATH --client NAME` inspects all of that client's sessions and change records,
 including older entries outside the recent context summary.
@@ -195,7 +239,18 @@ even when a copy exists inside the workspace. A reference from an earlier versio
 could not say which it was, is looked for in the client's own folder when its absolute
 path no longer opens.
 
-History views skip and name damaged records, stray files and sync conflicts.
+When a Unix filename cannot be represented on Windows, the session stays
+readable and the evidence is unavailable there. This includes a trailing dot
+or space, a colon, and device names such as `con.txt`. Use the original
+system to check the file.
+
+History views name damaged records they skip. They look for `*.json` session and change event
+files with a lower-case extension even on Windows, and for change folders named like change IDs.
+Other stray files may go unmentioned.
+With `--json`, check stderr for warnings from `session show`, `session list` and
+`change list`. A skipped entry might have corrected the entry you are reading.
+If a later check is unreadable, the summary shows `unknown` for the affected criterion
+until there is a readable later check. Review the skipped record before relying on an old pass.
 `change show` and `handoff --change` stop if the selected change itself is damaged.
 Move unreadable files aside before rerunning doctor. Torque leaves their contents intact.
 
@@ -215,14 +270,22 @@ replacement, so concurrent updates retain both entries.
 
 ## Errors
 
-Torque's own commands (everything except the packages reached through `deploy`, `data`,
-`org`, `recover`, `advisory`, `qa`, `logs`, `browser`, `meeting`, `lesson`, `probes`, which
-keep their own parsers) report a failure on stderr as `torque: MESSAGE` and exit non-zero:
-2 for an argument or input error, 3 for a refusal, 4 when `session add` saved the record but
-not a lesson. An argument error names the subcommand and prints its usage
-(`usage: torque client add ...`), not the top-level list.
+The main parser reports argument and input errors on stderr and exits 2. Argument
+errors name the subcommand and print its usage (`usage: torque client add ...`).
+For session records and handoffs, blank or conflicting values for options such as
+`--workspace`, `--client`, `--input` or `--output` also stop the command.
+With `--json`, these errors also produce a `torque.error/1` object on stdout.
 
-With `--json`, the same failure is also one JSON object on stdout:
+Check the individual command before interpreting other nonzero exits. For example,
+`check result` can report bad input on stderr alone. `change verify-deploy` exits 3
+for a recorded result other than pass. A delegated refusal exits 3 and with `--json`
+can report only on stdout. Exit 4 from `session add` means the record was saved but
+at least one lesson was not. Retry just the lesson.
+
+`deploy`, `data`, `org`, `recover`, `revert`, `advisory`, `qa`, `logs`, `browser`, `meeting`,
+`lesson`, `probes` and `ai-regression` use their own package parsers.
+
+An unknown client can give this error with `--json`.
 
 ```json
 {"schema": "torque.error/1", "ok": false, "code": "unknown_client",
@@ -230,9 +293,9 @@ With `--json`, the same failure is also one JSON object on stdout:
  "next_command": "torque client list --workspace ...", "exit_code": 2}
 ```
 
-`code` is one of `usage` (with `usage`, the subcommand's usage line), `not_a_workspace`,
+Codes include `usage` (with the subcommand's usage line), `not_a_workspace`, `folder_not_empty`,
 `unknown_client`, `no_client_selected`, `outside_engagement`, `os_error`, `refused` (with
-`reason_class`) or `invalid_input`. A folder inside a workspace is named as such, with the
+`reason_class`) and `invalid_input`. A folder inside a workspace is named as such, with the
 nearest workspace (`this folder is not a Torque workspace ...; the nearest one is PATH`). An
 unknown client lists the workspace's own client slugs in full mode; in build-only and
 connected mode, where a session works for one client, it names none and gives the

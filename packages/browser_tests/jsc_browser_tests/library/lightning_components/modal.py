@@ -52,6 +52,7 @@ class LightningModal:
         try:
             btn = self._root.locator("[data-close-button]").first
             await btn.click(timeout=timeout)
+            await self._root.wait_for(state="hidden", timeout=timeout)
             return StepResult(
                 step_name=step, status="PASS", fidelity="USER_FIDELITY",
                 duration_seconds=time.monotonic() - t0,

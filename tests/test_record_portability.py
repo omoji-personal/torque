@@ -2,6 +2,7 @@
 resolves after a move, a stray record is skipped visibly instead of stopping context, and a
 missing workspace, client or change is named as missing. Synthetic workspaces only."""
 import contextlib
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -43,6 +44,63 @@ def rewrite_evidence(alpha, entry, evidence):
     record = json.loads(path.read_text(encoding="utf-8"))
     record["evidence"] = evidence
     path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_iso_record_times_and_two_occurrences_of_the_same_hour(tmp_path):
+    root = ws.init_workspace(tmp_path / "Acmé Consulting", "Acme")
+    client = ws.add_client(root, "Beta")
+    for stamp in ("2026-11-01T05:30:00.1Z", "2026-11-01T01:30:00-05:00"):
+        session = ws.add_session(root, "Beta", stamp)
+        change = changes.create_change(root, "Beta", stamp, "Acme")
+        for path in (client / "sessions" / (session["id"] + ".json"),
+                     client / "changes" / change["id"] / "change.json"):
+            row = json.loads(path.read_bytes())
+            path.write_text(json.dumps(dict(row, created_at=stamp)), encoding="utf-8")
+    since = ws.parse_since("2026-11-01T01:45:00-04:00")
+    assert [r["title"] for r in changes.list_changes(root, "Beta")] == [
+        "2026-11-01T01:30:00-05:00", "2026-11-01T05:30:00.1Z"]
+    assert len(ws.list_sessions(root, "Beta", since=since)) == 1
+    for view in (ws.get_context, ws.handoff_data):
+        result = view(root, "Beta", since=since)
+        assert result["record_problems"] == []
+        assert [s["summary"] for s in result["sessions"]] == ["2026-11-01T01:30:00-05:00"]
+
+
+def test_short_fraction_in_since():
+    assert ws.parse_since("2026-11-01T05:30:00.1Z") == ws.parse_since("2026-11-01T05:30:00.100000+00:00")
+
+
+@pytest.mark.parametrize("error", [OverflowError, OSError, ValueError])
+def test_since_reports_local_conversion_error(monkeypatch, error):
+    class Clock(datetime):
+        def astimezone(self, *args):
+            raise error()
+
+    monkeypatch.setattr(ws, "datetime", Clock)
+    with pytest.raises(ws.WorkspaceError, match="--since"):
+        ws.parse_since("0001-01-01")
+
+
+def test_context_uses_the_same_filename_order_and_extensions(tmp_path):
+    client = tmp_path.resolve() / "clients" / "acme"
+    folder = client / "context"
+    folder.mkdir(parents=True)
+    for name in ("acme.md", "Beta.md", "Extra.MD"):
+        (folder / name).write_text("Acmé", encoding="utf-8")
+    notes, files = ws._context_notes(client, 4)
+    assert [entry["title"] for entry in files] == [
+        "Client context: Beta.md", "Client context: Extra.MD", "Client context: acme.md"]
+    assert notes == {"Client context: Beta.md": "Acmé"}
+
+
+def test_context_budget_ignores_utf8_bom_and_counts_crlf_as_one(tmp_path):
+    client = tmp_path.resolve() / "clients" / "acme"
+    client.mkdir(parents=True)
+    (client / "context.md").write_bytes("Acmé\r\n".encode("utf-8-sig"))
+    notes, files = ws._context_notes(client, 5)
+    assert notes == {"Client notes": "Acmé\n"}
+    assert files[0]["shown_chars"] == 5
+    assert files[0]["bytes"] == 10
 
 
 def test_evidence_inside_the_workspace_is_recorded_relative_to_it(firm):
@@ -258,3 +316,63 @@ def test_show_command_keeps_the_workspace_as_given(firm, monkeypatch):
     changes.create_change(root, "Alpha", "Synthetic change", "Outcome")
     monkeypatch.chdir(root)
     assert "--workspace . " in ws.get_context(".", "Alpha")["changes"][0]["show_command"]
+
+
+@pytest.mark.parametrize("operation", ["handoff", "session", "change"])
+def test_another_workspaces_client_is_not_an_external_artifact(firm, tmp_path, operation):
+    root, _, _, _ = firm
+    other = ws.init_workspace(tmp_path / "Acme", "Acme")
+    beta = ws.add_client(other, "Beta")
+    file = beta / "artifacts/notes.txt"
+    file.write_text("Beta draft", encoding="utf-8")
+    if operation == "handoff":
+        target = beta / "artifacts/handoff.md"
+        assert invoke(*scope(root, "handoff"), "--output", str(target))[0] == 2
+        assert not target.exists()
+    elif operation == "session":
+        with pytest.raises(ws.WorkspaceError, match="different client"):
+            ws.add_session(root, "Alpha", "Draft", evidence=file)
+    else:
+        item = changes.create_change(root, "Alpha", "Draft", "Review", ["Ready"])
+        with pytest.raises(ws.WorkspaceError, match="different client"):
+            changes.add_check(root, "Alpha", item["id"], "AC1", "pass", "Reviewed", file)
+
+
+def test_an_old_external_reference_now_in_another_workspace_keeps_the_session(firm, tmp_path, monkeypatch):
+    root, alpha, _, entry = firm
+    other = ws.init_workspace(tmp_path / "Acme", "Acme")
+    beta = ws.add_client(other, "Beta")
+    file = beta / "artifacts/notes.txt"
+    file.write_text("Private draft", encoding="utf-8")
+    rewrite_evidence(alpha, entry, {"path": str(file), "basis": BASIS, "scope": "external",
+                                    "sha256": hashlib.sha256(file.read_bytes()).hexdigest()})
+    reads = []
+    monkeypatch.setattr(ws, "_file_hash", lambda path: reads.append(path) or "")
+    session = ws.get_context(root, "Alpha")["sessions"][0]
+    assert session["id"] == entry["id"] and session["evidence_integrity"] == "unavailable"
+    assert reads == []
+
+
+@pytest.mark.parametrize("under_client", [False, True])
+def test_a_workspace_copy_inside_another_workspace_still_has_its_own_clients(firm, under_client):
+    root, alpha, _, _ = firm
+    other = ws.init_workspace((alpha if under_client else root) / "Acme", "Acme")
+    beta = ws.add_client(other, "Beta")
+    target = beta / "artifacts/handoff.md"
+    with pytest.raises(ws.WorkspaceError, match="different client"):
+        ws.client_output_path(root, "Alpha", target)
+    assert ws.client_output_path(other, "Beta", target) == target
+
+
+def test_old_evidence_inside_a_nested_workspace_is_unavailable(firm, monkeypatch):
+    root, alpha, _, entry = firm
+    other = ws.init_workspace(alpha / "artifacts/Acme", "Acme")
+    beta = ws.add_client(other, "Beta")
+    file = beta / "context.md"
+    rewrite_evidence(alpha, entry, {"path": str(file), "basis": BASIS, "sha256": "a" * 64,
+                                    "workspace_path": file.relative_to(root).as_posix()})
+    reads = []
+    monkeypatch.setattr(ws, "_file_hash", lambda path: reads.append(path) or "")
+    record = ws.get_context(root, "Alpha")["sessions"][0]
+    assert record["id"] == entry["id"] and record["evidence_integrity"] == "unavailable"
+    assert not reads

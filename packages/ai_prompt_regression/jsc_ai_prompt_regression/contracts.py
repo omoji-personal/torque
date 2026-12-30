@@ -37,7 +37,7 @@ def _coerce_bool(value, *, default: bool, field_name: str) -> bool:
         return default
     if isinstance(value, bool):
         return value
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and value in (0, 1):
         return bool(value)
     if isinstance(value, str):
         v = value.strip().lower()
@@ -47,7 +47,7 @@ def _coerce_bool(value, *, default: bool, field_name: str) -> bool:
             return False
         if v == "":
             return default
-        raise ValueError(f"{field_name}: ambiguous boolean string {value!r}")
+        raise ValueError(f"{field_name}: ambiguous boolean string")
     raise ValueError(f"{field_name}: cannot coerce {type(value).__name__} to bool")
 
 
@@ -76,6 +76,7 @@ class ValidationFinding:
     target_name: str
     path: str
     message: str
+    private_path: bool = False
 
 
 @dataclass
@@ -94,7 +95,7 @@ class ValidationResult:
             "status": self.status,
             "findings": [
                 {"severity": f.severity, "target_name": f.target_name,
-                 "path": f.path, "message": f.message}
+                 "path": "[undeclared key]" if f.private_path else f.path, "message": f.message}
                 for f in self.findings
             ],
         }
@@ -122,24 +123,28 @@ def parse_target_spec_yaml(raw: dict) -> TargetSpec:
     using the friendlier shape.
     """
     def get(*keys):
-        for k in keys:
-            if k in raw:
-                return raw[k]
-        return None
+        values = [raw[k] for k in keys if k in raw]
+        if any(type(v) is not type(values[0]) or v != values[0] for v in values[1:]):
+            raise ValueError(f"conflicting aliases for {keys[0]}")
+        return values[0] if values else None
 
     name = get("target_name", "Target_Name__c")
     if not name:
         raise ValueError("target_name (or Target_Name__c) is required")
     config_set = get("configuration_set", "Configuration_Set__c") or ""
-    mode = (get("mode", "Mode__c") or "").strip()
-    if mode not in ("Fields", "Records"):
-        raise ValueError(f"mode must be 'Fields' or 'Records' (got {mode!r})")
+    mode = get("mode", "Mode__c")
+    if not isinstance(mode, str) or mode.strip() not in ("Fields", "Records"):
+        raise ValueError("mode must be 'Fields' or 'Records'")
+    mode = mode.strip()
+    base = get("base_path", "Base_Path__c")
+    if base is not None and (not isinstance(base, str) or base and not _DOTPATH_RE.fullmatch(base)):
+        raise ValueError("invalid base path")
 
     spec = TargetSpec(
         target_name=str(name),
         configuration_set=str(config_set),
         mode=mode,
-        base_path=str(get("base_path", "Base_Path__c") or ""),
+        base_path=base or "",
         sobject_type=str(get("sobject_type", "SObject_Type__c") or ""),
         parent_field=str(get("parent_field", "Parent_Field__c") or ""),
         enforce_fls=_coerce_bool(get("enforce_fls", "Enforce_FLS__c"), default=True, field_name="enforce_fls"),
@@ -154,10 +159,10 @@ def parse_target_spec_yaml(raw: dict) -> TargetSpec:
         raw_paths = get("field_paths", "Field_Paths__c") or []
         if isinstance(raw_paths, str):
             raw_paths = [p.strip() for p in re.split(r"[,\n]", raw_paths) if p.strip()]
-        for p in raw_paths:
-            if not _DOTPATH_RE.match(str(p)):
-                raise ValueError(f"invalid dotpath in field_paths: {p!r}")
-        spec.field_paths = [str(p) for p in raw_paths]
+        if not isinstance(raw_paths, list) or not all(isinstance(p, str) and _DOTPATH_RE.fullmatch(p)
+                                                      for p in raw_paths):
+            raise ValueError("invalid dotpath in field_paths")
+        spec.field_paths = list(raw_paths)
         if not spec.field_paths:
             raise ValueError("Fields mode requires field_paths")
     else:  # Records
@@ -173,17 +178,23 @@ def parse_target_spec_yaml(raw: dict) -> TargetSpec:
                 elif "JSON Field:" in line and "Salesforce Field:" in line:
                     # "JSON Field: foo | Salesforce Field: bar__c"
                     parts = line.split("|")
-                    if len(parts) != 2:
-                        raise ValueError(f"unparseable field_mapping line: {line!r}")
+                    if (len(parts) != 2 or not parts[0].startswith("JSON Field:")
+                            or not parts[1].strip().startswith("Salesforce Field:")):
+                        raise ValueError("unparseable field_mapping line")
                     j = parts[0].split(":", 1)[1]
                     sf = parts[1].split(":", 1)[1]
                 else:
-                    raise ValueError(f"unparseable field_mapping line: {line!r}")
+                    raise ValueError("unparseable field_mapping line")
+                if j.strip() in parsed:
+                    raise ValueError("duplicate JSON field mapping")
                 parsed[j.strip()] = sf.strip()
             raw_map = parsed
         if not isinstance(raw_map, dict) or not raw_map:
             raise ValueError("Records mode requires field_mappings (dict or text)")
-        spec.field_mappings = {str(k): str(v) for k, v in raw_map.items()}
+        if not all(isinstance(k, str) and all(part.strip() for part in k.split("."))
+                   and isinstance(v, str) and _DOTPATH_RE.fullmatch(v) for k, v in raw_map.items()):
+            raise ValueError("invalid field mapping")
+        spec.field_mappings = dict(raw_map)
         if not spec.sobject_type:
             raise ValueError("Records mode requires sobject_type")
 
@@ -226,7 +237,7 @@ def _extra_keys(spec: TargetSpec, row: dict, paths, prefix: str = "") -> list[Va
                     path = ".".join(part for part in (prefix, parent, key) if part)
                     findings.append(ValidationFinding(
                         "P1", spec.target_name, path,
-                        f"strict_keys: unknown key {key!r} in base_path {spec.base_path!r}",
+                        "strict_keys: response contains an undeclared key", private_path=True,
                     ))
     return findings
 
@@ -393,9 +404,7 @@ def _find_first_balanced_json(text: str) -> tuple[int, int] | None:
                     depth -= 1
                     if depth == 0:
                         return i, j
-            # Unbalanced from this `{`; advance to find the next opener
-            i = i + 1
-            continue
+            return None  # An inner object cannot stand in for the missing end of its parent.
         i += 1
     return None
 
@@ -413,7 +422,8 @@ def safe_parse_json(raw: str) -> tuple[Any, str]:
     """
     if not raw or not raw.strip():
         return None, "empty response"
-    candidate_text = _strip_fences(raw)
+    # Keep the text outside a fence in view so a second answer cannot be hidden.
+    candidate_text = raw
     bounds = _find_first_balanced_json(candidate_text)
     if bounds is None:
         return None, "no balanced JSON object found in response"
@@ -428,6 +438,10 @@ def safe_parse_json(raw: str) -> tuple[Any, str]:
             depth -= 1
     if depth:
         return None, "expected a JSON object, found an array"
+    tail = candidate_text[end + 1:]
+    # Allow prose references like "{section 4}", but no second answer or unmatched closer.
+    if re.search(r'[{}]', re.sub(r'\{[A-Za-z][^{}"\n:]*\}', '', tail)) or tail.lstrip().startswith(("[", "]")):
+        return None, "multiple or incomplete JSON values"
     candidate = candidate_text[start : end + 1]
     try:
         return strict_json(candidate), ""

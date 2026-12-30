@@ -159,16 +159,13 @@ def test_guarded_route_fails_closed_when_the_username_cannot_be_read(monkeypatch
 
 
 @pytest.mark.parametrize("guarded", [False, True])
-def test_a_username_mismatch_stops_a_guarded_run_and_is_reported_elsewhere(monkeypatch, tmp_path, guarded):
+def test_a_username_mismatch_stops_every_run(monkeypatch, tmp_path, guarded):
     """Another org (or another user) behind the page: its username is not the alias's.
-    A connected run stops; elsewhere the a15 behavior stands and the report says so."""
+    No journey runs as somebody else, in connected mode or outside it."""
     stub(monkeypatch, guarded=guarded, username="admin@acme-prod.example")
     ran = fake_cell(monkeypatch)
     result = run(tmp_path)
-    if guarded:
-        assert ran == [] and result.overall_status == "INCOMPLETE"
-    else:
-        assert ran == ["standard"] and result.overall_status == "PASS"
+    assert ran == [] and result.overall_status == "INCOMPLETE"
     report = runner.identity_report(result)
     assert report["org_id_18"] is None and report["status"] == "ORG_MISMATCH"
 
@@ -457,7 +454,7 @@ def unguarded_session(monkeypatch, cdp_endpoint=None):
             return "Home"
 
     class FakeBrowser:
-        contexts = [types.SimpleNamespace(pages=[FakePage()])]
+        contexts = [types.SimpleNamespace(pages=[FakePage()], new_page=AsyncMock(return_value=FakePage()))]
 
         async def new_context(self, **options):
             return types.SimpleNamespace(new_page=AsyncMock(return_value=FakePage()), close=AsyncMock())

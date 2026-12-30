@@ -21,6 +21,23 @@ def package_outcome(status: str | None, code: int) -> str:
     return "partial"
 
 
+def _successful_envelope(data):
+    return isinstance(data, dict) and type(data.get("status", 0)) is int and data.get("status", 0) == 0
+
+
+def package_response(data, code):
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        return None, "partial"
+    status = result.get("Status", result.get("status"))
+    if result.get("status", status) != status:
+        return None, "partial"
+    outcome = package_outcome(status, code)
+    if outcome == "complete" and not _successful_envelope(data):
+        outcome = "partial"
+    return status, outcome
+
+
 def _containers(data):
     if not isinstance(data, dict):
         return []
@@ -64,7 +81,7 @@ def _one(rows, names):
 
 
 def _job_id(rows, prefix, expected=None):
-    values = [row[name] for row in rows for name in ('id', 'jobId') if row.get(name)]
+    values = [row[name] for row in rows for name in ('id', 'jobId') if name in row]
     if expected:
         values.append(expected)
     if not values:
@@ -123,6 +140,10 @@ def _consistent_deploy_details(rows):
     known = [value for value in (completed, total, ran) if value is not None]
     if known and any(value != known[0] for value in known):
         raise ValueError('Contradictory deploy test completion counts')
+    deployed = _count(rows, ('numberComponentsDeployed',))
+    components = _count(rows, ('numberComponentsTotal',))
+    if deployed is not None and components is not None and deployed != components:
+        raise ValueError('Contradictory deploy component counts')
 
 
 def deploy_outcome(data, exit_code=0, expected_job_id=None):
@@ -154,14 +175,14 @@ def deploy_outcome(data, exit_code=0, expected_job_id=None):
             _consistent_deploy_details(rows)
             errors = _count(rows, ('numberComponentErrors',))
             test_errors = _count(rows, ('numberTestErrors',))
-            if errors in (None, 0) and test_errors in (None, 0):
+            if errors in (None, 0) and test_errors in (None, 0) and _successful_envelope(data):
                 return 'complete', job_id
     except ValueError:
         pass
     return 'partial', job_id
 
 
-def bulk_outcome(data, exit_code=0, expected_job_id=None):
+def bulk_outcome(data, exit_code=0, expected_job_id=None, *, payload=None):
     """Return (snapshot status, job ID), retaining IDs from CLI error.data.
 
     A JobComplete error without counts needs an exact-job results query. The
@@ -194,6 +215,18 @@ def bulk_outcome(data, exit_code=0, expected_job_id=None):
             return ('applied_partial' if processed > failed else 'failed'), job_id
         if failed:
             return ('applied_partial' if processed > failed else 'failed'), job_id
+        if not _successful_envelope(data):
+            return 'partial', job_id
+        # Older jobs may have no recorded input size. Check every size we do have.
+        saved = payload or {}
+        if "record_ids" in saved:
+            ids = saved["record_ids"]
+            expected = len(ids) if isinstance(ids, list) else None
+        else:
+            size = saved.get("input_row_count")  # The check of the result IDs refuses an unusable size.
+            expected = saved.get("input_record_count", size if type(size) is int else processed)
+        if type(expected) is not int or expected != processed:
+            return ('applied_partial' if processed else 'partial'), job_id
         return 'complete', job_id
     except ValueError:
         return 'partial', job_id

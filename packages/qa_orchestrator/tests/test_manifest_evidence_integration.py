@@ -136,7 +136,7 @@ def test_new_invalid_run_does_not_fall_back_or_invoke_provider(corruption, monke
 
 
 @pytest.mark.parametrize("outside", ["sibling-client", "sibling-run", "symlink-file", "symlink-run", "symlink-target"])
-def test_artifact_scope_escape_is_rejected(tmp_path, monkeypatch, outside):
+def test_artifact_scope_escape_is_rejected(tmp_path, monkeypatch, outside, make_link):
     manifest, shot, payload = run_artifacts()
     other_manifest, other_shot, _ = run_artifacts(run="other-run")
     if outside == "sibling-client":
@@ -146,12 +146,12 @@ def test_artifact_scope_escape_is_rejected(tmp_path, monkeypatch, outside):
         payload["cells"][0]["steps"][0]["screenshot_path"] = str(other_shot)
     elif outside == "symlink-file":
         shot.unlink()
-        shot.symlink_to(other_shot)
+        make_link(shot, other_shot)
     elif outside == "symlink-run":
-        (manifest.parent / "linked-run").symlink_to(other_manifest.parent, target_is_directory=True)
+        make_link(manifest.parent / "linked-run", other_manifest.parent)
     else:
         base = Path(os.environ["TORQUE_WORKSPACE"]) / "state" / "qa-tests"
-        (base / TARGET).symlink_to(other_manifest.parent, target_is_directory=True)
+        make_link(base / TARGET, other_manifest.parent)
     manifest.write_text(json.dumps(payload), encoding="utf-8")
     os.utime(other_manifest, (10, 10))
     os.utime(manifest, (20, 20))
@@ -242,6 +242,7 @@ def test_exact_job_retains_complete_json_and_expected_scope(monkeypatch, status,
                   for index in range(40)]
     payload = {"status": 0, "result": {"id": JOB, "status": status, "done": True,
                "success": status == "Succeeded", "checkOnly": False,
+               "numberComponentErrors": 0, "numberTestErrors": 0,
                "details": {"componentSuccesses": components}}}
     raw = json.dumps(payload)
     assert len(raw) > 1500
@@ -289,3 +290,36 @@ def test_screenshots_are_found_when_a_long_workspace_path_shortened_the_target_f
     manifest.write_text(json.dumps({"target_org": TARGET, "runid": "r", "cells": []}), encoding="utf-8")
     found, payload, _ = dispatcher._vision_manifest_inventory(TARGET)
     assert found == manifest.resolve() and payload["target_org"] == TARGET
+
+
+
+def test_new_unfinished_run_never_falls_back_to_a_finished_one(monkeypatch):
+    old, _, _ = run_artifacts(run="old")
+    os.utime(old, (10, 10))
+    new = old.parent.parent / "new"
+    new.mkdir()
+    (new / "screenshot.png").write_bytes(b"unfinished")
+    calls = analyze_stub(monkeypatch)
+    assert dispatcher.dispatch_vision(TARGET, "acme").status in ("ERROR", "MANUAL_REQUIRED")
+    assert not calls
+
+
+@pytest.mark.parametrize("problem", ["linked", "conflict", "duplicate_key"])
+def test_ambiguous_screen_evidence_never_reaches_the_provider(monkeypatch, problem):
+    manifest, shot, payload = run_artifacts()
+    other = shot.with_name("beta.png")
+    other.write_bytes(b"other step")
+    if problem == "linked":
+        shot.rename(shot.with_suffix(".before"))
+        try:
+            shot.symlink_to(other)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable")
+    elif problem == "conflict":
+        payload["cells"][0]["steps"][0]["screenshot"] = str(other)
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        manifest.write_text('{"target_org":"beta",' + json.dumps(payload)[1:], encoding="utf-8")
+    calls = analyze_stub(monkeypatch)
+    assert dispatcher.dispatch_vision(TARGET, "acme").status == "ERROR"
+    assert not calls

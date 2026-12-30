@@ -17,9 +17,12 @@ REQUIRED_FIELDS = {"id", "domain", "title", "symptom", "cause", "remedy",
 @lru_cache(maxsize=1)
 def entries() -> tuple[dict, ...]:
     path = files("jsc_advisory").joinpath("data/salesforce-platform.json")
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
-        raise ValueError("Salesforce catalogue root must contain an entries list")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError("Salesforce catalogue could not be read") from exc
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list) or not raw["entries"]:
+        raise ValueError("Salesforce catalogue must contain a nonempty entries list")
     seen: set[str] = set()
     clean: list[dict] = []
     for item in raw["entries"]:
@@ -28,11 +31,21 @@ def entries() -> tuple[dict, ...]:
         missing = REQUIRED_FIELDS - set(item)
         if missing:
             raise ValueError(f"catalogue entry {item.get('id', '?')} missing {sorted(missing)}")
+        if any(not isinstance(item[k], str) or not item[k].strip()
+               for k in REQUIRED_FIELDS - {"triggers"}):
+            raise ValueError("catalogue entry has missing or invalid text")
         if item["id"] in seen:
             raise ValueError(f"duplicate catalogue id: {item['id']}")
         seen.add(item["id"])
-        if not isinstance(item["triggers"], list):
-            raise ValueError(f"catalogue entry {item['id']} triggers must be a list")
+        patterns = item["triggers"]
+        if (not isinstance(patterns, list) or not patterns
+                or not all(isinstance(p, str) and p.strip() for p in patterns)):
+            raise ValueError("catalogue entry has invalid triggers")
+        try:
+            for pattern in patterns:
+                re.compile(pattern, re.I)
+        except (re.error, OverflowError, RecursionError) as exc:
+            raise ValueError("catalogue entry has an invalid trigger pattern") from exc
         clean.append(item)
     return tuple(clean)
 
@@ -82,4 +95,13 @@ def closure_report(command: str) -> dict:
 
 def provenance() -> dict:
     path = files("jsc_advisory").joinpath("data/provenance.json")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError("Salesforce catalogue provenance could not be read") from exc
+    if (not isinstance(raw, dict)
+            or not all(isinstance(raw.get(k), str) and raw[k].strip()
+                       for k in ("source_project", "source_path", "source_commit", "source_sha256"))
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", raw["source_sha256"])):
+        raise ValueError("Salesforce catalogue provenance has no valid source information")
+    return raw

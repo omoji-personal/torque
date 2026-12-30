@@ -56,7 +56,9 @@ def _without_annotations(tokens: list[str]) -> tuple[list[str], list[str]]:
 
 def _type_text(tokens: list[str]) -> str:
     """Validate simple/qualified types, collection generics and arrays."""
-    def consume(index: int) -> int:
+    def consume(index: int, depth: int = 0) -> int:
+        if depth > 128:
+            raise ValueError("Collection type is nested too deeply")
         if index >= len(tokens) or not _IDENT.fullmatch(tokens[index]):
             raise ValueError("Expected a type identifier")
         typename = tokens[index].lower()
@@ -69,10 +71,10 @@ def _type_text(tokens: list[str]) -> str:
         if index < len(tokens) and tokens[index] == "<":
             if typename not in {"list", "set", "map"}:
                 raise ValueError("Only List, Set and Map generic types are supported")
-            index = consume(index + 1)
+            index = consume(index + 1, depth + 1)
             count = 1
             while index < len(tokens) and tokens[index] == ",":
-                index = consume(index + 1)
+                index = consume(index + 1, depth + 1)
                 count += 1
             if index >= len(tokens) or tokens[index] != ">":
                 raise ValueError("Unbalanced generic type")
@@ -145,6 +147,8 @@ def analyze_class(class_source: str, class_name: str | None = None) -> ClassAnal
     boundary = 0
     for index, token in enumerate(tokens):
         if token.lower() == "class" and depth == 0:
+            if boundary:
+                raise ValueError("Unexpected declaration before the top-level class")
             if index + 1 >= len(tokens) or not _IDENT.fullmatch(tokens[index + 1]):
                 raise ValueError("Missing top-level class name")
             opening = index + 2
@@ -170,6 +174,8 @@ def analyze_class(class_source: str, class_name: str | None = None) -> ClassAnal
     result = ClassAnalysis(name, is_test="istest" in annotations)
     abstract_class = "abstract" in [token.lower() for token in modifiers]
     closing = _matching(tokens, opening, "{", "}")
+    if closing != len(tokens) - 1:
+        raise ValueError("Unexpected text after the top-level class")
     constructors = []
     nested_types = set()
     start = opening + 1

@@ -18,13 +18,24 @@ STATE_STATUS = {"Created": "new", "Changed": "changed", "Unchanged": "unchanged"
 def _without_rules(paths: list[str], before: str | None = None) -> dict:
     """The files of types with no rules here, as Scope keeps them: `Type:Name` of each, with a baseline of the new and
     changed ones; the names of those that could not be read; and what only the baseline has."""
-    names: dict = {}
+    names, old_names = {}, {}
     unreadable: list = []
-    old = without_rules([before], READ_TYPES, names) if before else {}
+    old = without_rules([before], READ_TYPES, old_names) if before else {}
     found = without_rules(paths, READ_TYPES, names, unreadable)
-    return {"ruleless": [names[key] for key, texts in found.items()
-                         for _ in range((texts - old.get(key, Counter())).total())],
-            "unreadable": unreadable, "baseline_only": [names[key] for key in old if key not in found]}
+    changed = []
+    for key, texts in found.items():
+        # Keep the case-insensitive comparison. Match exact spellings first when
+        # several copies have identical text, so we name the one that was added.
+        remaining = texts - old.get(key, Counter())
+        for text, name in (names[key] - old_names.get(key, Counter())).elements():
+            if remaining[text]:
+                changed.append(name)
+                remaining[text] -= 1
+    missing = []
+    for key in old:
+        if key not in found:
+            missing.extend(dict.fromkeys(name for _, name in old_names[key]))
+    return {"ruleless": changed, "unreadable": unreadable, "baseline_only": missing}
 
 
 class ScopeError(ValueError):
@@ -76,7 +87,7 @@ class Scope:
 def changed_from(paths: list[str], result_path: str) -> Scope:
     result = deploy_result.read(result_path)
     if (result.ambiguous_json or result.conflicting_components or result.totals_disagree()
-            or result.assessment() == "conflicting_counts"):
+            or result.assessment() == "conflicting_counts" or (result.detail and result.invalid_component_rows())):
         raise ScopeError("The file has ambiguous JSON or inconsistent counts, names or states. Give one unambiguous "
                          "deploy report, or use --only Type:Name to select the scope explicitly.")
     if not result.detail and not result.explicit_empty():
@@ -127,7 +138,9 @@ def with_baseline(paths: list[str], baseline_dir: str) -> Scope:
     base = read_tree([baseline_dir])
     index = {}
     for b in base:
-        index.setdefault(b.key, b)
+        previous = index.setdefault(b.key, b)
+        if previous is not b and (b.error or previous.error or previous.fingerprint() != b.fingerprint()):
+            raise ScopeError(f"Conflicting baseline definitions for {b.ref}. Select one baseline folder.")
     scope = Scope("baseline", baseline_dir, everything, [], [c for c in everything if c.type in GRANT_TYPES],
                   baseline=base, **_without_rules(paths, baseline_dir))
     here = {c.key for c in everything}
@@ -136,6 +149,8 @@ def with_baseline(paths: list[str], baseline_dir: str) -> Scope:
         b = index.get(c.key)
         if b is None:
             c.status = "new"
+        elif c.error or b.error:
+            c.status = "unknown"
         elif b.fingerprint() == c.fingerprint():
             c.status = "unchanged"
             scope.unchanged += 1
@@ -166,8 +181,9 @@ def only(paths: list[str], items: list[str]) -> Scope:
         if not hits and typ.lower() not in {t.lower() for t in READ_TYPES}:
             others = _without_rules(paths)["ruleless"] if others is None else others
             asked = f"{typ}:{name}".lower()
-            there = [full for full in others if asked in (full.lower(), f"{typ}:{full.rsplit('/', 1)[-1]}".lower()
-                                                          if "/" in full else "")]
+            there = [full for full in others if full.lower() == asked or (
+                "/" in full and full.partition(":")[0].lower() == typ.lower()
+                and full.rsplit("/", 1)[-1].lower() == name.lower())]
             if there:
                 scope.ruleless += [full for full in there if full not in scope.ruleless]
                 continue

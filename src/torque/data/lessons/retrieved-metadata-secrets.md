@@ -23,4 +23,4 @@ review_by: 2027-03-15
 supersedes: []
 promoted_to: []
 ---
-Check: `torque check metadata` on the retrieved folder reports each `secret.looks-like-secret` finding by file and key only.
+Check: `torque check metadata PATH` reports `secret.looks-like-secret` by file and key without the value. It checks `CustomMetadata`, `Settings`, `NamedCredential` and `ExternalCredential`. Review other file types separately.

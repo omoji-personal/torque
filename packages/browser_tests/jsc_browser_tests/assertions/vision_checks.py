@@ -7,13 +7,11 @@ here — keeping this module free of vision.py's subprocess/gemini deps.
 Dispositions:
   GEMINI_UNAVAILABLE / MODELS_EXHAUSTED      -> SKIP (no model available)
   PARSE_FAIL / STAGING_FAIL / ERROR / WARN   -> WARN (ran, but something off)
-  PRODUCTION-BLOCKED                         -> SKIP unless JSC_VISION_PROD_OK=1
+  PRODUCTION-BLOCKED                         -> SKIP
   OK                                         -> PASS
   (anything unrecognized)                    -> WARN (flag, never silently pass)
 """
 from __future__ import annotations
-
-import os
 
 from ..runner import StepResult
 
@@ -25,7 +23,7 @@ def disposition_for(status: str) -> str:
     if status in _SKIP:
         return "SKIP"
     if status == "PRODUCTION-BLOCKED":
-        return "PASS" if os.environ.get("JSC_VISION_PROD_OK") == "1" else "SKIP"
+        return "SKIP"
     if status in _WARN:
         return "WARN"
     if status == "OK":

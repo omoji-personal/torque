@@ -78,9 +78,12 @@ def test_field_names_match_capture_case_insensitively():
 
 def test_only_requested_null_values_affect_capability_and_partial_restore_is_explicit():
     assert rc.effective_capabilities(snapshot())["automatic_revertible"] is True
-    partial = snapshot(fields=["Name", "Nullable__c"])
+    partial, cleared = snapshot(fields=["Name", "Nullable__c"]), snapshot(fields=["Nullable__c"])
+    assert rc.effective_capabilities(partial)["automatic_revertible"] is False, "the log names another field list"
+    partial["wrapper_command"] = partial["wrapper_command"].replace("Name=New", "Name=New Nullable__c=New")
     assert rc.effective_capabilities(partial)["automatic_revertible"] == "best-effort"
-    assert rc.effective_capabilities(snapshot(fields=["Nullable__c"]))["automatic_revertible"] is False
+    cleared["wrapper_command"] = cleared["wrapper_command"].replace("Name=New", "Nullable__c=New")
+    assert rc.effective_capabilities(cleared)["automatic_revertible"] is False
 
 
 def test_wrapper_persists_requested_fields_but_preserves_full_forensic_capture(tmp_path, monkeypatch):
@@ -126,3 +129,78 @@ def test_permission_assignment_without_ids_never_claims_exact_recovery():
     capability = rc.compute_revertibility("org_assign_permset", {"created_psa_ids": [], "psa_id_capture_status": "not_returned"})
     assert capability["automatic_revertible"] is False
     assert "did not capture" in capability["manual_recovery_path"]
+
+
+@pytest.mark.parametrize("operation,row", [("update", "before_row"), ("update", "after_row"),
+                                           ("create", "after_row"), ("delete", "before_row")])
+@pytest.mark.parametrize("bad", [{"Id": "001000000000002AAA"}, {"Id": "001000000000001A"},
+                                  {"attributes": {"type": "Contact"}}, {"Id": None}])
+def test_row_for_another_record_never_drives_recovery(operation, row, bad):
+    manifest = snapshot()
+    manifest["operation_type"] = f"data_record_{operation}"
+    manifest["payload"][row].update(bad)
+    assert rp.build_revert_command(manifest, None) is None
+    assert rc.effective_capabilities(manifest)["automatic_revertible"] is False
+
+
+def test_legacy_rows_with_short_id_or_no_id_still_work():
+    manifest = snapshot()
+    manifest["payload"]["before_row"]["Id"] = "001000000000001"
+    assert rp.build_revert_command(manifest, None) is not None
+    assert rc.effective_capabilities(manifest)["automatic_revertible"] is True
+
+
+@pytest.mark.parametrize("operation", ["update", "create", "delete"])
+@pytest.mark.parametrize("field", ["object_api_name", "record_id"])
+def test_incomplete_record_target_is_manual(operation, field):
+    manifest = snapshot()
+    manifest["operation_type"] = f"data_record_{operation}"
+    manifest["payload"].pop(field)
+    assert rp.build_revert_command(manifest, None) is None
+    assert rc.effective_capabilities(manifest)["automatic_revertible"] is False
+
+
+def test_failed_creation_cannot_plan_a_deletion():
+    manifest = snapshot()
+    manifest["operation_type"] = "data_record_create"
+    manifest["payload"]["create_command_succeeded"] = False
+    assert rp.build_revert_command(manifest, None) is None
+    assert rc.effective_capabilities(manifest)["automatic_revertible"] is False
+
+
+def test_declared_scope_cannot_disagree_with_the_command():
+    manifest = snapshot(fields=["Phone"])
+    assert rp.build_revert_command(manifest, None) is None
+    assert rc.effective_capabilities(manifest)["automatic_revertible"] is False
+
+
+def test_record_reader_refuses_wrong_object(monkeypatch):
+    from jsc_revert.wrappers import data_create
+
+    rid = "001000000000001"
+    data = {"status": 0, "result": {"Id": rid, "attributes": {"type": "Contact"}}}
+    monkeypatch.setattr(data_create.c, "run_sf_subprocess", lambda *a, **kw: (0, json.dumps(data), ""))
+    assert data_create._get_record("acme", "Account", rid) is None
+
+
+@pytest.mark.parametrize("source", ["command", "object", "lowercase", "uppercase"])
+def test_undo_checks_the_original_argument_and_case_variants_of_the_id(source):
+    manifest = snapshot(legacy=True)
+    before = manifest["payload"]["before_row"]
+    before.pop("Id")
+    if source == "command":
+        manifest["payload"]["record_id"] = "001000000000002AAA"
+    elif source == "object":
+        manifest["payload"]["object_api_name"] = "Contact"
+        before.pop("attributes")
+    else:
+        before["id" if source == "lowercase" else "ID"] = "001000000000002AAA"
+    assert rp.build_revert_command(manifest, None) is None
+    assert rc.effective_capabilities(manifest)["automatic_revertible"] is False
+
+
+def test_legacy_command_matches_mixed_id_lengths_and_object_case():
+    manifest = snapshot(legacy=True)
+    manifest["wrapper_command"] = manifest["wrapper_command"].replace(
+        "001000000000001AAA", "001000000000001").replace("Account", "account")
+    assert rp.build_revert_command(manifest, None) is not None

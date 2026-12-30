@@ -725,3 +725,17 @@ def test_delegated_grant_refused_when_the_request_records_a_production_org(tmp_p
         delegated_grant(root, req)
     assert info.value.reason_class == "org-production-or-unknown"
     assert not list((root / "clients/acme/approvals/granted").glob("apr-*.json"))
+
+
+def test_delegated_review_keeps_the_original_org_when_consent_changes(tmp_path, monkeypatch):
+    root = delegated_workspace(tmp_path, monkeypatch)
+    req = flow_request(root)
+    view = approval.request_view(root, "Acme", req["id"], resolve=ORGS.get)
+    moved = {"acme-dev": ORGS["acme-dev"]._replace(org_id_18="00D000000000009AAA")}
+    consent.record_consent(root, "Acme", "2026-12-15", tmp_path / "agreement.pdf", ["metadata"],
+                           ["acme-dev"], [], presence=YES, resolve=moved.get)
+    consent.sign_off(root, "Acme", "Reviewer", presence=YES)
+    with pytest.raises(delegation.Refusal, match="org ID"):
+        approval.grant(root, "Acme", req["id"], delegated=True, model_id=MODEL,
+                       request_sha256=view["request_sha256"], payload_digest=view["payload"]["digest"],
+                       out=io.StringIO(), resolve=moved.get, root_owner=FAKE_OWNER, **CLEAN)

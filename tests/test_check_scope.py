@@ -296,6 +296,29 @@ def test_the_same_file_name_in_two_packages_counts_twice(tmp_path):
     assert trees[1].check(baseline=str(trees[0].root))["scope"]["types_without_rules"] == {"CustomLabels": 1}
 
 
+@pytest.mark.parametrize("existing,added", [("Monthly", "monthly"), ("monthly", "Monthly")])
+def test_reports_differing_only_in_case_keep_their_own_names(tmp_path, existing, added):
+    # Separate packages let a case-insensitive checkout hold both Linux spellings.
+    before, after = Tree(tmp_path / "before"), Tree(tmp_path / "after")
+    report_xml = TAB.format("").replace("CustomTab", "Report")
+    for tree, package, name in ((before, "one", existing), (after, "one", "Monthly"), (after, "two", "monthly")):
+        tree.add(f"{package}/reports/Sales/{name}.report-meta.xml", report_xml)
+    names = [item["name"] for item in after.check()["coverage"]["not_checked"]]
+    assert names == ["Report:Sales/Monthly", "Report:Sales/monthly"]
+    changed = after.check(baseline=str(before.root))["coverage"]["not_checked"]
+    assert [item["name"] for item in changed] == [f"Report:Sales/{added}"]
+
+
+def test_baseline_only_reports_name_each_spelling_once(tmp_path):
+    before, after = Tree(tmp_path / "before"), Tree(tmp_path / "after")
+    for package, name in (("one", "Monthly"), ("two", "monthly"), ("three", "Monthly")):
+        body = TAB.format(f"<label>{package}</label>").replace("CustomTab", "Report")
+        before.add(f"{package}/reports/Sales/{name}.report-meta.xml", body)
+    report = after.check(baseline=str(before.root))
+    [line] = [text for text in report["not_checked"] if "only the baseline has" in text]
+    assert line.count("Report:Sales/Monthly") == 1 and line.count("Report:Sales/monthly") == 1
+
+
 def test_a_text_that_quotes_metadata_is_not_metadata(tmp_path):
     t = with_other_types(tmp_path / "p")
     quoted = TAB.format("")
@@ -316,3 +339,168 @@ def test_a_named_pipe_in_the_folder_does_not_stop_the_check(tmp_path):
     run.start()
     run.join(20)
     assert done and done[0]["scope"]["types_without_rules"] == {"CustomTab": 1}
+
+
+def test_only_short_name_still_requires_the_right_type(tmp_path):
+    tree = Tree(tmp_path)
+    tree.add(f"{DEFAULT}/reports/Acme/Monthly.report-meta.xml", TAB.format("").replace("CustomTab", "Report"))
+    r = tree.check(only=["Dashboard:Monthly"])
+    assert r["scope"]["not_found"] == [{"type": "Dashboard", "name": "Monthly", "state": ""}]
+    assert r["scope"]["types_without_rules"] == {}
+
+
+def test_only_uses_the_report_name_with_a_mixed_case_metadata_suffix(tmp_path):
+    tree = Tree(tmp_path)
+    tree.add(f"{DEFAULT}/reports/Sales/Monthly.report-META.XML", TAB.format("").replace("CustomTab", "Report"))
+    result = tree.check(only=["Report:Sales/Monthly"])
+    assert result["scope"]["not_found"] == []
+    assert result["coverage"]["not_checked"] == [{"name": "Report:Sales/Monthly", "why": "no rules for this type"}]
+
+
+@pytest.mark.parametrize("old,new", [("‘", "’"), ("A", "B")])
+def test_baseline_keeps_distinct_windows_bytes_and_the_current_tab_spelling(tmp_path, old, new):
+    before, after = Tree(tmp_path / "before"), Tree(tmp_path / "after")
+    for tree, tab, label in ((before, "Sales", old), (after, "SALES", new)):
+        path = tree.add(f"{DEFAULT}/tabs/{tab}.tab-meta.xml", "")
+        path.write_bytes(TAB.format(f"<label>{label}</label>").encode("cp1252"))
+    result = after.check(baseline=str(before.root))
+    assert result["scope"]["types_without_rules"] == {"CustomTab": 1}
+    assert [item["name"] for item in result["coverage"]["not_checked"]] == ["CustomTab:SALES"]
+
+
+def test_relative_finding_path_keeps_double_dot_directory_names(tmp_path):
+    base = tmp_path / "project"
+    inside = base / "..copy" / "Beta.cls"
+    outside = tmp_path / "Beta.cls"
+    assert metadata._rel(str(inside), str(base)) == "..copy/Beta.cls"
+    assert metadata._rel(str(outside), str(base)) == outside.as_posix()
+
+
+def test_conflicting_copies_in_a_baseline_are_not_picked_by_folder_order(tmp_path):
+    before, after = Tree(tmp_path / "before"), Tree(tmp_path / "after")
+    for folder in ("acme", "beta"):
+        Tree(before.root / folder).permset("Shared", desc=folder)
+    after.permset("Shared", desc="acme")
+    with pytest.raises(metadata.InputError, match="baseline.*PermissionSet:Shared"):
+        after.check(baseline=str(before.root))
+
+
+def test_unreadable_components_cannot_prove_a_baseline_match(tmp_path):
+    before, after = Tree(tmp_path / "before"), Tree(tmp_path / "after")
+    for tree in (before, after):
+        tree.add(f"{DEFAULT}/permissionsets/Acme.permissionset-meta.xml", "<PermissionSet>")
+    r = after.check(baseline=str(before.root))
+    assert r["scope"]["unchanged_not_checked"] == 0
+    [error] = hits(r, "file.unreadable")
+    assert error["inherited"] is not True
+    assert r["coverage"]["checked"] == 0
+
+
+def test_text_findings_name_each_file_for_a_repeated_component(tmp_path):
+    for folder in ("acme", "beta"):
+        Tree(tmp_path / folder).permset("Shared", desc=None)
+    result = metadata.check([str(tmp_path)], analyzer_mode="off", lessons=False)
+    assert len(hits(result, "doc.description-missing")) == 2
+    shown = report.metadata_text(result)
+    assert all(f["file"] in shown for f in result["findings"])
+
+
+def test_an_unreadable_subtree_is_not_a_complete_scope(tmp_path, monkeypatch):
+    tree = Tree(tmp_path)
+    blocked = tree.flow("Acme", start()).parent
+    tree.permset("Beta")
+    scan = os.scandir
+
+    def denied(folder):
+        if folder == str(blocked):
+            raise PermissionError(13, "blocked", folder)
+        return scan(folder)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    with pytest.raises(metadata.InputError, match="flows"):
+        tree.check()
+
+
+def test_windows_editor_signature_is_not_a_metadata_change(tmp_path):
+    from torque.checks import components
+
+    before, after = Tree(tmp_path / "before"), Tree(tmp_path / "after")
+    for tree, encoding, newline in ((before, "utf-8", "\n"), (after, "utf-8-sig", "\r\n")):
+        for name, text in (("lwc/acme/acme.js", "export default class Acme {}"),
+                           ("reports/Acme.report-meta.xml",
+                            '<Report xmlns="http://soap.sforce.com/2006/04/metadata"><name>Acmé</name></Report>')):
+            tree.add(f"{DEFAULT}/{name}", "").write_bytes((text + newline).encode(encoding))
+    assert components.bundle_files(str(before.root / DEFAULT / "lwc/acme")) == components.bundle_files(
+        str(after.root / DEFAULT / "lwc/acme"))
+    old = components.without_rules([str(before.root)], set())
+    assert old and components.without_rules([str(after.root)], set()) == old
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_bundle_change_is_not_lost_to_read_errors(tmp_path, monkeypatch, damaged):
+    from torque.checks import components
+
+    old, now = Tree(tmp_path / "old"), Tree(tmp_path / "now")
+    for tree, data in ((old, b"\xff"), (now, b"\xfe")):
+        tree.add(f"{DEFAULT}/lwc/acme/acme.js", "").write_bytes(data)
+    if damaged:
+        def denied(path):
+            raise PermissionError(13, "blocked", path)
+        monkeypatch.setattr(components, "_read_bytes", denied)
+        with pytest.raises(metadata.InputError, match="acme.js"):
+            now.check(baseline=str(old.root))
+    else:
+        report = now.check(baseline=str(old.root))
+        assert report["scope"]["by_status"] == {"changed": 1}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+@pytest.mark.parametrize("bundle", [False, True])
+def test_a_companion_or_bundle_pipe_never_waits_for_a_writer(tmp_path, bundle):
+    import signal
+
+    tree = Tree(tmp_path / "now")
+    before = Tree(tmp_path / "old")
+    if bundle:
+        for t in (tree, before):
+            js = t.add(f"{DEFAULT}/lwc/acme/acme.js", "export default class Acme {}")
+        pipe = tree.root / js.relative_to(before.root).parent / "acme.css"
+    else:
+        cls = tree.add(f"{DEFAULT}/classes/Acme.cls", "public class Acme {}")
+        pipe = cls.with_name(cls.name + "-meta.xml")
+    os.mkfifo(pipe)
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("waited for a pipe writer"))
+    try:
+        signal.alarm(2)
+        if bundle:
+            with pytest.raises(metadata.InputError, match="acme.css"):
+                tree.check(baseline=str(before.root))
+        else:
+            assert hits(tree.check(), "file.unreadable")
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_failed_permission_set_does_not_confirm_a_field_grant(tmp_path):
+    tree = Tree(tmp_path / "p")
+    tree.field("Account", "Acme__c")
+    tree.permset("Acme", fields=["Account.Acme__c"])
+    path = result_file(tmp_path / "dry-run.json", [
+        {"fullName": "Account.Acme__c", "type": "CustomField", "state": "Created"},
+        {"fullName": "Acme", "type": "PermissionSet", "state": "Failed"},
+    ])
+    result = tree.check(changed_from=str(path))
+    assert hits(result, "access.field-without-grant", "Account.Acme__c")
+
+
+def test_whitespace_in_a_typed_custom_setting_is_part_of_the_change(tmp_path):
+    from check_fixtures import xml
+
+    before, now = Tree(tmp_path / "before"), Tree(tmp_path / "now")
+    for tree, value in ((before, "acme"), (now, " acme")):
+        body = ('<values xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+                'xmlns:xsd="http://www.w3.org/2001/XMLSchema"><field>Acme__c</field>'
+                f'<value xsi:type="xsd:string">{value}</value></values>')
+        tree.add(f"{DEFAULT}/customMetadata/Acme.Beta.md-meta.xml", xml("CustomMetadata", body))
+    assert now.check(baseline=str(before.root))["scope"]["by_status"] == {"changed": 1}

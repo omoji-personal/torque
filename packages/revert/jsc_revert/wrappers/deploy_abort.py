@@ -8,7 +8,7 @@ hasn't fully committed). Captures the deploy's last-known state for forensics.
 from __future__ import annotations
 
 import argparse
-import json
+import sys
 import time
 
 from . import _common as c
@@ -38,7 +38,8 @@ def run(args: argparse.Namespace) -> int:
             "after_status": None,
         }
         ctx.set_revert_capabilities()
-        ctx.update_phase("pre_snapshot", status="complete",
+        ctx.update_phase("pre_snapshot",
+            status="partial" if ctx.manifest["payload"]["before_status"] == "unknown" else "complete",
             duration_seconds=round(time.monotonic() - t0, 2))
         ctx.save()
 
@@ -53,11 +54,16 @@ def run(args: argparse.Namespace) -> int:
                "--wait", str(wait_min), "--json"]
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=timeout_s)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
         sf_json = c.parse_sf_json_safely(stdout)
-        snap_status, wrapper_exit = c.classify_deploy_status(sf_json, exit_code)
-        ctx.manifest["snapshot_status"] = snap_status
+        snap_status, wrapper_exit = c.classify_deploy_status(sf_json, exit_code, expected_job_id=job_id)
         ctx.manifest["payload"]["after_status"] = snap_status
+        if snap_status == "abandoned":
+            snap_status, wrapper_exit = "complete", c.EXIT_SUCCESS
+        elif snap_status == "complete":
+            print("The deployment succeeded and was not canceled.", file=sys.stderr)
+            snap_status, wrapper_exit = "failed", c.EXIT_UNDERLYING_FAILED
+        ctx.manifest["snapshot_status"] = snap_status
         ctx.update_phase("underlying_command",
             status=snap_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")])
@@ -69,13 +75,4 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _query_status(target_org: str, deploy_id: str) -> str:
-    cmd = ["sf", "project", "deploy", "report",
-           "--target-org", target_org,
-           "--job-id", deploy_id, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=30)
-    if code != 0:
-        return "unknown"
-    try:
-        return json.loads(stdout).get("result", {}).get("status", "unknown")
-    except json.JSONDecodeError:
-        return "unknown"
+    return c.deployment_report(target_org, deploy_id).get("status", "unknown")

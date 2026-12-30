@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import hashlib
 import json
 import os
 import re
@@ -30,7 +31,7 @@ from pathlib import Path
 
 from . import auth, relay
 from .diagnostics import redact
-from .sf_client import SfClient, SfError
+from .sf_client import SfClient, SfError, read_evidence
 
 EXIT_OK = 0
 EXIT_TIMEOUT = 1          # nobody opened the local address in time
@@ -177,13 +178,17 @@ def _client_folder() -> Path | None:
     try:
         from jsc_common.workspace import workspace_root
         return workspace_root()
-    except (ImportError, ValueError):
+    except ImportError:
+        return None
+    except ValueError:
+        if "TORQUE_WORKSPACE" in os.environ or "JSC_ROOT" in os.environ:
+            raise LoginError(EXIT_USAGE, "The selected client directory is invalid.") from None
         return None
 
 
 def _read_json(path: Path) -> dict | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -192,11 +197,23 @@ def _read_json(path: Path) -> dict | None:
 def _seed_for(alias: str) -> dict | None:
     """The selected client's test-user seed, when it is written for this org alias."""
     client = _client_folder()
-    if os.environ.get("TORQUE_TEST_USERS"):
-        seed = _read_json(Path(os.environ["TORQUE_TEST_USERS"]))
-    else:
-        seed = _read_json(client / "config" / "test-users.json") if client else None
-    return seed if seed and seed.get("alias") == alias else None
+    explicit = os.environ.get("TORQUE_TEST_USERS")
+    if not explicit and client is None:
+        return None
+    try:
+        path = Path(explicit).expanduser() if explicit else client / "config" / "test-users.json"
+        if path.is_symlink() or (not explicit and path.resolve() != path):
+            raise LoginError(EXIT_USAGE, "Choose a test-user file in the selected client without links.")
+        seed = read_evidence(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        if not explicit:
+            return None
+        raise LoginError(EXIT_USAGE, "The selected test-user file was not found.") from None
+    except (OSError, ValueError, RuntimeError):
+        raise LoginError(EXIT_USAGE, "Could not read the selected test-user file.") from None
+    if not isinstance(seed, dict):
+        raise LoginError(EXIT_USAGE, "Expected a test-user record.")
+    return seed if seed.get("alias") == alias else None
 
 
 def seed_role(alias: str, name: str) -> dict | None:
@@ -497,13 +514,14 @@ def workspace_folder_problem(path: Path) -> str | None:
     selected = _client_folder()
     for parent in path.parents:
         root = parent.parent
-        if parent.name not in ("clients", "initiatives") or root == parent \
+        area = parent.name.casefold()
+        if area not in ("clients", "initiatives") or root == parent \
                 or not ((root / "workspace.json").is_file() or (root / ".torque").is_dir()):
             continue
         owner = path.relative_to(parent).parts[0]
-        if parent.name == "clients" and selected is not None and selected == (parent / owner).resolve():
+        if area == "clients" and selected is not None and selected == (parent / owner).resolve():
             return None
-        whose = "an initiative's folder" if parent.name == "initiatives" else (
+        whose = "an initiative's folder" if area == "initiatives" else (
             "a client folder, and no client is selected (pass --client)" if selected is None
             else "another client's folder")
         return (f"{path} is inside {whose} of the workspace ({parent.name}/{owner}). A session file signs a browser "
@@ -536,11 +554,13 @@ def storage_path_problem(path: Path) -> str | None:
             + advice)
 
 
-def write_private(path: Path, text: str | bytes) -> None:
+def write_private(path: Path, text: str | bytes, *, new_only: bool = False) -> None:
     """Write a file only its owner can read: created private from its first byte under a
     temporary name, then moved into place."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    if path.is_symlink():
+        raise FileExistsError("Output is a link")
+    temporary = path.with_name(f".torque-{secrets.token_hex(8)}.tmp")
     if os.name == "nt":
         from jsc_common import winacl
         descriptor = winacl.create_private(temporary)
@@ -549,7 +569,14 @@ def write_private(path: Path, text: str | bytes) -> None:
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(text.encode("utf-8") if isinstance(text, str) else text)
-        os.replace(temporary, path)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if new_only:
+            from torque.workspace import publish_new
+            publish_new(temporary, path)
+            temporary.unlink(missing_ok=True)
+        else:
+            os.replace(temporary, path)
     except BaseException:
         try:
             os.unlink(temporary)
@@ -601,8 +628,31 @@ async def capture_state(plan: Plan, api_version: str | None) -> tuple[dict, str,
             await auth.close_session(session)
 
 
+def _session_path(value: str) -> Path:
+    requested = Path(value).expanduser()
+    if requested.is_symlink():
+        raise LoginError(EXIT_USAGE, "Choose the session file itself, not a link.")
+    path = requested.resolve()
+    if marker_path(path).is_symlink():
+        raise LoginError(EXIT_USAGE, "The session marker is a link. Choose another path.")
+    problem = workspace_folder_problem(path)
+    if problem:
+        raise LoginError(EXIT_USAGE, problem)
+    return path
+
+
+def _previous_session(path: Path):
+    marker = marker_path(path)
+    if not path.exists() and not marker.exists() and not path.is_symlink() and not marker.is_symlink():
+        return None, None
+    if not written_by_torque(path):
+        raise LoginError(EXIT_USAGE, "The session file or its marker is unrelated or changed. Choose a new path.")
+    return marker.read_bytes(), hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
 def run_storage_state(args, output: Output) -> int:
-    path = Path(args.storage_state).expanduser().resolve()
+    from torque.workspace import _file_lock
+    path = _session_path(args.storage_state)
     if path.is_dir():
         raise LoginError(EXIT_USAGE, f"--storage-state names a folder: {path}")
     problem = storage_path_problem(path)
@@ -613,20 +663,45 @@ def run_storage_state(args, output: Output) -> int:
         raise LoginError(EXIT_USAGE, debug)
     if importlib.util.find_spec("playwright") is None:
         raise LoginError(EXIT_PLAYWRIGHT, "Playwright is not installed. " + PLAYWRIGHT_MISSING)
+    before = _previous_session(path)
     plan = prepare(args)
     state, user_id, username = asyncio.run(capture_state(plan, args.api_version))
+    if (not isinstance(state, dict) or set(state) != {"cookies", "origins"}
+            or not all(isinstance(items, list) and all(isinstance(row, dict) for row in items)
+                       for items in state.values())
+            or not any(row.get("name") and row.get("value") for row in state["cookies"])):
+        raise LoginError(EXIT_SIGN_IN, "The browser returned incomplete state. No session file was written.")
     marker = marker_path(path)
-    previous = marker.read_bytes() if marker.is_file() else None
-    write_private(marker, json.dumps({"written_by": MARKER_TEXT, "file": path.name}))
-    try:
-        write_private(path, json.dumps(state))
-    except BaseException:
-        if written_by_torque(path):
-            if previous is None:
-                marker.unlink(missing_ok=True)
-            else:
-                write_private(marker, previous)
-        raise
+    content = json.dumps(state).encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _file_lock(path.parent / ".torque-browser.lock"):
+        if _session_path(args.storage_state) != path or _previous_session(path) != before:
+            raise LoginError(EXIT_USAGE, "The session changed during capture. No file was replaced.")
+        previous, digest = before
+        # Both sides of an interrupted refresh remain recognizable.
+        record = {"written_by": MARKER_TEXT, "file": path.name, "sha256": hashlib.sha256(content).hexdigest()}
+        if digest:
+            record["previous_sha256"] = digest
+        staged = json.dumps(record).encode("utf-8")
+        write_private(marker, staged, new_only=previous is None)
+        if _previous_session(path) != (staged, digest):
+            raise LoginError(EXIT_USAGE, "The session or marker changed before the save.")
+        try:
+            write_private(path, content, new_only=digest is None)
+        except BaseException:
+            # Publication may have succeeded before an interrupt or cleanup error.
+            # Only roll back our own marker while the original state is still there.
+            try:
+                if _previous_session(path) == (staged, digest):
+                    if previous is None:
+                        marker.unlink(missing_ok=True)
+                    else:
+                        write_private(marker, previous)
+            except (LoginError, OSError):
+                pass
+            raise
+        if _previous_session(path) != (staged, record["sha256"]):
+            raise LoginError(EXIT_USAGE, "The session or marker changed during the save.")
     kind = org_kind(plan.identity)
     edition = org_edition(plan.identity)
     username, user_id = shown(username, _USERNAME), shown(user_id, _USER_ID)
@@ -656,6 +731,9 @@ def cmd_login(args, out=None, err=None) -> int:
     except LoginError as error:
         return output.fail(error)
     except Exception as error:  # no traceback: only the error's type is safe to show
+        if args.storage_state:
+            return output.fail(LoginError(EXIT_SIGN_IN, f"Could not confirm the session file save "
+                                                    f"({type(error).__name__}). Check the selected path before retrying."))
         return output.fail(LoginError(EXIT_SIGN_IN, f"unexpected failure ({type(error).__name__}); nothing was "
                                                     "signed in"))
 
@@ -673,10 +751,32 @@ def marker_path(path: Path) -> Path:
 
 def written_by_torque(path: Path) -> bool:
     try:
-        data = json.loads(marker_path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        marker = marker_path(path)
+        if path.is_symlink() or marker.is_symlink() or not marker.is_file():
+            return False
+        data = read_evidence(marker.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("written_by") != MARKER_TEXT or data.get("file") != path.name:
+            return False
+        if set(data) - {"written_by", "file", "sha256", "previous_sha256"}:
+            return False
+        if "previous_sha256" in data and "sha256" not in data:
+            return False
+        if any(not isinstance(data[key], str) or not re.fullmatch("[0-9a-f]{64}", data[key])
+               for key in ("sha256", "previous_sha256") if key in data):
+            return False
+        if not path.exists():
+            return True
+        if not path.is_file():
+            return False
+        content = path.read_bytes()
+        if "sha256" in data and hashlib.sha256(content).hexdigest() not in (
+                data["sha256"], data.get("previous_sha256")):
+            return False
+        state = read_evidence(content)
+        return (isinstance(state, dict) and set(state) == {"cookies", "origins"}
+                and all(isinstance(v, list) for v in state.values()))
+    except (OSError, ValueError, RecursionError):
         return False
-    return isinstance(data, dict) and data.get("written_by") == MARKER_TEXT and data.get("file") == path.name
 
 
 def cmd_logout(args, out=None, err=None) -> int:
@@ -684,7 +784,20 @@ def cmd_logout(args, out=None, err=None) -> int:
     else is deleted: a file without the marker, or that is not a browser session file,
     is left alone."""
     output = Output(bool(getattr(args, "json", False)), out, err)
-    path = Path(args.storage_state).expanduser().resolve()
+    from torque.workspace import _file_lock, WorkspaceError
+    try:
+        path = _session_path(args.storage_state)
+        if not path.parent.is_dir():
+            return _logout_file(output, path)
+        with _file_lock(path.parent / ".torque-browser.lock"):
+            return _logout_file(output, path)
+    except LoginError as error:
+        return output.fail(error)
+    except (OSError, RuntimeError, WorkspaceError, ValueError):
+        return output.fail(LoginError(EXIT_USAGE, "The session path could not be checked. Nothing was deleted."))
+
+
+def _logout_file(output: Output, path: Path) -> int:
     by_hand = ("If it is a session file you no longer need, delete it yourself; the Salesforce session itself ends "
                "at the org's own timeout.")
     try:
@@ -694,16 +807,8 @@ def cmd_logout(args, out=None, err=None) -> int:
             output.result(f"No session file at {path}; nothing to delete.", event="absent", storage_state=str(path))
             return EXIT_OK
         if not path.is_file() or not written_by_torque(path):
-            raise LoginError(EXIT_USAGE, f"{path} was not written by torque browser login --storage-state (no "
-                                         f"{marker_path(path).name} beside it); nothing was deleted. " + by_hand)
-        try:
-            state = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            state = None
-        if not (isinstance(state, dict) and set(state) == {"cookies", "origins"}
-                and isinstance(state["cookies"], list) and isinstance(state["origins"], list)):
-            raise LoginError(EXIT_USAGE, f"{path} is not a browser session file any more (something replaced it); "
-                                         "nothing was deleted. " + by_hand)
+            raise LoginError(EXIT_USAGE, f"{path} was not written by torque browser login --storage-state "
+                                         "or something replaced it. Nothing was deleted. " + by_hand)
         path.unlink()
         marker_path(path).unlink()
         output.result(f"Session file deleted: {path}", event="deleted", storage_state=str(path))

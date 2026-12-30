@@ -27,9 +27,26 @@ class ObjectEntry:
 
 def load_registry(path: Path | None = None) -> dict[str, ObjectEntry]:
     selected = path or (Path(os.environ["TORQUE_BROWSER_REGISTRY"]) if os.environ.get("TORQUE_BROWSER_REGISTRY") else _REGISTRY_PATH)
-    data = yaml.safe_load(selected.read_text(encoding="utf-8")) or {}
+    class RegistryLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            result = super().construct_mapping(node, deep)
+            if len(result) != len(node.value):
+                raise ValueError("Duplicate browser registry key")
+            return result
+
+    try:
+        data = yaml.load(selected.read_text(encoding="utf-8"), Loader=RegistryLoader)
+    except yaml.YAMLError as exc:
+        raise ValueError("Unreadable browser registry") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("objects"), dict):
+        raise ValueError("Missing browser registry objects")
     out = {}
-    for api, row in (data.get("objects") or {}).items():
+    for api, row in data["objects"].items():
+        if (not isinstance(api, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", api)
+                or not isinstance(row, dict)
+                or any(not isinstance(row[k], bool) for k in ("crud_applicable", "test_record_carrier") if k in row)
+                or (row.get("parent_join_field") is not None and not isinstance(row["parent_join_field"], str))):
+            raise ValueError("Invalid browser registry object or flags")
         out[api] = ObjectEntry(
             api_name=api,
             label=row.get("label", api),

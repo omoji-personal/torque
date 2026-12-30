@@ -11,7 +11,8 @@ def correlate(frames: list[Frame], segments: list[Segment]) -> list[dict]:
         matched_ids = []
         prior = None
         for f in frames:
-            if seg.start_seconds <= f.timestamp_seconds <= seg.end_seconds:
+            if (seg.start_seconds <= f.timestamp_seconds < seg.end_seconds
+                    or seg.start_seconds == f.timestamp_seconds == seg.end_seconds):
                 matched_ids.append(f.id)
             elif f.timestamp_seconds < seg.start_seconds and (prior is None or f.timestamp_seconds > prior.timestamp_seconds):
                 prior = f
