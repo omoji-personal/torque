@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0a30 - backups, partial undo and checks before and after a deploy, 2026-12-30 (not published to a package index)
+## 2.0.0a30 - backups, partial undo and checks before and after a deploy, 2026-12-31 (not published to a package index)
 
 - **Deploys.** With `--metadata`, production deploys stop (exit 10) if the backup reports a problem, omits a
   named component or lists it as both present and absent. A confirmed absence is fine. In a sandbox Torque can

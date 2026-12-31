@@ -4,8 +4,8 @@ The [changelog](../CHANGELOG.md) describes what changed since 2.0.0a29.
 
 ## Observed results
 
-The full offline suite ran on macOS with Python 3.12 on the code of this version.
-16,605 tests passed and 66 were skipped. All 12 package self-tests passed every check.
+The full offline suite ran on macOS with Python 3.12 and with 3.14 on the code of this version.
+Each time 16,606 tests passed and 66 were skipped. All 12 package self-tests passed every check.
 
 | What | Result |
 |---|---|

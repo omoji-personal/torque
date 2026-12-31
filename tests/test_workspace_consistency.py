@@ -216,6 +216,8 @@ def test_workspace_local_files_do_not_open_pipes(tmp_path, path, monkeypatch):
         return os.stat_result((stat.S_IFIFO, *result[1:])) if file == target else result
 
     monkeypatch.setattr(Path, "stat", special)
+    # From Python 3.14, Path.is_file no longer asks Path.stat.
+    monkeypatch.setattr(Path, "is_file", lambda file: os.path.lexists(file) and stat.S_ISREG(file.stat().st_mode))
     with pytest.raises(ws.WorkspaceError, match="regular file"):
         if path == "workspace.json":
             ws._read_json(target)

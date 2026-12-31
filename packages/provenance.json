@@ -827,7 +827,7 @@
       "source_path": "packages/browser_tests/jsc_browser_tests/sf_client.py",
       "source_sha256": "8e6979337830478d413126b80272eb2ed0ae4a4669952475fa51dfd3d05c48c9",
       "source_tracked": true,
-      "destination_sha256": "6e960767d2c1bbfbfd28021ece4abdee077de326829cd04713a7a42f6a90c6b4",
+      "destination_sha256": "ba0fb1f45e80ce0cb1a255932de431f6420aa72708d1f484c411ce7d32252e5b",
       "adapted": true
     },
     {

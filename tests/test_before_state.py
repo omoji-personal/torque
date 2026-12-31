@@ -435,7 +435,7 @@ def test_a_damaged_record_answer_is_never_a_backup(change, damage):
     if damage == "duplicate":
         raw = raw.replace('"Id":', '"Id":"001y","Id":')
     elif damage == "deep":
-        raw = raw.replace('"Acme"', "[" * 2000 + "]" * 2000)
+        raw = raw.replace('"Acme"', "[" * 600 + "]" * 600)
     else:
         raw = raw.replace('"Acme"', "NaN")
 

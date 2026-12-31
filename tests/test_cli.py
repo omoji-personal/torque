@@ -254,13 +254,15 @@ class CliTests(unittest.TestCase):
                 self.assertNotIn("hidden", out + err)
 
     def test_process_preference_disables_secondary_providers_before_input_or_staging(self):
-        from jsc_ai_prompt_regression import harness
+        # Import the command module first: loaded inside the patch below, it would keep the stand-in for later tests.
+        from jsc_ai_prompt_regression import cli as regression, harness
         from jsc_browser_tests import vision
         from meeting_processor import cli as meeting
         for setting in ("off", "OFF", "typo"):
             os.environ["TORQUE_EXTERNAL_AI"] = setting
             with patch.object(vision, "staging_gc", side_effect=AssertionError("staged")), \
                     patch.object(harness, "load_fixture", side_effect=AssertionError("opened fixture")), \
+                    patch.object(regression, "load_fixture", side_effect=AssertionError("opened fixture")), \
                     patch.object(meeting, "extract_frames", side_effect=AssertionError("opened video")):
                 self.assertEqual(vision.analyze_screenshot("missing.png").status, "GEMINI_UNAVAILABLE")
                 self.assertEqual(harness.replay_fixture(types.SimpleNamespace(name="test")).status,

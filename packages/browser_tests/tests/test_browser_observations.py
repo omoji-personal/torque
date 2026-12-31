@@ -725,7 +725,7 @@ def test_logout_keeps_damaged_or_annotated_markers(tmp_path, extra):
     '{"status":1,"status":0,"result":{"records":[]}}',
     'banner\n{"result":{"records":[{"Id":"acme"}],"records":[]}}',
     '{"result":{"records":[{"amount":1e999}]}}',
-    '{"result":{"records":[],"detail":' + "[" * 12000 + "]" * 12000 + '}}',
+    '{"result":{"records":[],"detail":' + "[" * 600 + "]" * 600 + '}}',
 ], ids=["status", "rows", "number", "depth"])
 def test_browser_does_not_silently_drop_ambiguous_evidence(monkeypatch, body):
     reply = SimpleNamespace(stdout=body, stderr="", returncode=0)

@@ -279,6 +279,13 @@ def _export_records(path: Path, sobject: str | None) -> list[dict]:
 
 
 def _save_record(target: Path, record: dict) -> None:
+    # Python 3.14 reads and writes deeper JSON than older versions can read back.
+    level, depth = [record], 0
+    while level := [child for item in level if isinstance(item, (dict, list))
+                    for child in (item.values() if isinstance(item, dict) else item)]:
+        depth += 1
+        if depth > 512:
+            raise ws.WorkspaceError("record cannot be saved as JSON: nested too deeply")
     try:
         text = json.dumps(record, indent=2, allow_nan=False)
     except (ValueError, RecursionError) as exc:

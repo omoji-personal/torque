@@ -42,9 +42,17 @@ def read_evidence(text: str | bytes):
         return number
 
     try:
-        return json.loads(text, object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
+        value = json.loads(text, object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
     except (RecursionError, TypeError) as exc:
         raise ValueError("Unreadable browser evidence") from exc
+    # Python 3.14 reads deeper JSON than older versions. Refuse it on all of them.
+    level, depth = [value], 0
+    while level := [child for item in level if isinstance(item, (dict, list))
+                    for child in (item.values() if isinstance(item, dict) else item)]:
+        depth += 1
+        if depth > 512:
+            raise ValueError("Unreadable browser evidence")
+    return value
 
 
 class SfError(Exception):
