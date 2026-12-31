@@ -75,8 +75,10 @@ def run(args: argparse.Namespace) -> int:
         duration = round(time.monotonic() - t0, 2)
         c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
         sf_json = c.parse_sf_json_safely(stdout)
-        from ..job_outcomes import deploy_outcome
+        from ..job_outcomes import deploy_outcome, deployed_components
         snap_status, deploy_id = deploy_outcome(sf_json, exit_code)
+        if snap_status == "complete":
+            ctx.manifest["payload"]["deployed_components"] = deployed_components(sf_json)
         wrapper_exit = c._outcome_exit(snap_status)
         ctx.manifest['payload']['deploy_id'] = deploy_id
         ctx.manifest['payload']['recovery_readiness'] = 'unknown'

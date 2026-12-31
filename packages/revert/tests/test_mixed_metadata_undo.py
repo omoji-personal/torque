@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from jsc_revert import manifest, revert_executor, revert_planner
-from packages.revert.tests.test_metadata_capture import NEW, OLD, field, sf
+from packages.revert.tests.test_metadata_capture import NEW, OLD, field, sf, successes
 
 
 FLOW = "Flow:Review"
@@ -24,6 +24,11 @@ def mixed(sf, monkeypatch, capsys):
                 NEW: (field("Tier__c", "")[0], "<CustomField><formula>First__c</formula></CustomField>")}
     assert sf.deploy(OLD, FLOW, NEW) == 0
     capsys.readouterr()
+    expect_restore(sf, monkeypatch, PRIOR)
+    return sf
+
+
+def expect_restore(sf, monkeypatch, prior):
     sf.commands = []
     sf.refusal = ""
     run = subprocess.run
@@ -35,7 +40,7 @@ def mixed(sf, monkeypatch, capsys):
         assert not {"--metadata", "--manifest", "--pre-destructive-changes", "--post-destructive-changes"} & set(args)
         files = [args[i+1] for i, arg in enumerate(args) if arg == "--source-dir"]
         before = sf.folder / "metadata-before"
-        assert sorted(files) == sorted(str(before / path) for path, _ in PRIOR.values())
+        assert sorted(files) == sorted(str(before / path) for path, _ in prior.values())
         # Run the real child wrapper, including staging and error handling. Only sf is a stand-in.
         script = """
 import json, sys
@@ -59,11 +64,10 @@ _common.run_sf_subprocess = submit
 sys.exit(cli.main(sys.argv[4:]))
 """
         argv = [sys.executable, "-B", "-c", script, json.dumps(sf.org._asdict()),
-                json.dumps(dict(PRIOR.values())), sf.refusal, *args]
+                json.dumps(dict(prior.values())), sf.refusal, *args]
         return run(revert_executor._direct_interpreter(argv, kwargs["env"]), **kwargs)
 
     monkeypatch.setattr(subprocess, "run", child)
-    return sf
 
 
 def check_notice(text):
@@ -202,3 +206,255 @@ def test_legacy_mixed_snapshot_points_to_the_backup_without_promising_a_forced_r
     assert all(value in message for value in (OLD, FLOW, NEW, "metadata-before", "by hand"))
     assert "re-run with --force" not in message
     assert not mixed.commands
+
+
+OBJECT = "CustomObject:Parcel__c"
+FIELD = "CustomField:Parcel__c.Size__c"
+VIEW = "ListView:Parcel__c.All"
+SENT = {
+    OBJECT: ("objects/Parcel__c/Parcel__c.object-meta.xml", "<CustomObject/>"),
+    FIELD: ("objects/Parcel__c/fields/Size__c.field-meta.xml", "<CustomField/>"),
+}
+EXTRA = {
+    VIEW: ("objects/Parcel__c/listViews/All.listView-meta.xml", "<ListView/>"),
+    "CompactLayout:Parcel__c.Short": ("objects/Parcel__c/compactLayouts/Short.compactLayout-meta.xml", "<CompactLayout/>"),
+    "WebLink:Parcel__c.Map": ("objects/Parcel__c/webLinks/Map.webLink-meta.xml", "<WebLink/>"),
+    "CustomField:Parcel__c.Note__c": ("objects/Parcel__c/fields/Note__c.field-meta.xml", "<CustomField/>"),
+}
+SKIPPED = "Not part of this deploy, left as it is: ListView Parcel__c.All and 3 more"
+
+
+def edited(files):
+    return {key: (path, text + "<!--edit-->") for key, (path, text) in files.items()}
+
+
+def preview_and_run(sf, capsys, message, code, *, ready=False):
+    capsys.readouterr()
+    assert sf.recover("show") == 0
+    listing = capsys.readouterr().out
+    assert ("auto-revert=✓" if ready else "auto-revert=?") in listing
+    assert sf.recover("preview") == 0
+    preview = capsys.readouterr().out
+    assert sf.recover("run") == code
+    undo = capsys.readouterr().err
+    for output in (listing, preview, undo):
+        assert message in output
+        if message.startswith("Not part"):
+            assert output.count(message) == 1
+    return preview, undo
+
+
+@pytest.mark.parametrize("when", ["unchanged", "during", "after", "missing"])
+def test_object_undo_ignores_org_only_children_even_if_edited(sf, monkeypatch, capsys, when):
+    sf.before = {**SENT, **EXTRA}
+    sf.after = {**edited(SENT), **(edited(EXTRA) if when == "during" else EXTRA)}
+    sf.details = successes("customobject:%50arcel__c", "CUSTOMFIELD:parcel__C%2ESIZE__c",
+                           ":package.xml", ":ignored", "Package:package.xml")
+    assert sf.deploy(OBJECT) == 0
+    if when == "after":
+        sf.after.update(edited(EXTRA))
+    if when == "missing":
+        sf.after = edited(SENT)
+    expect_restore(sf, monkeypatch, SENT)
+    preview, undo = preview_and_run(sf, capsys, SKIPPED, 0, ready=True)
+    assert len(sf.commands) == 1 and "Not undone" not in undo
+    assert "present_same: 2" in preview and "Short.compactLayout" not in preview
+    assert sf.reads == [[OBJECT], *[sorted(SENT)] * 3]
+    assert len(sf.snap["payload"]["files"]) == 6
+
+
+def test_an_exact_selector_does_not_override_a_report_that_omits_it(sf, monkeypatch, capsys):
+    sf.before = SENT
+    sf.after = edited({FIELD: SENT[FIELD]})
+    sf.details = {"componentSuccesses": {"componentType": "CustomField", "fullName": "Parcel__c.Size__c"}}
+    assert sf.deploy(OBJECT, FIELD) == 0
+    expect_restore(sf, monkeypatch, {FIELD: SENT[FIELD]})
+    # The command asked for the object by name. "Not part of this deploy" would be a guess, and exit 0 a false success.
+    preview, undo = preview_and_run(sf, capsys, "Not undone: CustomObject:Parcel__c", 21)
+    assert "did not say whether" in preview and "Not part of this deploy" not in preview + undo
+    assert len(sf.commands) == 1 and sf.reads[1:] == [[FIELD]] * 3
+
+
+@pytest.mark.parametrize("selectors, message, code", [
+    ([OBJECT], "Not part of this deploy, left as it is: ListView Parcel__c.All", 0),
+    ([OBJECT, "ListView"], "Not undone: ListView:Parcel__c.All. The deploy report did not say", 21),
+    ([OBJECT, VIEW], "Not undone: ListView:Parcel__c.All. The deploy report did not say", 21),
+])
+def test_a_kind_that_was_asked_for_and_never_reported_is_uncertain(sf, monkeypatch, capsys, selectors, message, code):
+    sf.before = {**SENT, VIEW: EXTRA[VIEW]}
+    sf.after = {**edited(SENT), VIEW: EXTRA[VIEW]}
+    sf.details = successes(*SENT)
+    assert sf.deploy(*selectors) == 0
+    expect_restore(sf, monkeypatch, SENT)
+    preview_and_run(sf, capsys, message, code, ready=code == 0)
+    assert len(sf.commands) == 1
+
+
+@pytest.mark.parametrize("selector", ["ListView", "ListView:Parcel__c.*", VIEW])
+def test_only_members_listed_in_the_report_are_restored(sf, monkeypatch, capsys, selector):
+    other = "ListView:Parcel__c.Open"
+    sf.before = {VIEW: EXTRA[VIEW], other: ("objects/Parcel__c/listViews/Open.listView-meta.xml", "<ListView/>")}
+    sf.after = edited(sf.before)
+    sf.details = successes("listview:Parcel__c%2EAll")
+    assert sf.deploy(selector) == 0
+    expect_restore(sf, monkeypatch, {VIEW: EXTRA[VIEW]})
+    message = "Not part of this deploy, left as it is: ListView Parcel__c.Open"
+    preview_and_run(sf, capsys, message, 0, ready=True)
+    assert len(sf.commands) == 1 and sf.reads == [[selector], [VIEW], [VIEW], [VIEW]]
+
+
+@pytest.mark.parametrize("later", [None, FIELD, "CustomField:Parcel__c.New__c"])
+def test_new_child_named_only_in_deploy_report_stays_and_is_checked(sf, monkeypatch, capsys, later):
+    new = "CustomField:Parcel__c.New__c"
+    sf.before = {**SENT, **EXTRA}
+    sf.after = {**edited(SENT), new: ("objects/Parcel__c/fields/New__c.field-meta.xml", "<CustomField/>")}
+    sf.details = successes(*SENT, new)
+    assert sf.deploy(OBJECT) == 0
+    if later:
+        sf.after.update(edited({later: sf.after[later]}))
+    expect_restore(sf, monkeypatch, SENT)
+    message = f"{new}. These new components stay in Salesforce. Review them by hand."
+    preview, undo = preview_and_run(sf, capsys, message, 50 if later else 21)
+    assert SKIPPED in preview and SKIPPED in undo
+    assert all(set(read) == {*SENT, new} for read in sf.reads[1:])
+    if later:
+        assert "present_changed: 1" in preview and "verified drift" in undo and not sf.commands
+    else:
+        assert len(sf.commands) == 1 and "Undo written, except for " + message in undo
+
+
+def test_a_missing_backup_row_does_not_turn_an_existing_child_into_a_new_one(sf, monkeypatch):
+    sf.before = SENT
+    sf.after = edited(SENT)
+    sf.details = successes(*SENT)
+    assert sf.deploy(OBJECT) == 0
+    sf.snap["payload"]["files"].pop()
+    manifest.save(sf.folder, sf.snap)
+    expect_restore(sf, monkeypatch, {})
+    assert sf.recover("run", "--force") == 51 and not sf.commands
+
+
+def test_new_activity_field_is_checked_once_under_its_retrieve_name(sf, monkeypatch, capsys):
+    parent, child = "CustomObject:Activity", "CustomField:Activity.Note__c"
+    sf.before = {parent: ("objects/Activity/Activity.object-meta.xml", "<CustomObject/>")}
+    sf.after = {**edited(sf.before), child: ("objects/Activity/fields/Note__c.field-meta.xml", "<CustomField/>")}
+    sf.details = successes(parent, "customfield:Task%2ENote__c", "CustomField:Event.Note__c")
+    assert sf.deploy(parent) == 0
+    expect_restore(sf, monkeypatch, sf.before)
+    preview_and_run(sf, capsys, "Not undone: " + child, 21)
+    assert len(sf.commands) == 1 and sf.reads[1:] == [[child, parent]] * 3
+
+
+def test_an_entirely_new_object_names_its_new_children_but_has_no_versions_to_restore(sf, capsys):
+    sf.before, sf.after, sf.details = {OBJECT: None}, SENT, successes(*SENT)
+    assert sf.deploy(OBJECT) == 0
+    for action, code in (("show", 0), ("preview", 0), ("run", 51)):
+        assert sf.recover(action) == code
+        output = capsys.readouterr()
+        assert "Nothing to restore for " + OBJECT + ", " + FIELD in output.out + output.err
+
+
+@pytest.mark.parametrize("details", [None, {}, successes(), successes(":package.xml", ":ignored"),
+                                     {"componentSuccesses": [None, {"componentType": "ListView"}]}])
+def test_no_component_list_restores_only_exact_names(sf, monkeypatch, capsys, details):
+    sf.before = {**SENT, **EXTRA}
+    sf.after = edited(sf.before)
+    sf.details = details
+    assert sf.deploy(OBJECT, "customfield:Parcel__c%2ESize__c") == 0
+    expect_restore(sf, monkeypatch, SENT)
+    preview, undo = preview_and_run(sf, capsys, ", ".join(EXTRA), 21)
+    assert "deploy report" in preview and "Undo written, except for " in undo
+    assert len(sf.commands) == 1 and sf.reads[1:] == [sorted(SENT)] * 3
+
+
+@pytest.mark.parametrize("selector", ["ListView", "ListView:Parcel__c.*"])
+def test_no_component_list_and_no_exact_names_writes_nothing(sf, monkeypatch, capsys, selector):
+    sf.before = sf.after = {VIEW: EXTRA[VIEW]}
+    assert sf.deploy(selector) == 0
+    expect_restore(sf, monkeypatch, {})
+    preview, undo = preview_and_run(sf, capsys, "Not undone: " + VIEW, 21)
+    assert "It runs:" not in preview and "deploy report" in undo
+    assert not sf.commands and sf.reads == [[selector]]
+    assert sf.recover("run", "--force") == 21 and not sf.commands
+
+
+def test_old_snapshot_keeps_its_original_object_scope(sf, monkeypatch, capsys):
+    sf.before = {**SENT, **EXTRA}
+    sf.after = edited(sf.before)
+    sf.details = successes(*sf.before)
+    assert sf.deploy(OBJECT) == 0
+    sf.snap["payload"].pop("deployed_components", None)
+    manifest.save(sf.folder, sf.snap)
+    expect_restore(sf, monkeypatch, sf.before)
+    assert sf.recover("preview") == 0
+    assert "present_same: 6" in capsys.readouterr().out
+    assert sf.recover("run") == 0 and len(sf.commands) == 1
+    assert "left as it is" not in capsys.readouterr().err
+
+
+LABELS = {"CustomLabels:CustomLabels": ("labels/CustomLabels.labels-meta.xml", "<CustomLabels/>")}
+
+
+def report(*rows):
+    return {"componentSuccesses": [{**row, **({} if created is None else {"created": created})}
+                                   for key, created in rows for row in successes(key)["componentSuccesses"]]}
+
+
+@pytest.mark.parametrize("old, new, named", [
+    (False, None, None), (False, True, "CustomLabel:New"), (None, None, "CustomLabel:Old"),
+])
+def test_undo_restores_the_label_file_and_names_only_labels_it_cannot_vouch_for(
+        sf, monkeypatch, capsys, old, new, named):
+    # Salesforce reports the file and every label in it, also the unchanged ones.
+    sf.before, sf.after = LABELS, edited(LABELS)
+    rows = [("CustomLabels:CustomLabels", False), ("CustomLabel:Old", old)]
+    sf.details = report(*rows, *([("CustomLabel:New", new)] if new else []))
+    assert sf.deploy("CustomLabels:CustomLabels") == 0
+    expect_restore(sf, monkeypatch, LABELS)
+    message = f"Not undone: {named}. The deploy sent" if named else ""
+    preview, undo = preview_and_run(sf, capsys, message, 21 if named else 0, ready=not named)
+    assert len(sf.commands) == 1 and ("Undo written, except for" in undo) == bool(named)
+    if named != "CustomLabel:Old":
+        assert "CustomLabel:Old" not in preview + undo
+
+
+@pytest.mark.parametrize("extra", ["CustomObjectTranslation:Parcel__c-de", "SomeNewKind:Parcel__c.One"])
+def test_undo_names_what_the_deploy_sent_beyond_the_backup(sf, monkeypatch, capsys, extra):
+    sf.before, sf.after = SENT, edited(SENT)
+    sf.details = successes(*SENT, extra)
+    assert sf.deploy(OBJECT) == 0
+    expect_restore(sf, monkeypatch, SENT)
+    message = f"Not undone: {extra}. The deploy sent these too, but undo does not cover them."
+    preview, undo = preview_and_run(sf, capsys, message, 21)
+    assert "did not say" not in preview + undo and "Undo written, except for " + extra in undo
+    assert len(sf.commands) == 1 and sf.reads[1:] == [sorted(SENT)] * 3
+
+
+def test_undo_names_a_sent_parent_that_was_only_saved_as_context(sf, monkeypatch, capsys):
+    sf.before, sf.after, sf.details = SENT, edited(SENT), successes(*SENT)
+    assert sf.deploy(FIELD) == 0
+    expect_restore(sf, monkeypatch, {FIELD: SENT[FIELD]})
+    preview_and_run(sf, capsys, f"Not undone: {OBJECT}. The deploy sent these too", 21)
+    assert len(sf.commands) == 1
+
+
+@pytest.mark.parametrize("selector", ["GlobalValueSet:Sizes", "GlobalValueSet"])
+def test_a_value_set_is_restored_although_the_report_adds_a_suffix(sf, monkeypatch, capsys, selector):
+    sf.before = {"GlobalValueSet:Sizes": ("globalValueSets/Sizes.globalValueSet-meta.xml", "<GlobalValueSet/>")}
+    sf.after = edited(sf.before)
+    sf.details = successes("GlobalValueSet:Sizes__gvs")
+    assert sf.deploy(selector) == 0
+    expect_restore(sf, monkeypatch, sf.before)
+    preview_and_run(sf, capsys, "", 0, ready=True)
+    assert len(sf.commands) == 1
+
+
+def test_a_new_value_set_is_named_once(sf, capsys):
+    sf.before = {"GlobalValueSet:Sizes": None}
+    sf.after = {"GlobalValueSet:Sizes": ("globalValueSets/Sizes.globalValueSet-meta.xml", "<GlobalValueSet/>")}
+    sf.details = successes("GlobalValueSet:Sizes__gvs")
+    assert sf.deploy("GlobalValueSet:Sizes") == 0
+    capsys.readouterr()
+    assert sf.recover("run") == 51
+    text = capsys.readouterr().err
+    assert "Nothing to restore for GlobalValueSet:Sizes." in text and "__gvs" not in text

@@ -146,6 +146,28 @@ def _consistent_deploy_details(rows):
         raise ValueError('Contradictory deploy component counts')
 
 
+def deployed_components(data, *, earlier=None) -> list[dict]:
+    """Names from a confirmed successful job. An empty list means the report gave no usable names."""
+    components = []
+    for result in _containers(data):
+        details = result.get("details")
+        rows = details.get("componentSuccesses") if isinstance(details, dict) else None
+        if isinstance(rows, dict):
+            rows = [rows]
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict):
+                continue
+            kind, name = row.get("componentType"), row.get("fullName")
+            if (isinstance(kind, str) and kind.strip() and isinstance(name, str) and name.strip()
+                    and name.casefold() != "package.xml"):
+                created = {"created": row["created"]} if type(row.get("created")) is bool else {}
+                components.append({"type": kind, "fullName": name, **created})
+    # Resume and cancel first ask for a verified report on this same job.
+    if not components and earlier and earlier.get("status") == "Succeeded":
+        return deployed_components({"result": earlier})
+    return components
+
+
 def deploy_outcome(data, exit_code=0, expected_job_id=None):
     """Return (snapshot status, job ID). Unknown is partial, never complete."""
     rows = _containers(data)

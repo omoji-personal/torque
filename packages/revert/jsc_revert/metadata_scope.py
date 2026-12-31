@@ -13,6 +13,7 @@ import os
 import re
 import stat
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
@@ -49,8 +50,77 @@ def failed_retrieve(manifest: dict) -> bool:
     return manifest.get("phases", {}).get("pre_snapshot", {}).get("status") in ("failed", "partial")
 
 
-def selected_records(payload: dict, *, include_absent: bool = False) -> list[dict]:
-    """Capture can observe confirmed absences. Restore needs an earlier version."""
+class DeploymentScope(NamedTuple):
+    records: list[dict]
+    skipped: list[str]
+    uncertain: list[str]
+    uncovered: list[str]  # Sent, but undo neither restores nor checks it.
+
+
+def _identified(row):
+    return isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k].strip() for k in ("type", "fullName"))
+
+
+def _key(row):
+    return component_key(row["type"], row["fullName"])
+
+
+def _retrieve_name(kind, name):
+    # Task and Event share their custom fields on Activity.
+    parent, dot, field = name.partition(".")
+    if kind == "CustomField" and dot and parent.casefold() in ("task", "event"):
+        return "Activity." + field
+    # The report adds this ending to a value set. The retrieve and the source file do not.
+    if kind == "GlobalValueSet" and name.casefold().endswith("__gvs"):
+        return name[:-len("__gvs")]
+    return name
+
+
+def _report_key(key):
+    return key[0], _retrieve_name(*key).casefold()
+
+
+def _sent(payload, requested, records):
+    """An absent key belongs to an older snapshot. An empty list is a new, summary-only report."""
+    if "deployed_components" not in payload:
+        return None, {}
+    reported = payload["deployed_components"]
+    if not isinstance(reported, list) or not all(map(_identified, reported)):
+        raise MetadataScopeError("The deployed component list is invalid.")
+    if not reported:
+        exact = set()
+        for selector in requested:
+            kind, colon, member = selector.partition(":")
+            if colon and not any(c in member for c in "*?["):
+                exact.add(component_key(kind.strip(), member))
+        return exact, {}
+
+    # Keep the retrieve's spelling for paths and reads. Never expand one report
+    # name to several distinct captured names that differ only in case.
+    captured = {}
+    for key in map(_key, records):
+        captured.setdefault(_report_key(key), set()).add(key)
+    sent, added = set(), {}
+    for row in reported:
+        key = _key(row)
+        identity = _report_key(key)
+        matches = captured.get(identity)
+        if matches:
+            if len(matches) > 1 and key not in matches:
+                raise MetadataScopeError("A deployed component name is ambiguous.")
+            sent.add(key if len(matches) > 1 else next(iter(matches)))
+        # The report names every label in the file. The saved file holds those that were there before.
+        elif not (key[0] == "customlabel" and row.get("created") is False
+                  and ("CustomLabels", "customlabels") in captured):
+            # component_key has already decoded this name once. Protect literal percent signs.
+            name = _retrieve_name(*key).replace("%", "%25")
+            added[identity] = (f"{row['type'].strip()}:{key[1]}",
+                               {"type": key[0], "fullName": name, "before_state": "absent"})
+    return sent, dict(added.values())
+
+
+def deployment_scope(payload: dict, *, include_absent: bool = True) -> DeploymentScope:
+    """Apply the report within the original selectors, keeping the full backup intact."""
     selectors = payload.get("selectors") or {}
     if not isinstance(selectors, dict):
         raise MetadataScopeError("The original selector record is invalid.")
@@ -60,36 +130,44 @@ def selected_records(payload: dict, *, include_absent: bool = False) -> list[dic
     if any(selectors.get(key) for key in ("source_dirs", "manifest_paths", "destructive_manifest_paths")):
         raise MetadataScopeError("Mixed deploy selectors have no complete captured recovery scope; review them manually.")
     records = payload.get("files")
-    if not isinstance(records, list) or any(
-        not isinstance(entry, dict)
-        or not all(isinstance(entry.get(key), str) and entry[key].strip() for key in ("type", "fullName"))
-        or (entry.get("filePath") is not None and not isinstance(entry["filePath"], str))
-        for entry in records
-    ):
+    if not isinstance(records, list) or not all(map(_identified, records)):
         raise MetadataScopeError("The captured component list is invalid.")
-    if any(entry.get("before_state") in ("retrieve_failed", "unknown") for entry in records):
-        raise MetadataScopeError("The retrieve failed for at least one component.")
+    if any(not isinstance(s, str) or not s.strip() for s in requested):
+        raise MetadataScopeError("The original metadata selector is invalid.")
+    sent, added = _sent(payload, requested, records)
+    excluded = {} if sent is None else dict.fromkeys(key for key in map(_key, records) if key not in sent)
+    for entry in records:
+        if _key(entry) in excluded:
+            continue
+        if entry.get("filePath") is not None and not isinstance(entry["filePath"], str):
+            raise MetadataScopeError("The captured component list is invalid.")
+        if entry.get("before_state") in ("retrieve_failed", "unknown"):
+            raise MetadataScopeError("The retrieve failed for at least one component.")
 
     def accounted_for(entry):
-        return (str(entry.get("before_state", "")).lower() == "present"
+        return (_key(entry) in excluded
+                or str(entry.get("before_state", "")).lower() == "present"
                 or (include_absent and entry.get("before_state") == "absent"
                     and entry.get("filePath") is None and entry.get("before_checksum") is None))
 
     selected = []
+    parents = set()
+    unnamed = set()  # The report says nothing about what this selector asked for.
     for selector in requested:
-        if not isinstance(selector, str) or not selector.strip():
-            raise MetadataScopeError("The original metadata selector is invalid.")
         matches = [entry for entry in records if matches_selector(selector, entry["type"], entry["fullName"])]
         if not matches or not all(map(accounted_for, matches)):
             raise MetadataScopeError(f"No complete before-state for requested selector {selector!r}.")
         selected.extend(matches)
-        # Selecting an entire object intentionally includes its captured children.
-        # A CustomField selector never implies this parent selection.
-        if component_key(matches[0]["type"], matches[0]["fullName"])[0] == "CustomObject":
-            prefixes = tuple(component_key(entry["type"], entry["fullName"])[1] + "." for entry in matches)
+        if excluded and not (any(_key(entry) in sent for entry in matches)
+                             or any(matches_selector(selector, row["type"], row["fullName"]) for row in added.values())):
+            unnamed.update(map(_key, matches))
+        # A whole object can send children. A field never implies its parent.
+        if _key(matches[0])[0] == "CustomObject":
+            parents.update(_key(entry)[1].casefold() for entry in matches)
+            prefixes = tuple(_key(entry)[1] + "." for entry in matches)
             children = []
             for entry in records:
-                kind, name = component_key(entry["type"], entry["fullName"])
+                kind, name = _key(entry)
                 if kind in OBJECT_CHILDREN and name.startswith(prefixes):
                     children.append(entry)
             if not all(map(accounted_for, children)):
@@ -97,12 +175,32 @@ def selected_records(payload: dict, *, include_absent: bool = False) -> list[dic
             selected.extend(children)
     states, files = {}, {}
     for entry in selected:
-        key = component_key(entry["type"], entry["fullName"])
+        key = _key(entry)
+        if key in excluded:
+            continue
         state = entry["before_state"].lower()
         if states.setdefault(key, state) != state:
             raise MetadataScopeError("Contradictory before-states for the same component.")
         files[key, entry.get("filePath")] = entry
-    return list(files.values())
+    # A whole-object or whole-kind retrieve cannot list children that did not exist yet.
+    uncovered = [":".join(key) for key in sent or () if key not in states] if payload.get("deployed_components") else []
+    for reported, row in added.items():
+        kind, name = _report_key(_key(row))
+        if ((kind in OBJECT_CHILDREN and name.partition(".")[0] in parents)
+                or any(matches_selector(s, kind, row["fullName"]) for s in requested)):
+            if not include_absent:
+                raise MetadataScopeError("No prior version for a new component.")
+            files[_key(row), None] = row
+        else:
+            uncovered.append(reported)
+    # Without a usable list nothing is known about the others either.
+    unsure = [key for key in excluded if key in unnamed or not payload.get("deployed_components")]
+    return DeploymentScope(list(files.values()), [" ".join(key) for key in excluded if key not in unsure],
+                           [":".join(key) for key in unsure], sorted(uncovered))
+
+
+def selected_records(payload: dict, *, include_absent: bool = False) -> list[dict]:
+    return deployment_scope(payload, include_absent=include_absent).records
 
 
 INVENTORY_FILE = ".capture-inventory.json"
@@ -302,8 +400,8 @@ def recovery_files(payload: dict, snapshot_dir: Path, *, partial: bool = False) 
     root = (snapshot_dir / "metadata-before").resolve()
     _no_symlink_path(snapshot_dir / "metadata-before")
     records = selected_records(payload, include_absent=partial)
-    _check_saved_retrieve(root, records)
-    index = _file_index(payload, root)
+    _check_saved_retrieve(root, records, payload["files"])
+    index = _file_index({"files": records} if "deployed_components" in payload else payload, root)
     result = set()
     for entry in records:
         if entry["before_state"] == "absent":
@@ -327,7 +425,7 @@ def recovery_files(payload: dict, snapshot_dir: Path, *, partial: bool = False) 
     return sorted(result)
 
 
-def _check_saved_retrieve(root: Path, records: list[dict]) -> None:
+def _check_saved_retrieve(root: Path, records: list[dict], captured: list[dict]) -> None:
     """Older snapshots can lack a separate reply, but it must agree if present."""
     path = root / ".retrieve-result.json"
     try:
@@ -337,11 +435,16 @@ def _check_saved_retrieve(root: Path, records: list[dict]) -> None:
             return
         _contained_file(path, root)
         result = confirmed_retrieve(evidence_json.loads(path.read_text(encoding="utf-8-sig")))
-        retrieved = {(component_key(row["type"], row["fullName"]), row["state"] == "Failed")
-                     for row in result["files"]}
-        if any((component_key(row["type"], row["fullName"]), row["before_state"] == "absent")
-               not in retrieved for row in records):
-            raise ValueError
+        retrieved = {(_key(row), row["state"] == "Failed") for row in result["files"]}
+        original = {_key(row) for row in captured}
+        names = {_report_key(key) for key, _ in retrieved}
+        for row in records:
+            key = _key(row)
+            if key not in original:  # Report-only child: the retrieve must not have listed it.
+                if _report_key(key) in names:
+                    raise ValueError
+            elif (key, row["before_state"] == "absent") not in retrieved:
+                raise ValueError
     except ValueError:
         raise MetadataScopeError("The saved retrieve reply does not confirm this backup.") from None
 

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from torque import cli, workspace
-from jsc_revert import manifest, metadata_scope, org_detect, revert_planner, snapshot_pre, stale_detector
+from jsc_revert import (manifest, metadata_scope, org_detect, post_deploy_polling, revert_planner,
+                        snapshot_pre, stale_detector)
 from jsc_revert.wrappers import _common
 
 
@@ -17,7 +18,7 @@ def sf(tmp_path, monkeypatch):
     client = workspace.add_client(root, "Acme")
     org = org_detect.OrgInfo("sample", "00D000000000001EAA", "00D000000000001", False,
                              "https://example.org", "https://example.org", "production")
-    state = SimpleNamespace(before={}, after={}, writes=[], reads=[], org=org)
+    state = SimpleNamespace(before={}, after={}, writes=[], reads=[], org=org, details=None)
 
     def retrieve(command, *, cwd, **kwargs):
         assert command[1:4] == ["project", "retrieve", "start"]
@@ -41,12 +42,12 @@ def sf(tmp_path, monkeypatch):
     def submit(command, **kwargs):
         assert command[1:4] == ["project", "deploy", "start"]
         state.writes.append(command)
-        result = {"status": "Succeeded", "id": "0Af000000000001AAA", "done": True, "success": True}
+        result = {"status": "Succeeded", "id": JOB, "done": True, "success": True, "details": state.details}
         return 0, json.dumps({"result": result}), ""
 
-    def deploy(*selectors):
+    def deploy(*selectors, flags=()):
         args = [arg for selector in selectors for arg in ("--metadata", selector)]
-        code = cli.main(["deploy", "-o", org.alias, *args, *scope])
+        code = cli.main(["deploy", "-o", org.alias, *args, *flags, *scope])
         state.folder = next((client / "state" / "revert").rglob("manifest.json")).parent
         state.snap = manifest.load(state.folder)
         return code
@@ -61,11 +62,18 @@ def sf(tmp_path, monkeypatch):
     monkeypatch.setattr(snapshot_pre.tool_launch, "run", retrieve)
     monkeypatch.setattr(_common, "run_sf_subprocess", submit)
     state.deploy, state.recover = deploy, recover
+    state.command = lambda *args: cli.main(["revert", *args, *scope])
     return state
 
 
+JOB = "0Af000000000001AAA"
 OLD = "CustomField:Acme__c.First__c"
 NEW = "CustomField:Acme__c.Tier__c"
+
+
+def successes(*selectors):
+    return {"componentSuccesses": [dict(zip(("componentType", "fullName"), key.split(":", 1)))
+                                   for key in selectors]}
 
 
 def field(name, label):
@@ -220,3 +228,79 @@ def test_a_kind_without_undo_is_named_after_the_deploy(sf, capsys):
     err = capsys.readouterr().err
     assert "Deployment succeeded" in err and "do not retry" in err
     assert "no undo for the component kind report" in err
+
+
+@pytest.mark.parametrize("finish", ["wait", "poll", "resume", "quick", "abort", "resume-summary", "abort-summary"])
+def test_only_the_finished_job_supplies_the_component_names(sf, monkeypatch, capsys, finish):
+    finish, _, summary = finish.partition("-")
+    sf.before = sf.after = {OLD: field("First__c", "old"), NEW: field("Tier__c", "other")}
+    pending = {"id": JOB, "done": False, "status": "Queued", "details": successes(NEW)}
+    final = {"id": JOB, "done": True, "success": True, "status": "Succeeded",
+             "details": successes(OLD, ":package.xml", ":ignored", "Package:package.xml")}
+
+    def run(command, **kwargs):
+        action = command[3]
+        if action == "start":
+            sf.writes.append(command)
+        else:
+            assert command[command.index("--job-id") + 1] == JOB
+        if summary and action != "start":  # The first report already confirmed success.
+            return 0, json.dumps({"result": final if action == "report" else dict(final, details=None)}), ""
+        queued = action == "start" or (action == "report" and finish in ("resume", "abort"))
+        return 0, json.dumps({"result": pending if queued else final}), ""
+
+    monkeypatch.setattr(_common, "run_sf_subprocess", run)
+    if finish == "wait":
+        assert sf.deploy("CustomField") == 0
+        assert sf.reads == [["CustomField"], [OLD]]
+    else:
+        assert sf.deploy("CustomField", flags=["--async"]) == 22
+        assert "deployed_components" not in sf.snap["payload"]
+        if finish == "poll":
+            monkeypatch.setattr(post_deploy_polling, "_iso_now", lambda **kw: "2099-01-01T00:00:00Z")
+
+            def report(command, **kw):
+                code, out, err = run(command, **kw)
+                return CompletedProcess(command, code, out, err)
+
+            monkeypatch.setattr(snapshot_pre.tool_launch, "run", report)
+            assert sf.command("post-deploy", "poll", "-o", sf.org.alias) == 0
+            sf.snap = manifest.load(sf.folder)
+            assert sf.snap["snapshot_status"] == "complete"
+            assert sf.snap["payload"]["recovery_readiness"] == "unknown"
+            for action, code in (("show", 0), ("preview", 0), ("run", 51)):
+                assert sf.recover(action) == code
+                output = capsys.readouterr()
+                assert "Not part of this deploy, left as it is: CustomField Acme__c.Tier__c" in output.out + output.err
+                assert "The state just after deployment is unknown." in output.out + output.err
+        else:
+            assert sf.command("deploy-" + finish, "-o", sf.org.alias, "--job-id", JOB) == (20 if finish == "abort" else 0)
+            followup, = [p.parent for p in sf.folder.parent.glob("*/manifest.json") if p.parent != sf.folder]
+            sf.snap = manifest.load(followup)
+        assert not sf.snap["revert_capabilities"]["automatic_revertible"]
+        assert "after_state" not in sf.snap["payload"] and sf.reads == [["CustomField"]]
+    assert sf.snap["payload"]["deployed_components"] == [{"type": "CustomField", "fullName": "Acme__c.First__c"}]
+
+
+@pytest.mark.parametrize("parents", [("Task",), ("Event",), ("Activity", "Task", "Event")])
+def test_activity_report_matches_the_retrieved_field_once(sf, parents):
+    member = "CustomField:Activity.Note__c"
+    sf.before = sf.after = {
+        member: ("objects/Activity/fields/Note__c.field-meta.xml", "<CustomField/>"),
+        OLD: field("First__c", "org only"),
+    }
+    sf.details = successes(*(f"customfield:{parent}%2ENote__c" for parent in parents))
+    assert sf.deploy("CustomField") == 0
+    assert sf.reads[-1] == [member]
+    assert [p.name for p in metadata_scope.recovery_files(sf.snap["payload"], sf.folder)] == ["Note__c.field-meta.xml"]
+
+
+def test_new_child_can_be_spelled_differently_in_the_report_and_the_read(sf):
+    obj = "CustomObject:Acme__c"
+    sf.before = {obj: ("objects/Acme__c/Acme__c.object-meta.xml", "<CustomObject/>")}
+    sf.after = {**sf.before, NEW: field("Tier__c", "new")}
+    sf.details = successes(obj, "customfield:acme__c%2Etier__c")
+    assert sf.deploy(obj) == 0
+    assert sf.snap["revert_capabilities"]["automatic_revertible"] == "best-effort"
+    drift = stale_detector.classify_metadata_drift(sf.folder, sf.snap, sf.org.alias)
+    assert len(drift) == 2 and not stale_detector.is_blocking(drift)

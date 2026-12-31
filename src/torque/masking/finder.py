@@ -53,7 +53,9 @@ def _says_nothing(value: str) -> bool:
 # Words inside a name that say nothing alone.
 _NOT_ALONE = frozenset("al and bin da de del della der di dos dr el for ibn jr judge la le miss mr mrs ms of prof sir "
                        "sr st the und van von y".split())
-_NAME_WORD = re.compile(r"[^\W\d_]{2,}(?:['’-][^\W\d_]+)*")
+# Keep the same combining accents as own_words, without counting them as letters.
+_LETTER = r"[^\W\d_][\u0300-\u036f]*"
+_NAME_WORD = re.compile(rf"(?:{_LETTER}){{2,}}(?:['’-](?:{_LETTER})+)*")
 # A weak hit is often no name at all; its words alone would hide ordinary text.
 _SURE_NAME = 0.3
 

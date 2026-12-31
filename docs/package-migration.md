@@ -98,8 +98,12 @@ An advisory receipt lists unanswered impact checks and evidence layers. For exam
 
 After a successful, synchronous `--metadata` deploy, Torque tries to retrieve the
 resulting state under the org lease. A capture failure leaves a partial snapshot.
-Do not repeat a successful write. Recovery
-compares the same scope, including companion files, with that captured result.
+Do not repeat a successful write. Undo checks and restores only components the deploy
+report names, including their companion files. It leaves other items in the backup alone.
+Without a usable list, undo restores only components named exactly by `--metadata`.
+It lists the rest for review and returns 21 if any remain. The same holds for a name or a
+kind you gave with `--metadata` that the report does not mention at all, and for anything the deploy sent
+that undo does not cover: a new label in the label file, for example. Older snapshots keep their original scope.
 Missing legacy baselines, failed retrievals, missing checksums and unknown state
 refuse recovery even with `--force`. Verified differences require that explicit
 override. Snapshots without complete before/after evidence, including deployments
@@ -128,9 +132,9 @@ timeout covers submission, the requested report wait, and local capture overhead
 `JSC_REVERT_EXECUTE_TIMEOUT_S` can raise this minimum. After a successful deploy
 with `--metadata`, Torque tries to capture the new baseline. Check the snapshot
 before relying on it. Polling records completion separately from recovery readiness.
-An unknown post-deploy baseline requires manual review
-of the original selectors and captured `metadata-before/` files, then a scoped
-redeploy where those files are complete. A timeout without an ID warns that the
+An unknown post-deploy baseline requires manual review. Compare the job report with
+the saved `metadata-before/` files and check for later changes before restoring
+anything the job sent. A timeout without an ID warns that the
 server-side deploy may still be running; inspect it before retrying.
 Reports use the recorded deployment project directory. A wrapper-created project
 is retained at its short temporary path, recorded in `payload.staged_project`,

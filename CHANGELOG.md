@@ -11,6 +11,8 @@
 - **Which components.** Undo now also knows list views, compact layouts, web links and custom permissions. For a kind
   it does not know, such as a report, the deploy works but ends with 30, and Torque says that there is no undo.
   [Package migration](docs/package-migration.md#recovery-and-local-state-safety) lists the kinds.
+  Undo leaves alone what the deploy did not send. If the deploy report does not say, or if the deploy sent
+  something undo does not cover, such as a new label in the label file, undo names it and returns 21.
 - **Undo after deploying new and existing components together.** With complete records before and after,
   undo restores the old versions, names the new components it leaves in Salesforce and returns 21 on success.
   A later edit to either group stops undo (exit 50). `--force` can overwrite edits to existing components,
@@ -84,6 +86,7 @@
   unreadable transcript or an end time earlier than its start can stop the run (exit 1).
 - **Masking.** Restore keeps prefixes and separates neighbouring placeholders. New lists treat extra digits as
   part of the number. Recognised record IDs that differ only in case stay distinct even inside a web address.
+  Repeated first and last names are masked even when the text stores accents separately from the letters.
 
 ## 2.0.0a29 - repairs from a review of the whole code: backups, undo, upgrades, reports, 2026-12-28 (not published to a package index)
 

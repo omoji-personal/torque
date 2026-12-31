@@ -116,13 +116,20 @@ def execute_revert(
     # Preview and `revert-show` go through the same helper so the three cannot
     # drift into disagreeing about the same snapshot.
     rc = revert_capabilities.effective_capabilities(snap)
+    if rc.get("metadata_notice"):
+        print(rc["metadata_notice"], file=sys.stderr)
+    if rc.get("no_deploy_targets") and snap.get("snapshot_status") == "complete":
+        if rc.get("manual_recovery_path"):
+            print(rc["manual_recovery_path"], file=sys.stderr)
+            return EXIT_SUCCEEDED_PARTIAL
+        return EXIT_SUCCESS
     if rc.get("automatic_revertible") is False:
         if not force_ack:
             print(f"\nThis snapshot's operation_type ({snap['operation_type']}) is NOT "
                   f"automatically revertible.", file=sys.stderr)
             if rc.get("manual_recovery_path"):
                 print(f"\nManual recovery guidance:\n  {rc['manual_recovery_path']}", file=sys.stderr)
-            if revert_capabilities.has_absent_metadata(snap):
+            if revert_capabilities.has_metadata_guidance(snap):
                 return EXIT_NOT_REVERTIBLE
             print(f"\nTo force a best-effort attempt anyway, re-run with --force "
                   f"(NOT recommended for production).", file=sys.stderr)
@@ -201,8 +208,9 @@ def _execute_locked(snap_dir, snap, target_org, snapshot_id, force_ack, reason, 
     # Drift check for metadata
     left = ""
     if snap["operation_type"] == "deploy_metadata":
-        from .metadata_scope import selected_records
-        left = revert_capabilities.metadata_left(selected_records(snap["payload"], include_absent=True))
+        from .metadata_scope import deployment_scope
+        scope = deployment_scope(snap["payload"])
+        left = revert_capabilities.metadata_left(scope.records, scope.uncertain, scope.uncovered)
         if left:
             print(f"Not undone: {left}", file=sys.stderr)
         print(f"checking drift on {target_org}...", file=sys.stderr)

@@ -54,6 +54,8 @@ def preview(snapshot_id: str, target_org: str) -> int:
     if type(stored) is not bool and stored not in (None, revert_capabilities.REVERTIBLE_BEST_EFFORT):
         stored = "unrecognized"
     rc = revert_capabilities.effective_capabilities(m)
+    if rc.get("metadata_notice"):
+        print_text(f"  {rc['metadata_notice']}")
     metadata_plan = None
     if m["operation_type"] == "deploy_metadata" and rc.get("automatic_revertible"):
         metadata_plan = build_revert_command(m, snap_dir)
@@ -78,6 +80,8 @@ def preview(snapshot_id: str, target_org: str) -> int:
         for w in rc["side_effects_warning"]:
             print_text(f"    - {w}")
 
+    if rc.get("no_deploy_targets"):
+        return 0
     if rc.get("automatic_revertible") is False:
         print_text(f"\n  ⚠️  This operation is NOT automatically revertible.")
         print(f"     Use the manual recovery guidance above. `torque recover run` will refuse.")

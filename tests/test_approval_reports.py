@@ -488,3 +488,20 @@ def test_an_undo_approval_names_the_new_components_that_stay(setup, with_new):
     assert any(line.startswith("Recovery:") and "Reminder.flow-meta.xml" in line for line in lines)
     left = [line for line in lines if line.startswith("Not undone:")]
     assert len(left) == with_new and all("Flow:Welcome" in line and "stay in Salesforce" in line for line in left)
+
+
+@pytest.mark.parametrize("reported, said", [
+    (["Reminder", "Welcome"], None), (["Reminder"], "Flow:Welcome. The deploy report did not say whether"),
+    (["Reminder", "Welcome", "Other"], "Flow:Other. The deploy sent these too, but undo does not cover them"),
+    ("damaged", "Torque could not read what stays as it is"),
+])
+def test_an_undo_approval_names_what_the_deploy_report_leaves_open(monkeypatch, tmp_path, reported, said):
+    from jsc_revert import manifest
+    data = {"operation_type": "deploy_metadata", "payload": {
+        "selectors": {"metadata_args": ["Flow:Reminder", "Flow:Welcome"]}, "recovery_readiness": "captured",
+        "deployed_components": reported if reported == "damaged" else [{"type": "Flow", "fullName": n} for n in reported],
+        "files": [{"type": "Flow", "fullName": n, "before_state": "present", "before_checksum": "0" * 64,
+                   "filePath": f"flows/{n}.flow-meta.xml"} for n in ("Reminder", "Welcome")]}}
+    monkeypatch.setattr(manifest, "load", lambda folder: data)
+    text = approval._recovery_left({"recovery_plan": ["x"], "recovery_snapshot_dir": str(tmp_path)})
+    assert said in text if said else text == ""

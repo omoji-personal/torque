@@ -12,6 +12,7 @@ import sys
 import time
 
 from . import _common as c
+from ..job_outcomes import deployed_components
 
 
 def run(args: argparse.Namespace) -> int:
@@ -31,10 +32,11 @@ def run(args: argparse.Namespace) -> int:
     try:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
+        report = c.deployment_report(args.target_org, job_id)
         ctx.manifest["payload"] = {
             "deploy_id": job_id,
             "deploy_mode": "abort",
-            "before_status": _query_status(args.target_org, job_id),
+            "before_status": report.get("status", "unknown"),
             "after_status": None,
         }
         ctx.set_revert_capabilities()
@@ -61,6 +63,7 @@ def run(args: argparse.Namespace) -> int:
         if snap_status == "abandoned":
             snap_status, wrapper_exit = "complete", c.EXIT_SUCCESS
         elif snap_status == "complete":
+            ctx.manifest["payload"]["deployed_components"] = deployed_components(sf_json, earlier=report)
             print("The deployment succeeded and was not canceled.", file=sys.stderr)
             snap_status, wrapper_exit = "failed", c.EXIT_UNDERLYING_FAILED
         ctx.manifest["snapshot_status"] = snap_status
@@ -72,7 +75,3 @@ def run(args: argparse.Namespace) -> int:
         return wrapper_exit
     finally:
         ctx.release_lock()
-
-
-def _query_status(target_org: str, deploy_id: str) -> str:
-    return c.deployment_report(target_org, deploy_id).get("status", "unknown")

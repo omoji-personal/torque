@@ -12,6 +12,7 @@ import argparse
 import time
 
 from . import _common as c
+from ..job_outcomes import deployed_components
 
 
 def run(args: argparse.Namespace) -> int:
@@ -31,10 +32,11 @@ def run(args: argparse.Namespace) -> int:
     try:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
+        report = c.deployment_report(args.target_org, job_id)
         ctx.manifest["payload"] = {
             "deploy_id": job_id,
             "deploy_mode": "resume",
-            "before_status": _query_status(args.target_org, job_id),
+            "before_status": report.get("status", "unknown"),
             "after_status": None,
         }
         ctx.set_revert_capabilities()
@@ -59,6 +61,8 @@ def run(args: argparse.Namespace) -> int:
         snap_status, wrapper_exit = c.classify_deploy_status(sf_json, exit_code, expected_job_id=job_id)
         ctx.manifest["snapshot_status"] = snap_status
         ctx.manifest["payload"]["after_status"] = snap_status
+        if snap_status == "complete":
+            ctx.manifest["payload"]["deployed_components"] = deployed_components(sf_json, earlier=report)
         ctx.update_phase("underlying_command",
             status=snap_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")])
@@ -71,7 +75,3 @@ def run(args: argparse.Namespace) -> int:
         return wrapper_exit
     finally:
         ctx.release_lock()
-
-
-def _query_status(target_org: str, deploy_id: str) -> str:
-    return c.deployment_report(target_org, deploy_id).get("status", "unknown")

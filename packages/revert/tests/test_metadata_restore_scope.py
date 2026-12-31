@@ -59,6 +59,38 @@ def test_explicit_object_scope_preserves_captured_children(tmp_path):
     assert len(selectors(planner.build_revert_command(manifest, tmp_path))) == 3
 
 
+def test_unsubmitted_children_need_no_restore_files_or_checksums(tmp_path):
+    manifest = field_fixture(tmp_path)
+    payload = manifest["payload"]
+    field, parent, sibling = payload["files"]
+    payload["selectors"]["metadata_args"] = ["CustomObject:Request__c"]
+    payload["deployed_components"] = [{"type": "customfield", "fullName": "Request__c%2ENote__c"}]
+    scope.write_capture_inventory(tmp_path / "metadata-before")
+    parent["before_checksum"] = "0" * 64
+    sibling["before_state"] = "unknown"
+    sibling["filePath"] = 42
+    assert selectors(planner.build_revert_command(manifest, tmp_path)) == [field["filePath"]]
+    field["before_checksum"] = "0" * 64
+    assert planner.build_revert_command(manifest, tmp_path) is None
+
+
+@pytest.mark.parametrize("damaged", [None, {}, "CustomField", [None], [{"type": "CustomField"}]])
+def test_invalid_report_record_never_means_legacy_restore(tmp_path, damaged):
+    manifest = field_fixture(tmp_path)
+    manifest["payload"]["deployed_components"] = damaged
+    assert planner.build_revert_command(manifest, tmp_path) is None
+
+
+def test_every_reported_part_without_a_place_is_named():
+    saved = {"type": "Workflow", "fullName": "Request__c", "before_state": "present"}
+    payload = snapshot([saved], ["Workflow:Request__c"])["payload"]
+    payload["deployed_components"] = [{"type": "Workflow", "fullName": "Request__c", "created": False},
+                                      {"type": "WorkflowAlert", "fullName": "Request__c.New", "created": True}]
+    result = scope.deployment_scope(payload)
+    assert result.records == [saved] and result.uncovered == ["WorkflowAlert:Request__c.New"]
+    assert result.skipped == result.uncertain == []
+
+
 def test_source_inventory_with_an_editor_signature_keeps_its_checksums(tmp_path):
     payload = field_fixture(tmp_path)["payload"]
     root = tmp_path / "metadata-before"

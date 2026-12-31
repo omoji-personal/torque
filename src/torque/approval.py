@@ -1141,18 +1141,20 @@ def _recovery_snapshot(workspace, client, snapshot_id: str, org_alias: str, org_
 
 
 def _recovery_left(derived: dict) -> str:
-    """The new components an undo leaves in the org, from the snapshot this approval is bound to."""
+    """What an undo leaves in the org (new components, and those it does not cover or cannot tell were sent), from the snapshot
+    this approval is bound to."""
     if not derived.get("recovery_plan"):
         return ""
     from jsc_revert import manifest as mf, revert_capabilities
-    from jsc_revert.metadata_scope import MetadataScopeError, selected_records
+    from jsc_revert.metadata_scope import MetadataScopeError, deployment_scope
     try:
         snap = mf.load(Path(derived["recovery_snapshot_dir"]))
-        if not revert_capabilities.has_absent_metadata(snap):
+        if not revert_capabilities.has_metadata_guidance(snap):
             return ""
-        return revert_capabilities.metadata_left(selected_records(snap["payload"], include_absent=True))
+        scope = deployment_scope(snap["payload"])
+        return revert_capabilities.metadata_left(scope.records, scope.uncertain, scope.uncovered)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, MetadataScopeError):
-        return "Torque could not read which new components stay in Salesforce. Check the snapshot first."
+        return "Torque could not read what stays as it is in Salesforce. Check the snapshot first."
 
 
 def _bind_recovery(derived: dict, workspace, client, org_alias: str, org_id: str) -> dict:

@@ -223,7 +223,9 @@ def cmd_revert_show(args: argparse.Namespace) -> int:
         print_text(f"  [{m.get('snapshot_status') or '?':24}] {m['snapshot_id']}  "
                    f"op={m['operation_type']:22} captured={m.get('captured_at') or '?'}  "
                    f"auto-revert={revert_status}")
-        if capabilities.get("manual_recovery_path") and _rcap.has_absent_metadata(m):
+        if capabilities.get("metadata_notice"):
+            print_text(f"    {capabilities['metadata_notice']}")
+        if capabilities.get("manual_recovery_path") and _rcap.has_metadata_guidance(m):
             print_text(f"    {capabilities['manual_recovery_path']}")
     return 0
 

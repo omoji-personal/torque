@@ -13,7 +13,7 @@ from torque.workspace import exclusive_directory
 from . import snapshot_pre
 from .snapshot_pre import component_key
 from .update_fields import selected_before_values
-from .metadata_scope import (MetadataScopeError, selected_records, _file_index,
+from .metadata_scope import (MetadataScopeError, selected_records, _file_index, _report_key,
                              _component_paths, _logical_relative)
 
 
@@ -37,9 +37,10 @@ class ComponentDrift(NamedTuple):
 _LITERAL_GLOB = str.maketrans({"*": "%2A", "?": "%3F", "[": "%5B"})
 
 
-def _observe(snapshot_dir: Path, records: Iterable[dict], target_org: str, *, prefix: str) -> list[dict]:
+def _observe(snapshot_dir: Path, records: Iterable[dict], target_org: str, *, prefix: str, before: list) -> list[dict]:
     keys = {component_key(entry["type"], entry["fullName"]): (entry["type"], entry["fullName"])
             for entry in records}
+    report_only = keys.keys() - {component_key(row["type"], row["fullName"]) for row in before}
     if not keys:
         raise MetadataScopeError("Recovery scope is empty")
     # Never reuse retrieved files from an earlier verification.
@@ -58,6 +59,11 @@ def _observe(snapshot_dir: Path, records: Iterable[dict], target_org: str, *, pr
     observations = []
     for key, (kind, name) in sorted(keys.items()):
         matching = by_name.get(key)
+        if not matching and key in report_only:
+            # A new child has no earlier retrieve spelling. Accept just one match.
+            candidates = [rows for k, rows in by_name.items() if _report_key(k) == _report_key(key)]
+            if len(candidates) == 1:
+                matching = candidates[0]
         if not matching or any(fc.state not in {"present", "absent"} for fc in matching):
             raise MetadataScopeError(f"Current state unavailable for {kind}:{name}")
         states = {fc.state for fc in matching}
@@ -70,7 +76,7 @@ def _observe(snapshot_dir: Path, records: Iterable[dict], target_org: str, *, pr
             for fc in matching:
                 if not fc.file_path or not fc.checksum:
                     raise MetadataScopeError(f"Current checksum unavailable for {kind}:{name}")
-                paths.update(_component_paths({"type": kind, "fullName": name},
+                paths.update(_component_paths({"type": fc.type, "fullName": fc.fullName},
                              Path(fc.file_path), output, index))
             # Include companion files and bundle members, not only the last CLI row.
             content = sorted((_logical_relative(path, output).as_posix(), index[path]) for path in paths)
@@ -82,7 +88,10 @@ def _observe(snapshot_dir: Path, records: Iterable[dict], target_org: str, *, pr
 def capture_deployment_state(snapshot_dir: Path, manifest: dict, target_org: str) -> None:
     """Called under the write lease immediately after a successful deployment."""
     records = selected_records(manifest.get("payload", {}), include_absent=True)
-    manifest["payload"]["after_state"] = _observe(snapshot_dir, records, target_org, prefix="metadata-after-")
+    # A summary-only report for a whole kind can leave no confirmed targets.
+    payload = manifest["payload"]
+    payload["after_state"] = _observe(snapshot_dir, records, target_org, prefix="metadata-after-",
+                                      before=payload["files"]) if records else []
 
 
 def validated_baseline(manifest: dict) -> dict:
@@ -113,7 +122,8 @@ def validated_baseline(manifest: dict) -> dict:
 def classify_metadata_drift(snapshot_dir: Path, manifest: dict, target_org: str) -> list[ComponentDrift]:
     try:
         baseline = validated_baseline(manifest)
-        current = _observe(snapshot_dir, baseline.values(), target_org, prefix=".drift-")
+        current = _observe(snapshot_dir, baseline.values(), target_org, prefix=".drift-",
+                           before=manifest["payload"]["files"])
     except Exception as exc:
         return [ComponentDrift("", "", DriftState.RETRIEVE_FAILED, None, None, str(exc))]
     drift = []

@@ -25,7 +25,7 @@ ABSENT = "Entity of type 'Flow' named 'Acme' cannot be found"
 JOB = "0Af000000000001AAA"
 
 
-def deploy_flow(monkeypatch, before, *, selectors=("Flow:Acme",), pending=False):
+def deploy_flow(monkeypatch, before, *, selectors=("Flow:Acme",), pending=False, details=None):
     writes = []
 
     def retrieve(command, *, cwd, **kwargs):
@@ -41,7 +41,10 @@ def deploy_flow(monkeypatch, before, *, selectors=("Flow:Acme",), pending=False)
         assert command[1:4] == ["project", "deploy", "start"]
         writes.append(command)
         status = "Queued" if pending else "Succeeded"
-        return 0, json.dumps({"result": {"id": JOB, "status": status, "done": not pending, "success": not pending}}), ""
+        result = {"id": JOB, "status": status, "done": not pending, "success": not pending}
+        if details is not None:
+            result["details"] = details
+        return 0, json.dumps({"result": result}), ""
 
     monkeypatch.setattr(snapshot_pre.tool_launch, "run", retrieve)
     monkeypatch.setattr(common, "run_sf_subprocess", submit)
@@ -114,11 +117,15 @@ def test_confirmed_new_component_needs_no_prior_file(write, tmp_path, monkeypatc
 
 @pytest.mark.parametrize("selector", ["Flow:Acme", "Flow:Ac*", "Flow"])
 def test_successful_retrieve_still_offers_restore(write, tmp_path, monkeypatch, selector):
-    code, writes = deploy_flow(monkeypatch, {}, selectors=(selector,))
+    # A broad selector needs the finished deploy to confirm which flows it sent.
+    details = None if selector == "Flow:Acme" else {"componentSuccesses": [{"componentType": "Flow", "fullName": "Acme"}]}
+    code, writes = deploy_flow(monkeypatch, {}, selectors=(selector,), details=details)
     assert len(writes) == 1 and code == 0
     folder = next(tmp_path.rglob("manifest.json")).parent
     snap = manifest.load(folder)
     assert snap["snapshot_status"] == "complete"
+    expected = [{"type": "Flow", "fullName": "Acme"}] if details else []
+    assert snap["payload"]["deployed_components"] == expected
     assert revert_capabilities.effective_capabilities(snap)["automatic_revertible"] is True
     assert "--source-dir" in revert_planner.build_revert_command(snap, folder)
 

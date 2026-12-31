@@ -47,7 +47,7 @@ from typing import Any
 
 from .org_sequence import _lock_exclusive, _unlock
 from . import bundle, evidence_json, manifest as mf
-from .job_outcomes import bulk_outcome, deploy_outcome, package_response
+from .job_outcomes import bulk_outcome, deploy_outcome, deployed_components, package_response
 
 # ── Defaults (operator override via env) ─────────────────────────────────────
 DEFAULT_QUEUE_DIR = None
@@ -394,6 +394,9 @@ def _poll_one(entry: dict) -> str:
         _, status = package_response(data, code)
     else:
         status, _ = deploy_outcome(data, code, entry.get("job_id"))
+        selectors = saved.get("payload", {}).get("selectors", {})
+        if status == "complete" and isinstance(selectors, dict) and not selectors.get("dry_run"):
+            entry["_deployed_components"] = deployed_components(data)
     if status in ("complete", "applied_partial", "failed"):
         return status
     return "failed" if status == "abandoned" else "pending"
@@ -413,6 +416,7 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
     from . import org_sequence
     from contextlib import nullcontext
     copied = entry.pop("_copied_results", False)
+    components = entry.pop("_deployed_components", None)
     try:
         snap_dir, m = mf.load_by_id(entry["org_id_short"], entry["alias"],
                                      entry["snapshot_id"])
@@ -421,7 +425,7 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
         with org_sequence.idle_org(org[:15]) if org else nullcontext():
             if org and mf.load_by_id(entry["org_id_short"], entry["alias"], entry["snapshot_id"]) != (snap_dir, m):
                 return False  # A discard or wrapper save won the race.
-            return _save_outcome(snap_dir, m, entry, final_status, copied)
+            return _save_outcome(snap_dir, m, entry, final_status, copied, components)
     except org_sequence.LockConflictError:
         return False
     except (OSError, ValueError):
@@ -429,7 +433,7 @@ def _update_snapshot_manifest(entry: dict, final_status: str):
         return False
 
 
-def _save_outcome(snap_dir, m, entry, final_status, copied):
+def _save_outcome(snap_dir, m, entry, final_status, copied, components=None):
     m.setdefault("post_deploy_polling", {})
     m["post_deploy_polling"].update({
         "queue_entry_id": entry["queue_entry_id"],
@@ -452,6 +456,8 @@ def _save_outcome(snap_dir, m, entry, final_status, copied):
         # Only overwrite if the wrapper left it as pending_finalize_required
         if m.get("snapshot_status") == "pending_finalize_required":
             m["snapshot_status"] = new_snapshot_status
+            if new_snapshot_status == "complete" and components is not None and isinstance(m.get("payload"), dict):
+                m["payload"]["deployed_components"] = components
             if (new_snapshot_status == "complete" and m.get("operation_type") in ("package_install", "package_uninstall")
                     and m.get("phases", {}).get("post_finalize", {}).get("status") == "deferred"):
                 m.update(snapshot_status="partial", mutation_succeeded=True)

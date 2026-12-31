@@ -207,18 +207,29 @@ def _has_restorable_before_state(payload: dict) -> bool:
     )
 
 
-def has_absent_metadata(snap: dict) -> bool:
-    files = snap["payload"].get("files") if snap["operation_type"] == "deploy_metadata" else None
-    return isinstance(files, list) and any(isinstance(f, dict) and f.get("before_state") == "absent" for f in files)
+def has_metadata_guidance(snap: dict) -> bool:
+    """A deploy report can add new or uncertain names that the backup alone cannot explain."""
+    payload = snap["payload"]
+    files = payload.get("files") if snap["operation_type"] == "deploy_metadata" else None
+    return isinstance(files, list) and bool(files) and ("deployed_components" in payload or any(
+        isinstance(f, dict) and f.get("before_state") == "absent" for f in files))
 
 
-def metadata_left(records: list[dict]) -> str:
+def metadata_left(records: list[dict], uncertain=(), uncovered=()) -> str:
     new = dict.fromkeys(f"{row.get('type', '?')}:{row.get('fullName', '?')}" for row in records
                         if row["before_state"] == "absent")
-    return f"{', '.join(new)}. These new components stay in Salesforce. Review them by hand." if new else ""
+    left = []
+    if new:
+        left.append(f"{', '.join(new)}. These new components stay in Salesforce. Review them by hand.")
+    if uncovered:
+        left.append(f"{', '.join(uncovered)}. The deploy sent these too, but undo does not cover them. "
+                    "They stay in Salesforce as they are. Review them by hand.")
+    if uncertain:
+        left.append(f"{', '.join(uncertain)}. The deploy report did not say whether these were sent. Review them by hand.")
+    return " ".join(left)
 
 
-def _missing_versions(records: list[dict], *, partial: bool = False) -> dict:
+def _missing_versions(records: list[dict], *, partial: bool = False, uncertain=(), uncovered=()) -> dict:
     new, old = [], []
     for entry in records:
         names = new if entry["before_state"] == "absent" else old
@@ -227,10 +238,13 @@ def _missing_versions(records: list[dict], *, partial: bool = False) -> dict:
                 "the deploy. Check the result and review them by hand in Salesforce. Torque leaves them in place "
                 "and does not generate destructiveChanges.")
     if partial:
-        guidance = (f"Not undone: {metadata_left(records)} There is nothing to restore for them. "
+        target = "the new components" if uncertain or uncovered else "them"
+        guidance = (f"Not undone: {metadata_left(records, uncertain, uncovered)} There is nothing to restore for {target}. "
                     f"Undo can restore only the versions saved in metadata-before/ for {', '.join(dict.fromkeys(old))}.")
     elif old:
         guidance += f" Saved versions in metadata-before/ for {', '.join(dict.fromkeys(old))}. Restore them by hand."
+    if (uncertain or uncovered) and not partial:
+        guidance += f" Not undone: {metadata_left([], uncertain, uncovered)}"
     return {"automatic_revertible": REVERTIBLE_BEST_EFFORT if partial else REVERTIBLE_FALSE,
             "manual_recovery_path": guidance,
             "side_effects_warning": ["Absence alone cannot show that the deploy created anything."]}
@@ -324,7 +338,9 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
     # necessary, not sufficient. Completeness is deferred work (plan-v3 V3-2).
     # Over-reporting False costs a manual recovery path; over-reporting True
     # costs the change. Those are not symmetric.
-    if operation_type == "deploy_metadata" and not _has_restorable_before_state(payload):
+    # With a finished report, even an all-new object can have additional children to name below.
+    if (operation_type == "deploy_metadata" and not _has_restorable_before_state(payload)
+            and not ("deployed_components" in payload and payload.get("files"))):
         sel = payload.get("selectors") if isinstance(payload.get("selectors"), dict) else {}
         used = [n for n, k in (("--metadata", "metadata_args"),
                                ("--manifest", "manifest_paths"),
@@ -383,9 +399,9 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
         }
 
     if operation_type == "deploy_metadata":
-        from .metadata_scope import MetadataScopeError, selected_records
+        from .metadata_scope import MetadataScopeError, deployment_scope
         try:
-            records = selected_records(payload, include_absent=True)
+            scope = deployment_scope(payload)
         except MetadataScopeError as exc:
             return {
                 "automatic_revertible": REVERTIBLE_FALSE,
@@ -395,13 +411,19 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
                     "Review the original selectors and captured files; an incomplete capture cannot undo all components.",
                 ],
             }
+        records = scope.records
+        still_open = {"uncertain": scope.uncertain, "uncovered": scope.uncovered}
+        notes = {}
+        if scope.skipped:
+            more = f" and {len(scope.skipped) - 1} more" if len(scope.skipped) > 1 else ""
+            notes["metadata_notice"] = f"Not part of this deploy, left as it is: {scope.skipped[0]}{more}"
         if any(row.get("before_state") == "absent" for row in records):
             from .stale_detector import validated_baseline
             try:
                 validated_baseline({"payload": payload})
             except MetadataScopeError:
-                return _missing_versions(records)
-            return _missing_versions(records, partial=True)
+                return {**notes, **_missing_versions(records, **still_open)}
+            return {**notes, **_missing_versions(records, partial=True, **still_open)}
         readiness = payload.get('recovery_readiness')
         if readiness in ('in_flight', 'unknown'):
             guidance = (
@@ -413,11 +435,22 @@ def compute_revertibility(operation_type: str, payload: dict) -> dict[str, Any]:
                 'exact job result and intervening changes; manually redeploy the captured '
                 'metadata-before/ files only within the original selectors, if complete.'
             )
+            if "deployed_components" in payload and readiness == "unknown":
+                guidance = ("The state just after deployment is unknown. Check the job result and later changes. "
+                            "Use metadata-before/ to restore only components you can verify the job sent.")
+                if any(still_open.values()):
+                    guidance += f" Not undone: {metadata_left([], **still_open)}"
             return {
-                'automatic_revertible': REVERTIBLE_FALSE,
+                **notes, 'automatic_revertible': REVERTIBLE_FALSE,
                 'manual_recovery_path': guidance,
                 'side_effects_warning': ['A later retrieve cannot prove the original post-deployment state.'],
             }
+        if not records or any(still_open.values()):
+            guidance = f"Not undone: {metadata_left(records, **still_open)}" if any(still_open.values()) else None
+            return {**notes, "automatic_revertible": REVERTIBLE_BEST_EFFORT if records else False,
+                    "manual_recovery_path": guidance, "side_effects_warning": [], "no_deploy_targets": not records}
+        if notes:
+            return {**notes, "automatic_revertible": True, "manual_recovery_path": None, "side_effects_warning": []}
 
     # ── Special case: hard-delete (overrides the True default) ────────────
     if operation_type in ("data_record_delete", "data_bulk_delete"):

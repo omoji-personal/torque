@@ -184,8 +184,10 @@ def run(args: argparse.Namespace) -> int:
             {"command": sf_cmd, "exit_code": exit_code, "stdout": stdout, "stderr": stderr})
         c.bundle.atomic_write_text(raw_path, stdout)
         sf_json = c.parse_sf_json_safely(stdout)
-        from ..job_outcomes import deploy_outcome
+        from ..job_outcomes import deploy_outcome, deployed_components
         snapshot_status, deploy_id = deploy_outcome(sf_json, exit_code)
+        if snapshot_status == "complete" and not args.dry_run:
+            ctx.manifest["payload"]["deployed_components"] = deployed_components(sf_json)
         ctx.manifest['payload']['deploy_id'] = deploy_id
         ctx.manifest['payload']['recovery_readiness'] = 'unknown'
         ctx.manifest['snapshot_status'] = "partial" if backup_failed and snapshot_status == "complete" else snapshot_status
@@ -203,6 +205,8 @@ def run(args: argparse.Namespace) -> int:
                                                 'stdout': stdout, 'stderr': stderr})
             sf_json = c.parse_sf_json_safely(stdout)
             snapshot_status, _ = deploy_outcome(sf_json, exit_code, deploy_id)
+            if snapshot_status == "complete" and not args.dry_run:
+                ctx.manifest["payload"]["deployed_components"] = deployed_components(sf_json)
             duration = round(time.monotonic() - t0, 2)
         result = sf_json.get('result') if isinstance(sf_json, dict) else None
         wrapper_exit = c._outcome_exit(snapshot_status)
