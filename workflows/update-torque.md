@@ -23,14 +23,19 @@ carry its packaged workflow improvements into an existing private workspace:
 
 ```sh
 torque workspace upgrade <private-path> --check --json
+```
+
+Before applying, check for your own edits between the Torque markers in `AGENTS.md`.
+
+```sh
 torque workspace upgrade <private-path> --json
 ```
 
-The check is a preview, not an approval requirement. Applying updates preserves
-detected local customizations; inspect its reported conflicts and compare preserved
-files with the installed defaults. Do not overwrite employer/client edits to make
-every file match. Root instructions and client content are outside this updater's
-scope. Verify the actually used installed copy afterwards with local help
+The check previews the update. Review conflicts and compare local files with the installed
+defaults. The updater keeps detected changes to recipes, rules and skills. It can replace
+an older Torque block in `AGENTS.md`, including edits inside its markers, and an unchanged
+legacy `CLAUDE.md`. Keep your instructions outside the block. Client records stay in place.
+Verify the installed copy afterwards with local help
 and a relevant offline smoke check, then explain what changed and any remaining action.
 Torque has no update command of its own: the package installer or git updates the
 installation, and `torque workspace upgrade` updates the workspace.

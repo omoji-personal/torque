@@ -12,14 +12,14 @@ from jsc_common.workspace import state_dir
 
 import json
 import os
+import stat
+from . import evidence
 import time
 from datetime import datetime
 from pathlib import Path
 
 if os.name != "nt":
     import pwd
-else:
-    import msvcrt
 
 
 DEFAULT_TOKEN_PATH = None  # legacy helper, never consulted by normal operations
@@ -48,7 +48,7 @@ def _iso_to_epoch(iso: str) -> float | None:
     try:
         s = iso.replace("Z", "+00:00") if iso.endswith("Z") else iso
         return datetime.fromisoformat(s).timestamp()
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError, AttributeError, OSError, OverflowError):
         return None
 
 
@@ -88,7 +88,7 @@ def mint(
         )
     if expiry_seconds <= 0:
         raise ValueError(f"expiry_seconds must be positive (got {expiry_seconds})")
-    if not skip_target or not isinstance(skip_target, str):
+    if not isinstance(skip_target, str) or not skip_target.strip():
         raise ValueError(f"skip_target required (non-empty string)")
     if not reason or not isinstance(reason, str) or len(reason.strip()) < 10:
         raise ValueError(f"reason required (≥10 chars after strip)")
@@ -109,38 +109,53 @@ def mint(
         "operator": operator,
     }
 
-    if target_path is None:
-        # Per audit codex-R5-P1-02: honor JSC_QA_SKIP_TOKEN_PATH so mint
-        # writes to the same location validate_for_skip reads.
-        env_override = None if os.environ.get("TORQUE_WORKSPACE") else os.environ.get("JSC_QA_SKIP_TOKEN_PATH")
-        target_path = Path(env_override) if env_override else _token_path()
-
+    from torque.workspace import _atomic_replace_text
+    target_path = _selected(target_path)
     target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(str(target_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, json.dumps(token).encode())
-    finally:
-        os.close(fd)
+    with _lock(target_path):
+        show(target_path)  # Never overwrite a different or damaged file.
+        _atomic_replace_text(target_path, json.dumps(token), private=True)
     return target_path
 
 
+def _selected(path):
+    override = None if "TORQUE_WORKSPACE" in os.environ else os.environ.get("JSC_QA_SKIP_TOKEN_PATH")
+    return path or (Path(override) if override else _token_path())
+
+
+def _lock(path):
+    from torque.workspace import _file_lock
+    return _file_lock(path.with_name(path.name + ".consume-lock"))
+
+
 def revoke(target_path: Path | None = None) -> bool:
-    if target_path is None:
-        env_override = None if os.environ.get("TORQUE_WORKSPACE") else os.environ.get("JSC_QA_SKIP_TOKEN_PATH")
-        target_path = Path(env_override) if env_override else _token_path()
+    path = _selected(target_path)
     try:
-        target_path.unlink()
-        return True
+        with _lock(path):
+            if show(path) is None:
+                return False
+            path.unlink()
+            return True
     except FileNotFoundError:
         return False
 
 
 def show(target_path: Path | None = None) -> dict | None:
-    target_path = target_path or _token_path()
+    path = _selected(target_path)
     try:
-        return json.loads(target_path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("Expected a regular QA record")
+        token = evidence.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return None
+    fields = ("operation_type", "org_id_18", "skip_target", "reason", "expiry_iso", "issued_at_iso", "operator")
+    if (not isinstance(token, dict) or type(token.get("schema_version")) is not int
+            or token["schema_version"] != TOKEN_SCHEMA_VERSION
+            or any(not isinstance(token.get(k), str) or not token[k].strip() for k in fields)
+            or token["operation_type"] not in MAX_TTL_BY_OP_TYPE
+            or any(_iso_to_epoch(token[k]) is None for k in ("issued_at_iso", "expiry_iso"))):
+        raise ValueError("Invalid QA record or operation_type")
+    return token
 
 
 def validate_for_skip(
@@ -153,16 +168,18 @@ def validate_for_skip(
     Validates: file mode, ownership, schema, required fields, timing,
     operator match, org match, skip_target match.
     """
-    token_path_env = None if os.environ.get("TORQUE_WORKSPACE") else os.environ.get("JSC_QA_SKIP_TOKEN_PATH")
-    path = Path(token_path_env) if token_path_env else (target_path or _token_path())
-
-    if not path.exists():
-        return False, "no token present"
-
     try:
-        st = path.stat()
-    except OSError:
-        return False, "cannot stat token file"
+        path = _selected(target_path)
+        with _lock(path):
+            return _validate_locked(path, org_id_18, skip_target)
+    except FileNotFoundError:
+        return False, "no token present"
+    except (OSError, ValueError):
+        return False, "unreadable QA record or invalid operation_type"
+
+
+def _validate_locked(path, org_id_18, skip_target):
+    st = path.lstat()
     # Windows has no POSIX mode bits or getuid(); this hardening is POSIX-only.
     if os.name != "nt":
         if (st.st_mode & 0o777) != 0o600:
@@ -170,29 +187,10 @@ def validate_for_skip(
         if st.st_uid != os.getuid():
             return False, f"token file owned by uid {st.st_uid}, current uid is {os.getuid()}"
 
-    try:
-        token = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        return False, f"unreadable or malformed token: {e}"
-
-    if token.get("schema_version") != TOKEN_SCHEMA_VERSION:
-        return False, f"unsupported schema_version: {token.get('schema_version')}"
-
-    required = ("operation_type", "org_id_18", "skip_target", "reason",
-                "expiry_iso", "issued_at_iso", "operator")
-    for k in required:
-        if k not in token:
-            return False, f"missing required field: {k}"
-
-    # Operation-type allowlist (QA-SKIP-UNKNOWN-OP, full-repo TAA 2026-05-31).
-    # The skip_target branch below is an if/elif chain with no else, so an
-    # UNKNOWN operation_type matched none, skipped skip_target validation
-    # entirely, and fell through to consume + return True. mint() rejects
-    # unknown ops, but a hand-crafted token file must not bypass the validator
-    # (the revert-token R6-P1-1 lesson: never trust the file was minted).
+    token = show(path)
+    if token is None:
+        return False, "no token present"
     op_type = token["operation_type"]
-    if op_type not in MAX_TTL_BY_OP_TYPE:
-        return False, f"unsupported operation_type: {op_type!r}"
 
     # Timing
     now = time.time()
@@ -200,7 +198,7 @@ def validate_for_skip(
     issued = _iso_to_epoch(token["issued_at_iso"])
     if expiry is None or issued is None:
         return False, "unparseable expiry_iso or issued_at_iso"
-    if expiry < now:
+    if expiry <= issued or expiry <= now:
         return False, f"token expired at {token['expiry_iso']}"
     if issued > now + 60:
         return False, f"issued_at_iso is in the future"
@@ -241,42 +239,12 @@ def validate_for_skip(
     else:
         return False, f"unsupported operation_type: {op_type!r}"
 
-    # Single-use consume — ATOMIC claim via os.rename (closes the TOCTOU).
-    # os.rename is atomic on POSIX local filesystems: of N concurrent callers
-    # that all pass the read-only validation above, exactly one rename of `path`
-    # succeeds; the rest raise FileNotFoundError, meaning "already consumed by a
-    # concurrent validator". The rename winner is therefore the sole consumer,
-    # honoring the module's "Single-use atomic consume" contract (mirrors the
-    # revert-token precedent). (Audit 2026-05-30 COR-3.)
-    # NOTE: JSC_QA_SKIP_TOKEN_PATH should be a local filesystem — os.rename
-    # atomicity is not guaranteed on NFS/SMB/some FUSE mounts. On Windows an
-    # explicit exclusive lock makes the same single-use contract hold
-    # regardless of exactly how NTFS orders N racing renames of one source.
+    # Other Torque writers share the lock. Also notice an external replacement during the read.
+    latest = path.lstat()
+    if (not os.path.samestat(st, latest) or st.st_mtime_ns != latest.st_mtime_ns or st.st_size != latest.st_size):
+        return False, "QA record changed during validation"
     sentinel = path.with_name(f"{path.name}.consumed.{os.getpid()}.{time.monotonic_ns()}")
-    if os.name == "nt":
-        lock_path = path.with_name(path.name + ".consume-lock")
-        lock_fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
-            try:
-                os.rename(str(path), str(sentinel))
-            except FileNotFoundError:
-                return False, "token already consumed"
-            except OSError as e:
-                return False, f"could not consume token: {e}"
-        finally:
-            try:
-                msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
-            except OSError:
-                pass
-            os.close(lock_fd)
-    else:
-        try:
-            os.rename(str(path), str(sentinel))
-        except FileNotFoundError:
-            return False, "token already consumed"
-        except OSError as e:
-            return False, f"could not consume token: {e}"
+    os.rename(path, sentinel)
     try:
         sentinel.unlink()
     except OSError:

@@ -63,6 +63,6 @@ def test_unreadable_browser_output_reports_no_identity(monkeypatch, tmp_path):
     monkeypatch.setattr(dispatcher.subprocess, "run",
                         lambda argv, **kwargs: SimpleNamespace(returncode=1, stdout=f"crash {SECRET}", stderr=""))
     result = dispatcher.dispatch_surface("Funct-Pl", "acme-dev", "smoke_login check")
-    assert result.status == "FAIL" and result.metadata["identity"] == []
+    assert result.status == "ERROR" and result.metadata["identity"] == []
     assert "identity: not reported" in result.detail
     assert SID not in result.raw_output and "frontdoor.jsp" not in result.raw_output

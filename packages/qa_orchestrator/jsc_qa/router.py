@@ -42,13 +42,30 @@ class RouterValidationError(Exception):
     """Raised when qa-router.yaml fails schema validation."""
 
 
+class _RouterLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        # Check explicit keys before SafeLoader expands YAML merge defaults.
+        keys = set()
+        for key, _ in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                continue
+            value = self.construct_object(key)
+            if value in keys:
+                raise RouterValidationError("Duplicate mapping key in QA router")
+            keys.add(value)
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_router(path: Path | None = None) -> dict[str, Any]:
     """Load + validate the canonical router YAML."""
     p = path or (Path(os.environ["TORQUE_QA_ROUTER"]) if os.environ.get("TORQUE_QA_ROUTER") else DEFAULT_ROUTER_PATH)
     if not p.exists():
         raise FileNotFoundError(f"qa-router.yaml not found at {p}")
-    with open(p, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = yaml.load(f, Loader=_RouterLoader)
+    except (OSError, ValueError, TypeError, RecursionError, yaml.YAMLError) as exc:
+        raise RouterValidationError("Cannot read valid QA router YAML") from exc
     _validate(data)
     return data
 
@@ -56,8 +73,8 @@ def load_router(path: Path | None = None) -> dict[str, Any]:
 def _validate(data: dict) -> None:
     if not isinstance(data, dict):
         raise RouterValidationError("router YAML root must be a dict")
-    if data.get("schema_version") != 1:
-        raise RouterValidationError(f"unsupported schema_version: {data.get('schema_version')}")
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        raise RouterValidationError("unsupported schema_version")
     for k in ("surfaces", "change_types"):
         if k not in data:
             raise RouterValidationError(f"missing required top-level key: {k}")
@@ -66,16 +83,22 @@ def _validate(data: dict) -> None:
     if not isinstance(data["change_types"], list):
         raise RouterValidationError("change_types must be a list")
     valid_surfaces = set(data["surfaces"].keys())
+    if not all(isinstance(s, str) and s.strip() for s in valid_surfaces):
+        raise RouterValidationError("surface names must be nonempty strings")
     seen = set()
     for ct in data["change_types"]:
         if not isinstance(ct, dict) or not isinstance(ct.get("id"), str) or not ct["id"].strip():
-            raise RouterValidationError(f"change_type missing id: {ct}")
-        if ct["id"] in seen:
+            raise RouterValidationError("change_type missing id")
+        if ct["id"].strip().casefold() in seen:
             raise RouterValidationError(f"duplicate change_type id: {ct['id']}")
-        seen.add(ct["id"])
+        seen.add(ct["id"].strip().casefold())
+        examples = ct.get("examples", [])
+        if (not isinstance(examples, list) or not all(isinstance(item, str) for item in examples)
+                or not isinstance(ct.get("risk_modifiers", {}), dict)):
+            raise RouterValidationError("invalid examples or risk_modifiers")
         if "category" not in ct:
             raise RouterValidationError(f"change_type {ct['id']} missing category")
-        if "name" not in ct:
+        if not isinstance(ct.get("name"), str) or not ct["name"].strip():
             raise RouterValidationError(f"change_type {ct['id']} missing name")
         # surfaces dict allowed to be empty (e.g., F7 — local/clients/ docs)
         ct_surfaces = ct.get("surfaces", {})
@@ -113,6 +136,12 @@ def _kw_pattern(keyword_lower: str) -> re.Pattern:
     return pat
 
 
+def _direct_ids(description, router):
+    text = description.casefold()
+    return {row["id"] for row in router["change_types"]
+            if re.search(r"(?<!\w)" + re.escape(row["id"].strip().casefold()) + r"(?!\w)", text)}
+
+
 def match_change_types(description: str, router: dict | None = None) -> list[dict]:
     """Match operator's change description to change-type rows.
 
@@ -130,8 +159,7 @@ def match_change_types(description: str, router: dict | None = None) -> list[dic
     desc_lower = description.lower()
     matches = []
 
-    # Direct id match (regex: \b[A-H]\d+\b)
-    id_matches = re.findall(r"\b([A-H]\d+)\b", description.upper())
+    id_matches = _direct_ids(description, router)
     if id_matches:
         for ct in router["change_types"]:
             if ct["id"] in id_matches and ct not in matches:
@@ -170,7 +198,7 @@ def match_change_types_scored(
 
     DIRECT_ID_BONUS = 100  # a literal "A3" is a much stronger signal than a keyword
 
-    id_matches = set(re.findall(r"\b([A-H]\d+)\b", description.upper()))
+    id_matches = _direct_ids(description, router)
 
     scores: dict[str, int] = {}
     ct_by_id = {c["id"]: c for c in router["change_types"]}

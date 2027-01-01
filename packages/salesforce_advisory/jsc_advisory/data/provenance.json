@@ -32,6 +32,10 @@
       "reason": "2026-11-14: heap is 10 MB synchronous and 25 MB asynchronous from Winter '27, per Salesforce's Winter '27 architect release highlights."
     },
     {
+      "entry": "fls-not-automatic",
+      "reason": "The default note and requirements now include the exception already recorded for universally required fields."
+    },
+    {
       "entry": "all entries",
       "reason": "2026-11-14: each entry carries a hand-written applies object (tasks, types, optional error matchers) that the lessons recall reads instead of guessing from the title."
     }

@@ -18,11 +18,11 @@
     {
       "id": "fls-not-automatic",
       "domain": "deploy",
-      "title": "No custom field deployed through the Metadata API receives field-level security",
+      "title": "Check field-level security when deploying a custom field",
       "symptom": "The deploy reports success, the field exists, and it is invisible in layouts, list views, reports and SOQL, for every profile, System Administrator included. It is usually misdiagnosed as a failed deploy or a caching problem.\n",
       "exception": "A UNIVERSALLY REQUIRED field is the exception, and the unqualified version of this entry was wrong about it. Field-level security is not modelled for required fields at all, measured on a live org, Account.Name and Account.OwnerId carry ZERO FieldPermissions rows while Account.Phone carries 169. They are always visible, so a required custom field does not arrive invisible, does not need a grant, and cannot be given one.\n",
       "cause": "Field-level security is not part of the CustomField metadata. Nothing grants it implicitly.\n",
-      "remedy": "Ship a PermissionSet (or Profile) carrying fieldPermissions in the same deploy, then verify by querying FieldPermissions rather than by reading the deploy status.\n",
+      "remedy": "A universally required field needs no grant and cannot receive one. For other fields, deploy a PermissionSet or Profile carrying fieldPermissions and check FieldPermissions after deployment.\n",
       "gotcha": "A formula field's entry must be <editable>false</editable>, formula fields are read-only and an editable=true entry fails the whole deploy. The boilerplate that works for every other field breaks on them.\n",
       "detect": "SELECT Field, Parent.Name FROM FieldPermissions WHERE Field = 'Account.My_Field__c'",
       "triggers": [
@@ -43,7 +43,7 @@
           "PermissionSet"
         ]
       },
-      "requires": "A CustomField alone is not a feature. To be usable it needs, in the same deploy: field-level security carried by a PermissionSet (or Profile), nothing grants it implicitly, and, to be seen rather than merely queryable, a place on the page layout. Formula fields additionally need editable=false in the fieldPermissions or the whole deploy fails.\n",
+      "requires": "Include a place on the layout for a field users need to see. Unless the field is universally required, include field-level security in a PermissionSet or Profile in the same deploy. Formula fields need editable=false in fieldPermissions.\n",
       "confidence": "verified-live",
       "verify": "fls_absent_without_permset",
       "updated": "2026-08-01"

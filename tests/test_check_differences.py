@@ -115,3 +115,42 @@ def test_only_the_guarded_branch_is_excluded(tmp_path):
               element("recordCreates", "Other", "<object>Task</object>", connector="Check"))
     [warning] = hits(tree.check(), "flow.reruns-on-every-update")
     assert "Other" in warning["message"] and "Guarded" not in warning["message"]
+
+
+def test_start_must_require_a_change_to_prevent_repeated_tasks(tmp_path):
+    tree = Tree(tmp_path)
+    for name, logic, value in (("Acme", "or", "true"), ("Beta", "and", "false"), ("Once", "and", "true")):
+        change = ("<filters><field>Amount</field><operator>IsChanged</operator>"
+                  f"<value><booleanValue>{value}</booleanValue></value></filters>")
+        entry = start(when="Update", extra=change).replace(">and<", f">{logic}<")
+        tree.flow(name, entry + element("recordCreates", "Do_It", "<object>Task</object>"))
+    warnings = hits(tree.check(), "flow.reruns-on-every-update")
+    assert {f["component"]["name"] for f in warnings} == {"Acme", "Beta"}
+
+
+def test_decision_must_require_a_change_to_prevent_repeated_tasks(tmp_path):
+    tree = Tree(tmp_path)
+    for name, logic, value in (("Acme", "or", "true"), ("Beta", "and", "false"), ("Once", "and", "true")):
+        rule = (f"<rules><name>Go</name><conditionLogic>{logic}</conditionLogic>"
+                "<conditions><leftValueReference>$Record.Amount</leftValueReference>"
+                f"<operator>IsChanged</operator><rightValue><booleanValue>{value}</booleanValue>"
+                "</rightValue></conditions><conditions><leftValueReference>$Record.IsClosed</leftValueReference>"
+                "<operator>EqualTo</operator><rightValue><booleanValue>true</booleanValue></rightValue></conditions>"
+                "<connector><targetReference>Do_It</targetReference></connector></rules>")
+        tree.flow(name, start(when="Update", target="Check") + element("decisions", "Check", rule) +
+                  element("recordCreates", "Do_It", "<object>Task</object>"))
+    warnings = hits(tree.check(), "flow.reruns-on-every-update")
+    assert {f["component"]["name"] for f in warnings} == {"Acme", "Beta"}
+
+
+def test_numbered_flow_conditions_can_bypass_or_require_a_change(tmp_path):
+    tree = Tree(tmp_path)
+    changed = ("<filters><field>Amount</field><operator>IsChanged</operator>"
+               "<value><booleanValue>true</booleanValue></value></filters>")
+    current = ("<filters><field>IsClosed</field><operator>EqualTo</operator>"
+               "<value><booleanValue>true</booleanValue></value></filters>")
+    for name, logic in (("Acme", "(1 AND 2) OR 3"), ("Beta", "(1 OR 3) AND 2")):
+        entry = start(when="Update", extra=changed + current).replace(">and<", f">{logic}<")
+        tree.flow(name, entry + element("recordCreates", "Do_It", "<object>Task</object>"))
+    warnings = hits(tree.check(), "flow.reruns-on-every-update")
+    assert [f["component"]["name"] for f in warnings] == ["Acme"]

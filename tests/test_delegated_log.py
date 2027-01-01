@@ -164,3 +164,20 @@ def test_forged_launch_file_naming_the_delegated_approver_shows_verified_false(t
     assert cli.main(["approval", "log", "--workspace", str(root), "--client", "Acme"]) == 0
     out = cli.main(["approval", "log", "--workspace", str(root), "--client", "Acme", "--json"])
     assert out == 0
+
+
+@pytest.mark.parametrize("edited", ["id", "time", "client"])
+def test_binding_evidence_must_match_the_recorded_launch(tmp_path, monkeypatch, edited):
+    root = delegated_workspace(tmp_path, monkeypatch)
+    binding = launch.create_binding(root, "Acme", model_id=MODEL, root_owner=FAKE_OWNER, **CLEAN)
+    as_agent(monkeypatch)
+    record = launch.claim_binding(root, "Acme", binding["id"], starts=lambda _: "started", **CLEAN)
+    if edited == "time":
+        record["created_at"] = approval._iso(approval._epoch(binding["expires_at"]) + 3600)
+    elif edited == "id":
+        record["id"] = "lnk-000000000000"
+    else:
+        record["client"] = "beta"
+    _write_launch_file(root, json.dumps(record), name=f"{binding['id']}.launch")
+    row, = rows(root, kind="launch")
+    assert not row["verified"]

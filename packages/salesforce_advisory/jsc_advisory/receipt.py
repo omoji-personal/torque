@@ -84,6 +84,9 @@ def build_receipt(client: SfClient, *, target_org: str, sobject: str,
             f"{evidence['coverage']['asserted']} by the operator's statement",
             evidence,
         )
+        if field_name.partition(".")[0].casefold() != sobject.casefold():
+            post["state"] = PARTIAL
+            post["detail"] += f". {field_name} belongs to a different object than {sobject}."
     else:
         post = _element(
             "postconditions", "post-change observations and assertions", NOT_CHECKED,
@@ -124,10 +127,15 @@ def render_receipt(report: dict) -> str:
     for item in report["receipt"]:
         lines.append(f"  {item['title'].ljust(width)}  {item['state']}")
         lines.append(f"  {' ' * width}  {item['detail']}")
+        if item["element"] == "unknowns":
+            for detail in item["data"]["undetermined"]:
+                lines.append(f"    {detail}")
         if item["element"] == "postconditions":
             for layer in item["data"].get("ledger", []):
                 if layer["outcome"] == ASSERTED:
                     lines.append(f"    {layer['layer']}  {layer['title']}")
+                if layer["outcome"] == "UNKNOWN":
+                    lines.append(f"    {layer['layer']}  UNKNOWN: {layer['detail']}")
                 if layer.get("declared_not_applicable"):
                     lines.append(f"    --na records a note for {layer['layer']} and settles nothing.")
     lines.append(f"  assessment complete: {'yes' if report['complete'] else 'no'}")

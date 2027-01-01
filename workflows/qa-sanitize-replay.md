@@ -11,7 +11,8 @@ torque browser sanitize-replay <script-path>
 ```
 
 `torque browser sanitize-replay --help` says what the scan reads, what it cannot see and what
-each exit code means. Report detected category, file and line; never echo the matched secret.
+each exit code means. Report the file, patterns and counts. The scan gives no line numbers.
+Never echo the matched secret.
 Distinguish a missing or unreadable file from a clean scan, and do not present a clean scan as a
 full secret audit or as proof that a replay is safe to publish.
 

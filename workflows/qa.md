@@ -14,18 +14,21 @@ Choose and run the checks a change needs, from its acceptance criteria, and repo
 2. Reuse the project's own tests and browser suites (CumulusCI and Robot, or a commercial suite)
    and keep their report references and gaps with the change. Do not rerun equivalent checks only
    to get a Torque result.
-3. Torque's router can suggest further surfaces for a described change:
+3. Torque's router selects and runs checks for a described change. Confirm the scope and org first.
 
    ```sh
-   torque qa run <change-description> --org <org-alias> --workspace <private-path> --client <client-name>
+   torque qa run "<change-description>" --org <org-alias> --workspace <private-path> --client <client-name>
    ```
 
-   To check a deployment, pass its exact `--deploy-job-id` and unchanged `--deploy-manifest`, or
-   one `--deploy-component <Type:FullName>` per component; no result falls back to the most recent
-   deploy. `torque qa run --help` lists the surface and change-type selectors. For the static
+   Check each `--change-type` against the router because one unknown ID stops the run.
+   For a browser journey, include one complete flow name in the description.
+   When the router selects `MetaAPI`, pass the exact `--deploy-job-id`. Also pass the unchanged
+   `--deploy-manifest` or one `--deploy-component <Type:FullName>` per component. There is no
+   fallback to the latest deploy. `torque qa run --help` lists the selectors. For the static
    metadata checks run `torque check metadata` (`/validate-change`); for the deployed state,
    `torque check deployed` (`/verify-change`); for the page as a user sees it, `/qa-browser`.
-4. Read each surface on its own: passed, failed, manual, deferred, unsupported or not applicable.
+4. Read each result. `FAIL` means the check failed. `ERROR` means it could not run.
+   Keep `PASS`, `MANUAL_REQUIRED` and `DEFERRED` separate. Note any checks left out.
    A missing browser tool or a skipped optional surface is not a pass. The legacy `/qa-token-*`
    helpers authorize nothing and no normal run needs them.
 5. Test records: {{test-records}}

@@ -15,6 +15,8 @@ import re
 import stat
 from urllib.parse import unquote
 
+from ..workspace import _unique_json_object, is_link
+from .config import ConfigError, settings_file
 from .xmlread import Node, XmlError, parse
 
 SOURCE_SUFFIXES = [
@@ -87,17 +89,23 @@ def code_text(text: str) -> str:
     return "\n".join(line.rstrip() for line in lines).rstrip()
 
 
+def _walk_error(exc: OSError):
+    # A partial tree cannot establish what changed or what was checked.
+    raise exc
+
+
+def _source_dirs(parent: str, names: list[str]) -> list[str]:
+    return sorted(d for d in names if d not in SKIP_DIRS and not is_link(Path(parent, d)))
+
+
 def bundle_files(folder: str) -> tuple:
     """(relative path, compared text) for each file of a Lightning component bundle, tests left out."""
     out = []
-    for dirpath, dirnames, filenames in os.walk(folder):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+    for dirpath, dirnames, filenames in os.walk(folder, onerror=_walk_error):
+        dirnames[:] = _source_dirs(dirpath, dirnames)
         for f in sorted(filenames):
             full = os.path.join(dirpath, f)
-            try:
-                text = code_text(_read_bytes(full).decode("utf-8", errors="replace"))
-            except OSError as exc:
-                text = f"unreadable: {exc.strerror or exc}"
+            text = code_text(_read_bytes(full).decode("utf-8-sig", errors="surrogateescape"))
             out.append((Path(os.path.relpath(full, folder)).as_posix(), text))
     return tuple(out)
 
@@ -133,17 +141,26 @@ def classify(path: str) -> tuple[str, str, str] | None:
 
 
 def _read_bytes(path: str) -> bytes:
-    with open(path, "rb") as fh:
+    def nonblocking(name, flags):
+        return os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
+
+    with open(path, "rb", opener=nonblocking) as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path}")
         return fh.read()
 
 
-def _code_settings(path: str) -> dict | None:
+def _code_settings(path: str, typ: str) -> dict | None:
     """The status (Active when not given) and API version in the settings file next to a class or trigger."""
     try:
         node = parse(_read_bytes(path + "-meta.xml"))
-    except (OSError, XmlError):
+    except FileNotFoundError:
+        if os.path.islink(path + "-meta.xml"):
+            raise
         return None
     version = node.value("apiVersion").strip()
+    if node.tag != typ or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", version):
+        raise XmlError(f"expected {typ} settings with an API version", node.line)
     return {"status": node.value("status").strip() or "Active",
             "apiVersion": version + ".0" if version.isdigit() else version}
 
@@ -165,7 +182,10 @@ def _full_name(kind: str, path: str) -> str:
     """The name a deploy result gives the component of a file: `Account.All` for a list view, `Sales/Monthly` for a
     report, else the file's own name."""
     parts = Path(path).parts
-    stem = unquote(parts[-1].removesuffix("-meta.xml").rsplit(".", 1)[0])
+    name = parts[-1]
+    if name.lower().endswith("-meta.xml"):
+        name = name[:-len("-meta.xml")]
+    stem = unquote(name.rsplit(".", 1)[0])
     if len(parts) > 3 and parts[-4].lower() == "objects":
         return f"{parts[-3]}.{stem}"
     above = [part.lower() for part in parts[:-1]]
@@ -180,7 +200,7 @@ def without_rules(paths: list[str], covered: set[str], names: dict | None = None
     """The metadata files under the given folders and files whose type is neither read nor in `covered`: for each
     (type, folder, name), the same in source and Metadata API format, how often each compared text is there. A
     settings file next to content (Apex, a Lightning component) has its content's type, so it is left out with it.
-    `names` gets each key's `Type:Name` as the file writes it, `unreadable` the names of metadata files that could not
+    `names` counts (text, `Type:Name`) pairs with the original spelling, `unreadable` the metadata files that could not
     be opened. A file under two of the paths counts once."""
     out: dict[tuple[str, str, str], Counter] = {}
     seen: set[str] = set()
@@ -198,7 +218,7 @@ def without_rules(paths: list[str], covered: set[str], names: dict | None = None
                     found = _ROOT_TAG.match(_COMMENT.sub(b"", head))
                     if not found or found.group(1) == b"Package" or found.group(1).decode() in covered:
                         continue
-                    text = code_text((head + fh.read()).decode("utf-8", errors="replace"))
+                    text = code_text((head + fh.read()).decode("utf-8-sig", errors="surrogateescape"))
             except OSError:
                 if unreadable is not None and name.lower().endswith("-meta.xml"):
                     unreadable.append(name)
@@ -208,7 +228,7 @@ def without_rules(paths: list[str], covered: set[str], names: dict | None = None
             key = (kind, folder.lower(), full.lower())
             out.setdefault(key, Counter())[text] += 1
             if names is not None:
-                names.setdefault(key, f"{kind}:{full}")
+                names.setdefault(key, Counter())[text, f"{kind}:{full}"] += 1
     return out
 
 
@@ -225,16 +245,26 @@ def read_file(path: str, keep_objects: bool = False) -> list[Component]:
     parts = Path(path).parts
     if typ in ("ApexClass", "ApexTrigger"):
         try:
-            text = _read_bytes(path).decode("utf-8", errors="replace")
+            text = _read_bytes(path).decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return [Component(typ, stem, path, error="Apex source is not valid UTF-8")]
         except OSError as exc:
             return [Component(typ, stem, path, error=f"could not read the file ({exc.strerror or exc})")]
-        return [Component(typ, stem, path, source=text, settings=_code_settings(path))]
+        if not text.strip():
+            return [Component(typ, stem, path, error="Apex source is empty")]
+        try:
+            settings = _code_settings(path, typ)
+        except (OSError, XmlError) as exc:
+            return [Component(typ, stem, path, error=f"could not read {base}-meta.xml ({exc})")]
+        return [Component(typ, stem, path, source=text, settings=settings)]
     if typ in ("CustomField", "ValidationRule", "RecordType") and fmt == "source":
         name = f"{parts[-3] if len(parts) >= 3 else '?'}.{stem}"
     else:
         name = stem
     try:
         node = parse(_read_bytes(path))
+        if node.tag != typ and not (typ == "Settings" and node.tag.endswith("Settings")):
+            raise XmlError(f"expected a {typ} document", node.line)
     except XmlError as exc:
         return [Component(typ, name, path, fmt=fmt, error=str(exc), error_line=exc.line)]
     except OSError as exc:
@@ -259,8 +289,8 @@ def walk(root: str):
     if os.path.isfile(root):
         yield root
         return
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
+        dirnames[:] = _source_dirs(dirpath, dirnames)
         for f in sorted(filenames):
             path = os.path.join(dirpath, f)
             try:
@@ -283,8 +313,8 @@ def bundles(root: str) -> list[Component]:
     out = []
     if not os.path.isdir(root):
         return out
-    for dirpath, dirnames, _files in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+    for dirpath, dirnames, _files in os.walk(root, onerror=_walk_error):
+        dirnames[:] = _source_dirs(dirpath, dirnames)
         kind = BUNDLE_TYPES.get(os.path.basename(os.path.dirname(dirpath)).lower())
         if kind:
             out.append(Component(kind, os.path.basename(dirpath), dirpath))
@@ -320,14 +350,20 @@ def find_project(paths: list[str]) -> Project:
         here = here.parent
     for folder in (here, *here.parents):
         candidate = folder / "sfdx-project.json"
-        if candidate.is_file():
+        if settings_file(candidate):
             try:
-                data = json.loads(candidate.read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError):
-                return Project(root=str(folder))
+                data = json.loads(candidate.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_json_object)
+            except (OSError, ValueError, RecursionError):
+                raise ConfigError(f"{candidate}: cannot read a valid JSON project file") from None
             if not isinstance(data, dict):
-                return Project(root=str(folder))
+                raise ConfigError(f"{candidate}: expected a JSON object")
             version = data.get("sourceApiVersion")
-            return Project(root=str(folder), source_api_version=str(version) if version else None,
-                           namespace=str(data.get("namespace") or ""))
+            namespace = data.get("namespace")
+            if version is not None and (type(version) not in (int, float, str)
+                                        or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", str(version))):
+                raise ConfigError(f"{candidate}: expected a numeric sourceApiVersion")
+            if namespace is not None and (not isinstance(namespace, str) or any(c.isspace() for c in namespace)):
+                raise ConfigError(f"{candidate}: expected a namespace without spaces or an empty string")
+            return Project(root=str(folder), source_api_version=str(version) if version is not None else None,
+                           namespace=namespace or "")
     return Project()

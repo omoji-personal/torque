@@ -1,8 +1,7 @@
 # Guarded reads
 
-Connected mode reads an org's metadata, and its records only when the client agreed to that. Guarded
-reads are for a client who agreed to metadata and nothing else: they answer the questions a build
-needs without handing record data to the session.
+Guarded reads let a connected session check an org's identity and field choices with metadata consent alone.
+Counts, configuration values and test records need further consent.
 
 Each org needs `metadata` consent. For counts and fill rates add `counts`, for configuration
 `config_records`, for test data `test_records`. Adding `records` instead covers all three.
@@ -10,6 +9,8 @@ Each org needs `metadata` consent. For counts and fill rates add `counts`, for c
 Off by default. This is data minimization, not zero disclosure: a session sees counts, fill rates
 and released values. `torque guarded exposure`
 lists logged reads and fields. It omits values and can miss calls that failed before logging.
+Use `--since YYYY-MM-DD` to start with that date in UTC. Check `unreadable_records` before
+using the totals. New entries identify their client. Older entries rely on the folder they came from.
 
 ## What a session can do with it
 
@@ -39,8 +40,9 @@ begins with `~+`, `~-` or `~name`, is refused.
 
 ## Turning it on (the consultant, at a terminal)
 
-1. The workspace: `torque workspace guarded-reads on --path W`. This also changes how the workspace file is
-   written: its format, and the name of its mode (`connected-guarded`). A Torque from before guarded reads
+1. Set up [connected mode](connected-approval.md) first. The workspace owner then runs
+   `torque workspace guarded-reads on --path W`. This changes the workspace file's format
+   and the name of its mode (`connected-guarded`). A Torque from before guarded reads
    does not know that name and treats the workspace as build-only: its hook refuses org work there, and its
    commands refuse the file. Its gate lacks fixes these rules rely on. Switching guarded reads off, or
    leaving connected mode, writes the plain name again.
@@ -48,17 +50,20 @@ begins with `~+`, `~-` or `~name`, is refused.
    `torque client consent record --workspace W --client C --agreed-on 2026-09-30
    --evidence agreement.pdf --data metadata --org acme-prod
    --org-data "acme-prod=counts,config_records,test_records"`
-   Keep the quotes in PowerShell. Get the second reviewer's sign-off.
+   Keep the quotes in PowerShell. Record the second reviewer's sign-off with
+   `torque client consent sign-off --workspace W --client C --reviewer NAME`.
    A consent that holds one of these classes is written in a newer format that an older Torque refuses, so
    every machine that works on this client needs this version.
 3. What may be shown, per client:
    - a field: `torque guarded policy release --workspace W --client C --target-org A
-     --field Opportunity.StageName --as exact` (or `--as coarse` for a date or a number);
+     --field Opportunity.StageName --as exact`. The counts example also needs `IsWon` as `exact`
+     and `CloseDate` and `Amount` as `coarse` or `exact` on Opportunity. Release only agreed fields.
    - a configuration object and the fields that show: `torque guarded policy release-object ... --object
      npsp__Trigger_Handler__c --fields npsp__Class__c,npsp__Object__c,npsp__Active__c --acknowledge-records`;
    - a test record: `torque guarded test-records add ... --object Account --id 001...
-     [--with-children Opportunity.AccountId]`. `test-records remove ID` takes it off again; when several orgs
-     hold the same ID, `--target-org` names the one meant, by its alias or its org ID.
+     [--with-children Opportunity.AccountId]`. To remove one ID, use
+     `torque guarded test-records remove --workspace W --client C --id ID`.
+     If several orgs hold that ID, add `--target-org` with the saved alias or org ID.
 
 Until you release or register something, a session gets only what needs no release: how many records an
 object has, how many have a field filled in (not for a field that is sensitive or classified), which fields
@@ -77,7 +82,8 @@ Counts
   any text a record was given.
 - `fill-rate` takes up to 10 fields. A total below the minimum hides all rows.
   A nonzero filled or blank count below the minimum hides that field's count.
-- Fill and null tests need a release for classified or sensitive fields. Sensitive words
+- Fill and null tests need a release for sensitive names. A blocked classification rules out both.
+  For Torque to spot them, sensitive words
   must stand out in the name or label (`BirthDate`, `SSNStatus`, `DOB2`, `Salaries`).
   Joined words like `ssnstatus` can be missed. Review each field before release.
 
@@ -87,22 +93,26 @@ to filter. Cross-record formulas, unknown types and fields marked confidential o
 subject to compliance are also excluded.
 
 A sensitive name needs `--acknowledge-sensitive`. By default a failed classification lookup
-stops even registered test reads. Missing classifications block release, counts, null tests
-and configuration display. To ignore classification, the consultant can use
+stops even registered test reads. A missing field row can block release, grouping, filtering,
+fill counts and configuration values. To accept missing classifications, the consultant can run
 `torque guarded policy set-classification --workspace W --client C --value ignore`.
+Torque still applies restrictions the org reports.
 
 Configuration objects
 - Torque blocks a fixed list including Account and Contact, and objects with `IsPersonAccount`.
   Check custom objects for personal data. You can release whole custom settings or custom metadata types.
 - For other objects list fields and use `--acknowledge-records`. Rows include the row ID and
   can show names and free text. Other fields show `<set>` or `<blank>`.
+- An explicit `--fields` needs at least one name. An incomplete answer stops the read.
+  Torque only treats a returned null as empty when the requested field is present.
 
 Test records
 - Register only made-up records with made-up inputs to totals. `--with-children` covers
   up to 200 current children. Register later ones separately. Each client can have 2,000 IDs.
 - `related` reads child IDs and counts unregistered children unless the list is cut short.
-- A lookup to a record that is not registered shows `<unregistered 001>`. A roll-up summary and a formula that
-  reads a parent show `<set>` unless you released that field. Children are shown only when each is registered.
+- A lookup to an unregistered record shows its ID prefix, for example `<unregistered 001>`.
+  A formula reading a parent shows `<set>` or `<blank>`. So does a roll-up summary unless released.
+  Only registered children can appear.
 
 ## What it does not do
 
@@ -123,5 +133,6 @@ Test records
 ## Where things are kept
 
 Under the client's `approvals/` folder, which a session's tools cannot write: `guarded-policy.json` (names
-and settings, no org value), `test-records.json` (ids, no field value), and `guarded-activity/` (one file per
-logged call with the object, fields, display rules, filters as typed and row counts).
+and settings), `test-records.json` (org, object, IDs, who, when and up to 200 characters of `--note`),
+and `guarded-activity/` (one file per logged call). Depending on the command, a log can include
+record IDs, fields, display rules, typed filters and row counts. Keep private values out of notes and filters.

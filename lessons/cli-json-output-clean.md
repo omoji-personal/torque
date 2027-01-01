@@ -5,8 +5,8 @@ scope: platform
 kind: pitfall
 state: active
 when: you are about to save `sf ... --json` output to a file and read it back, or reading saved CLI JSON fails with "Expecting value" or a byte-order mark
-do: redirect only standard output to the file (no `2>&1`), read the file as UTF-8 with a signature (utf-8-sig), and read a saved deploy result with `torque check result FILE`
-because: the CLI writes warnings such as its update notice to the error stream, and Windows PowerShell adds a byte-order mark, so a merged or re-encoded file is not valid JSON
+do: redirect only standard output to the file (no `2>&1`). Read a saved deploy result with `torque check result FILE`. For other JSON check the encoding first. Windows PowerShell can write UTF-16. For UTF-8 with a possible byte-order mark use utf-8-sig.
+because: warnings mixed into the file or the wrong decoder can stop a JSON reader. Torque can read a deploy result after leading CLI warnings.
 applies:
   tasks: []
   types: []
@@ -22,4 +22,4 @@ review_by: 2027-02-15
 supersedes: []
 promoted_to: []
 ---
-Check: the saved file starts with `{`.
+Check: the saved output decodes and parses as the expected JSON. For a deploy, read the assessment too.

@@ -63,10 +63,28 @@ def _norm(path: str) -> str:
 
 
 def _workspace(project_root: str | None, targets: list[str]) -> str:
-    if project_root and all(_norm(t).startswith(_norm(project_root) + os.sep) for t in targets):
-        return project_root
+    if project_root:
+        prefix = os.path.join(_norm(project_root), "")
+        if all(_norm(t).startswith(prefix) for t in targets):
+            return project_root
     common = os.path.commonpath([os.path.abspath(t) for t in targets])
     return common if os.path.isdir(common) else os.path.dirname(common)
+
+
+def _usable(v: dict) -> bool:
+    """Check before merging anything. An unlocated finding may belong to a target."""
+    if not isinstance(v, dict):
+        return False
+    locations = v.get("locations")
+    idx = v.get("primaryLocationIndex", 0)
+    if not isinstance(locations, list) or type(idx) is not int or not 0 <= idx < len(locations):
+        return False
+    loc = locations[idx]
+    file = loc.get("file") if isinstance(loc, dict) else None
+    severity = v.get("severity", 5)
+    return (isinstance(file, str) and bool(file.strip()) and "\x00" not in file
+            and type(severity) is int and 1 <= severity <= 5
+            and isinstance(v.get("resources", []), list))
 
 
 def run(mode: str, in_scope: list[Component], project_root: str | None, findings: list[Finding],
@@ -92,10 +110,11 @@ def run(mode: str, in_scope: list[Component], project_root: str | None, findings
         result.status, result.detail = "failed", f"the bundled adapter could not be imported: {exc.name}"
         return result, []
     runner = runner or adapter.run_code_analyzer
-    folder = tempfile.mkdtemp(prefix="torque-check-")
+    folder = None
     env = dict(os.environ)
     env.setdefault("SF_DISABLE_TELEMETRY", "true")
     try:
+        folder = tempfile.mkdtemp(prefix="torque-check-")
         report = runner(workspace, os.path.join(folder, "code-analyzer.json"), targets=targets,
                         rule_selectors=SELECTORS, cwd=workspace, env=env)
     except adapter.NotInstalled as exc:
@@ -105,24 +124,29 @@ def run(mode: str, in_scope: list[Component], project_root: str | None, findings
         result.status, result.detail = "failed", " ".join(str(exc).split())[:300]
         return result, []
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+    if (not isinstance(report, dict) or not isinstance(report.get("violations"), list)
+            or not isinstance(report.get("runDir", workspace), str)
+            or any(not _usable(v) for v in report["violations"])):
+        result.status, result.detail = "failed", "invalid analyzer report or finding location"
+        return result, []
     result.status = "ran"
     result.versions = report.get("versions") if isinstance(report.get("versions"), dict) else {}
     run_dir = report.get("runDir") or workspace
     by_path = {_norm(c.path): c for c in comps}
     bundle_dirs = [(_norm(c.path), c) for c in comps if c.type.endswith("Bundle")]
     out: list[Finding] = []
-    for v in report.get("violations") or []:
-        if not isinstance(v, dict):
-            continue
-        locations = v.get("locations") or [{}]
-        idx = v.get("primaryLocationIndex", 0)
-        loc = locations[idx] if isinstance(idx, int) and 0 <= idx < len(locations) else locations[0]
-        file = str(loc.get("file") or "")
-        path = _norm(file if os.path.isabs(file) else os.path.join(run_dir, file))
-        comp = by_path.get(path) or next((c for d, c in bundle_dirs if path.startswith(d + os.sep)), None)
+    for v in report["violations"]:
+        loc = v["locations"][v.get("primaryLocationIndex", 0)]
+        file = loc["file"]
+        location = os.path.abspath(file if os.path.isabs(file) else os.path.join(run_dir, file))
+        key = os.path.normcase(location)
+        comp = by_path.get(key) or next((c for d, c in bundle_dirs if key.startswith(d + os.sep)), None)
         if comp is None:
             continue   # outside the change
+        # Windows folds case for matching. Report the component's spelling, or the file inside its bundle.
+        path = comp.path if key in by_path else location
         result.violations += 1
         engine, rule = str(v.get("engine") or "?"), str(v.get("rule") or "?")
         line = loc.get("startLine") if isinstance(loc.get("startLine"), int) else None
@@ -130,13 +154,13 @@ def run(mode: str, in_scope: list[Component], project_root: str | None, findings
         if comp.type != "Flow":      # Torque's flow rules say nothing about Apex: an ignored one must not drop it
             own = tuple(r for r in own if not r.startswith("flow."))
         reported = f"code-analyzer:{engine}:{rule}"
-        if any(r in ignored_rules or (rule_ignored and rule_ignored(r, path)) for r in (reported, *own)):
+        if any(r in ignored_rules or (rule_ignored and rule_ignored(r, key)) for r in (reported, *own)):
             if dropped is not None:
                 dropped[reported] += 1
             continue
         severity = v.get("severity") if isinstance(v.get("severity"), int) else 5
         level = "error" if severity <= 2 else "warning" if severity == 3 else "note"
-        twin = next((f for f in findings if f.rule in own and _norm(f.path) == path
+        twin = next((f for f in findings if f.rule in own and _norm(f.path) == key
                      and (f.rule.startswith(FILE_LEVEL) or line in (f.match_lines or {f.line}))), None)
         if twin is not None:
             # One finding shown, at the higher of the two severities, so --fail-on still sees the analyzer's.

@@ -19,6 +19,7 @@ Design and limits: docs/connected-approval.md."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import wraps
 import fnmatch
 import glob
 import hashlib
@@ -103,6 +104,8 @@ _SF_OPERATIONS = {("project", "deploy", "start"): "deploy", ("project", "deploy"
 # Legacy sfdx word -> the view's normalized operation name.
 _SFDX_OPERATIONS = {"force:source:deploy": "deploy", "force:mdapi:deploy": "deploy", "force:source:push": "deploy",
                     "force:data:record:create": "data create", "force:data:record:update": "data update",
+                    "force:data:bulk:upsert": "data upsert", "force:data:bulk:delete": "delete",
+                    "force:data:tree:import": "data import",
                     "force:data:record:delete": "delete", "force:apex:execute": "apex run",
                     "force:org:open": "org open"}
 _TORQUE_OPERATIONS = {"deploy": "deploy", "recover": "recover", "revert": "revert"}
@@ -113,7 +116,7 @@ def _iso(t: float) -> str:
 
 
 def _epoch(text: str) -> float:
-    value = datetime.fromisoformat(text)
+    value = ws._record_datetime(text)
     if value.utcoffset() is None:
         raise ValueError("timestamp without a time zone")
     return value.timestamp()
@@ -144,7 +147,7 @@ def _key(create: bool) -> bytes | None:
         return data
     if not create:
         return None
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ws.private_folder(path.parent)
     with os.fdopen(ws.create_private(path), "wb") as handle:
         handle.write(secrets.token_bytes(32))
     return path.read_bytes()
@@ -334,12 +337,16 @@ def payload_problems(argv: list[str], cwd: Path) -> list[str]:
         named = named_payload(argv, cwd)
     except ws.WorkspaceError as exc:
         return [str(exc)]
+    linked = False
     for path in named:
         inside = [parent for parent in path.parents if parent == Path(cwd) or Path(cwd) in parent.parents]
-        if path.is_symlink() or any(parent.is_symlink() for parent in inside):
+        if any(ws.is_link(parent) for parent in reversed(inside)) or ws.is_link(path):
             problems.append(f"{path} is a link; name the real file")
+            linked = True
         elif not path.exists():
             problems.append(f"{path} does not exist")
+    if linked:
+        return problems
     try:
         files = payload_files(argv, cwd, capped=False) or []
     except ws.WorkspaceError as exc:
@@ -364,7 +371,22 @@ def _outside(path, cwd) -> bool:
     return not (found == base or found.startswith(base.rstrip(os.sep) + os.sep))
 
 
-def payload_root_problems(argv: list[str], cwd: Path) -> list[str]:
+def _holds_engagements(owner: Path, folder: Path) -> bool:
+    """`folder` holds the clients or the initiatives of this workspace, or is the root or one
+    of these two folders of another one. Compared as files, so another case makes no difference."""
+    def same(path: Path) -> bool:
+        try:
+            return os.path.samefile(path, folder)
+        except OSError:
+            return False
+    root = owner.parent.parent
+    places = [root / name for name in ws.ENGAGEMENT_FOLDERS]
+    other = folder.parent if folder.name.casefold() in ws.ENGAGEMENT_FOLDERS else folder
+    return (any(map(same, [*places, root, *root.parents]))
+            or (folder.is_dir() and (other / "workspace.json").is_file()))
+
+
+def payload_root_problems(argv: list[str], cwd: Path, *, confined=True, owner=None) -> list[str]:
     """V2 I3: the payload paths a delegated approver would read that are not under
     the request's working folder, the only payload root docs/delegated-approver.md
     documents (`{cwd}/**`); [] when there are none. Checked in reading order, so
@@ -373,28 +395,38 @@ def payload_root_problems(argv: list[str], cwd: Path) -> list[str]:
     a plan or a request file inside names, then sfdx-project.json, the files it
     puts into the source and the package folders it names, when the command uses them."""
     cwd = Path(cwd)
+
+    def outside(path):
+        if confined and _outside(path, cwd):
+            return True
+        if owner is not None:
+            resolved = Path(os.path.realpath(path))
+            if _holds_engagements(owner, resolved) or ws.foreign_engagement(owner, resolved):
+                raise ws.BoundaryError("the payload includes another client or initiative")
+        return False
+
     try:
-        problems = [f"{p} is outside the working folder {cwd}" for p in _possible(_direct(argv, cwd)) if _outside(p, cwd)]
+        problems = [f"{p} is outside the working folder {cwd}" for p in _possible(_direct(argv, cwd)) if outside(p)]
         if problems:
             return problems
-        problems = [f"{p} is outside the working folder {cwd}" for p in named_payload(argv, cwd) if _outside(p, cwd)]
+        problems = [f"{p} is outside the working folder {cwd}" for p in named_payload(argv, cwd) if outside(p)]
         if not (_uses_project(argv) or _flag_items(argv, COMPONENT_FLAGS)
                 or _flag_items(argv, before_state.MANIFEST_FLAGS)):
             return problems
         # V2-3 I3: the project config's resolved location is checked before it is
         # opened; a link to a file outside the working folder is never read.
         project = _project_root(cwd) / "sfdx-project.json"
-        if os.path.lexists(project) and _outside(project, cwd):
+        if os.path.lexists(project) and outside(project):
             return problems + [f"{project} is outside the working folder {cwd}; run the command from the project's "
                                "own folder" if project.parent != cwd else
                                f"{project} resolves outside the working folder {cwd}"]
         problems += [f"package folder {p} is outside the working folder {cwd}"
-                     for p in _package_dirs(cwd) if _outside(p, cwd)]
+                     for p in _package_dirs(cwd) if outside(p)]
         if problems:
             return problems
         return [f"{p} is outside the working folder {cwd}"
                 for p in (*_project_files(argv, cwd), *_same_component(argv, cwd), *_package_version(argv, cwd)[0])
-                if _outside(p, cwd)]
+                if outside(p)]
     except (ws.WorkspaceError, OSError) as exc:
         return [str(exc)]
 
@@ -556,6 +588,9 @@ def _walk(root: Path, budget: list[int]) -> list[Path]:
     stack = [root]
     while stack:
         folder = stack.pop()
+        # The root can be a package folder that sfdx-project.json gives as a link: its content is bound.
+        if folder != root and ws.is_link(folder):
+            raise ws.WorkspaceError(f"{folder} is a link; put the real folder in its place")
         try:
             entries = list(os.scandir(folder))
         except FileNotFoundError:
@@ -734,12 +769,16 @@ def payload_digest(argv: list[str], cwd: Path, capped: bool = True) -> tuple[str
     entries = _payload_entries(argv, cwd, capped=capped)
     if entries is None:
         return None, 0
-    lines = [f"{_payload_name(path, cwd)}\0{sha}\n" for path, sha in entries]
+    return _digest_files((_payload_name(path, cwd), sha) for path, sha in entries), len(entries)
+
+
+def _digest_files(files) -> str:
+    lines = [f"{name}\0{sha}\n" for name, sha in files]
     try:
         payload = "".join(sorted(lines)).encode("utf-8")
     except UnicodeEncodeError:
         raise ws.WorkspaceError("A payload filename is not valid UTF-8. Rename it before requesting approval.") from None
-    return "sha256:" + hashlib.sha256(payload).hexdigest(), len(entries)
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
 def _dirs(workspace, client, create: bool = True) -> dict[str, Path]:
@@ -752,7 +791,7 @@ def _dirs(workspace, client, create: bool = True) -> dict[str, Path]:
         out[name] = ws._inside(folder, base / name)
         if create:
             existed = out[name].exists()
-            out[name].mkdir(mode=0o700, parents=True, exist_ok=True)
+            ws.private_folder(out[name])
             if not existed and name != "granted":
                 created.append(out[name])
     out["denied"] = ws._inside(folder, base / "denied")
@@ -808,7 +847,8 @@ def _dirs(workspace, client, create: bool = True) -> dict[str, Path]:
 # name only (never listed), and `consumed/` (the agent's claim markers) is
 # never opened for content by the approver, so both stay off the write tuple
 # even though their bare folders are lstat'd (read) above.
-DELEGATED_READS = ("workspace.json", ".torque/maintenance", "clients", "clients/{client}", "clients/{client}/client.json",
+DELEGATED_READS = ("workspace.json", ".torque/maintenance", "clients", "initiatives", "clients/{client}",
+                   "clients/{client}/client.json",
                    "clients/{client}/consent.json", "clients/{client}/changes", "clients/{client}/changes/*",
                    "clients/{client}/changes/**", "clients/{client}/approvals",
                    "clients/{client}/approvals/requests", "clients/{client}/approvals/requests/*.json",
@@ -864,7 +904,7 @@ def _usable_consent(workspace, client) -> dict:
     return item
 
 
-def _org_identity(consent_item: dict, alias: str, resolve) -> tuple[str, str]:
+def _org_identity(consent_item: dict, alias: str, resolve, requested_id=None) -> tuple[str, str]:
     entry = consent.approved_org(consent_item, alias)
     if entry is None:
         raise ws.WorkspaceError(f"org {alias!r} is not in this client's consent")
@@ -875,6 +915,8 @@ def _org_identity(consent_item: dict, alias: str, resolve) -> tuple[str, str]:
     if info.org_id_18 != entry["org_id_18"]:
         raise ws.WorkspaceError(f"the org ID for {alias!r} is now {info.org_id_18}; the consent records "
                                 f"{entry['org_id_18']}. The alias points at another org.")
+    if requested_id is not None and info.org_id_18 != requested_id:
+        raise ws.WorkspaceError("the org ID for this alias has changed since the request. Ask for a new request.")
     kind = info.detected_org_type if info.detected_org_type in NONPRODUCTION else "production"
     return info.org_id_18, kind
 
@@ -895,14 +937,15 @@ def _torque_route(argv: list[str]) -> bool:
     return bool(words and words[1] and words[1][0] in TORQUE_WRITE_WORDS)
 
 
-def _confine(argv: list[str], cwd: Path) -> None:
-    problems = payload_root_problems(argv, cwd)
+def _confine(argv: list[str], cwd: Path, confined=True, owner=None) -> None:
+    problems = payload_root_problems(argv, cwd, confined=confined, owner=owner)
     if problems:
-        raise ws.WorkspaceError("a delegated approver reads payload files only under the request's working "
-                                "folder: " + "; ".join(problems[:5]))
+        message = ("a delegated approver reads payload files only under the request's working folder"
+                   if confined else "the files this call uses cannot be bound")
+        raise ws.WorkspaceError(message + ": " + "; ".join(problems[:5]))
 
 
-def _derive_command(argv: list[str], org_alias: str, cwd: Path, extra_namespaces=(), confined=False) -> dict:
+def _derive_command(argv: list[str], org_alias: str, cwd: Path, extra_namespaces=(), confined=False, owner=None) -> dict:
     """Everything the approval binds for a command, derived from argv alone. With
     `confined` (the delegated view and grant), a payload path outside the working
     folder refuses before any payload file is read."""
@@ -924,8 +967,8 @@ def _derive_command(argv: list[str], org_alias: str, cwd: Path, extra_namespaces
                                 "decide what the command does")
     if _spelling_problem(argv):
         raise ws.WorkspaceError(_spelling_problem(argv))
-    if confined:
-        _confine(argv, cwd)
+    if confined or owner is not None:
+        _confine(argv, cwd, confined, owner)
     problems = payload_problems(argv, cwd)
     if problems:
         raise ws.WorkspaceError("the files this command uses cannot be bound: " + "; ".join(problems[:5]))
@@ -962,7 +1005,7 @@ def _mcp_paths(value, depth: int = 0) -> list[str]:
     return out
 
 
-def _derive_mcp(tool_name: str, tool_input: dict, org_alias: str, cwd: Path, confined=False) -> dict:
+def _derive_mcp(tool_name: str, tool_input: dict, org_alias: str, cwd: Path, confined=False, owner=None) -> dict:
     from .connected_routes import classify
     if not isinstance(tool_name, str) or not tool_name.startswith("mcp__") or not isinstance(tool_input, dict):
         raise ws.WorkspaceError("an MCP request needs the tool name (mcp__server__tool) and its JSON input")
@@ -974,8 +1017,8 @@ def _derive_mcp(tool_name: str, tool_input: dict, org_alias: str, cwd: Path, con
     payload_argv = ["mcp", "--source-dir", *paths] if paths else None
     digest, count = None, 0
     if payload_argv:
-        if confined:
-            _confine(payload_argv, cwd)
+        if confined or owner is not None:
+            _confine(payload_argv, cwd, confined, owner)
         problems = payload_problems(payload_argv, cwd)
         if problems:
             raise ws.WorkspaceError("the files this call sends cannot be bound: " + "; ".join(problems[:5]))
@@ -991,19 +1034,22 @@ def _derive_mcp(tool_name: str, tool_input: dict, org_alias: str, cwd: Path, con
             "mcp": {"tool_name": tool_name, "tool_input": tool_input}}
 
 
-def _derive(req: dict, extra_namespaces=(), confined=False) -> dict:
+def _derive(req: dict, extra_namespaces=(), confined=False, owner=None) -> dict:
     """The request's call derived again. `confined` (V2 I3): the delegated view and
     grant read payload files only under the request's working folder."""
     if req.get("kind") in ("command", "mcp"):
         cwd = Path(str(req.get("cwd") or ""))
         if not cwd.is_absolute() or not cwd.is_dir():
             raise ws.WorkspaceError("the request's working folder is missing")
+        resolved = Path(os.path.realpath(cwd))
+        if owner is not None and ws.foreign_engagement(owner, resolved):
+            raise ws.BoundaryError("the request's working folder belongs to another client or initiative")
         if req["kind"] == "command":
             return _derive_command(req.get("argv") or req.get("payload_argv"), req.get("org_alias"), cwd,
-                                   extra_namespaces, confined=confined)
+                                   extra_namespaces, confined=confined, owner=owner)
         mcp = req.get("mcp") or {}
         return _derive_mcp(mcp.get("tool_name"), mcp.get("tool_input"), req.get("org_alias"), cwd,
-                           confined=confined)
+                           confined=confined, owner=owner)
     if req.get("kind") == "browser":
         purpose = str(req.get("purpose") or "").strip()
         minutes = req.get("browser_minutes")
@@ -1063,21 +1109,52 @@ def _recovery_snapshot(workspace, client, snapshot_id: str, org_alias: str, org_
     previous = os.environ.get("TORQUE_WORKSPACE")
     os.environ["TORQUE_WORKSPACE"] = str(folder)
     try:
-        from jsc_revert import manifest as mf, revert_planner
+        from jsc_revert import bundle, manifest as mf, revert_planner
         try:
+            # The loader considers every matching short ID, including under former aliases.
+            for org in bundle.org_dirs(org_id[:15]):
+                for candidate in ws._inside(folder, org).glob(f"*-{snapshot_id[:8]}"):
+                    manifest = ws._inside(folder, candidate / "manifest.json")
+                    if os.path.lexists(manifest):
+                        _regular(manifest)
             snap_dir, snap = mf.load_by_id(org_id[:15], org_alias, snapshot_id)
-        except (FileNotFoundError, ValueError, OSError) as exc:
-            raise ws.WorkspaceError(f"cannot find recovery snapshot {snapshot_id} for {org_alias}: {exc}") from exc
+            ws._inside(folder, snap_dir)
+        except ws.WorkspaceError:
+            raise
+        except (ValueError, OSError, RecursionError) as exc:
+            raise ws.WorkspaceError(f"cannot read recovery snapshot {snapshot_id} for {org_alias}") from exc
         if str(snap.get("org", {}).get("org_id_18", ""))[:15] != org_id[:15]:
             raise ws.WorkspaceError("the recovery snapshot belongs to another org")
-        plan = recovery_operation(revert_planner.build_revert_command(
-            {**snap, "org": {**snap["org"], "alias": org_alias}}, snap_dir))
+        try:
+            plan = recovery_operation(revert_planner.build_revert_command(
+                {**snap, "org": {**snap["org"], "alias": org_alias}}, snap_dir))
+            if any(not isinstance(word, str) or not word for word in plan):
+                raise ValueError("incomplete recovery command")
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OSError) as exc:
+            raise ws.WorkspaceError(f"cannot build a recovery plan from snapshot {snapshot_id}") from exc
     finally:
         if previous is None:
             os.environ.pop("TORQUE_WORKSPACE", None)
         else:
             os.environ["TORQUE_WORKSPACE"] = previous
     return Path(snap_dir), list(plan or [])
+
+
+def _recovery_left(derived: dict) -> str:
+    """What an undo leaves in the org (new components, and those it does not cover or cannot tell were sent), from the snapshot
+    this approval is bound to."""
+    if not derived.get("recovery_plan"):
+        return ""
+    from jsc_revert import manifest as mf, revert_capabilities
+    from jsc_revert.metadata_scope import MetadataScopeError, deployment_scope
+    try:
+        snap = mf.load(Path(derived["recovery_snapshot_dir"]))
+        if not revert_capabilities.has_metadata_guidance(snap):
+            return ""
+        scope = deployment_scope(snap["payload"])
+        return revert_capabilities.metadata_left(scope.records, scope.uncertain, scope.uncovered)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, MetadataScopeError):
+        return "Torque could not read what stays as it is in Salesforce. Check the snapshot first."
 
 
 def _bind_recovery(derived: dict, workspace, client, org_alias: str, org_id: str) -> dict:
@@ -1140,11 +1217,14 @@ def _extra_namespaces(workspace, config: dict | None = None) -> tuple[str, ...]:
 
 def create_request(workspace, client, change_id, org_alias, *, argv=None, mcp=None, browser_minutes=None,
                    purpose=None, before_state_event=None, manual_recovery=None, validated_job=None,
-                   cwd=None, resolve=None) -> dict:
+                   cwd=None, resolve=None, capture=None, capture_data=None) -> dict:
     """Record a request (the agent may run this). Nothing is approved until the
     consultant grants it."""
     ws.require_writable(workspace)
     item = _usable_consent(workspace, client)
+    if capture_data and capture_data not in consent.data_allowed(item, org_alias):
+        label = "record data" if capture_data == "records" else "metadata"
+        raise ws.WorkspaceError(f"this client's consent does not cover {label}; use --manual-recovery")
     changes.load_change(workspace, client, change_id)
     cwd = Path(os.path.realpath(str(cwd or os.getcwd())))
     if sum(x is not None and x != [] for x in (argv, mcp, browser_minutes)) != 1:
@@ -1160,15 +1240,18 @@ def create_request(workspace, client, change_id, org_alias, *, argv=None, mcp=No
     else:
         kind = "command"
         req = {"kind": kind, "argv": list(argv), "payload_argv": list(argv), "cwd": str(cwd), "org_alias": org_alias}
-    derived = _derive(req, _extra_namespaces(workspace))
-    org_id, org_kind = _org_identity(item, org_alias, resolve)
-    derived = _bind_recovery(derived, workspace, client, org_alias, org_id)
+    derived = _derive(req, _extra_namespaces(workspace), owner=ws.load_client(workspace, client)[0])
     if manual_recovery is not None and len(manual_recovery.strip()) < MIN_RECOVERY_CHARS:
         raise ws.WorkspaceError(f"a manual recovery path needs at least {MIN_RECOVERY_CHARS} characters")
-    if before_state_event is not None:
-        before_state.load_before_state(workspace, client, change_id, before_state_event)
     if validated_job is not None and (not isinstance(validated_job, str) or not validated_job.isalnum()):
         raise ws.WorkspaceError("the validated job must be a Salesforce ID")
+    org_id, org_kind = _org_identity(item, org_alias, resolve)
+    derived = _bind_recovery(derived, workspace, client, org_alias, org_id)
+    # Only start a capture once the command, files, change, consent and org are known.
+    if capture is not None:
+        before_state_event = capture(org_id)
+    if before_state_event is not None:
+        before_state.load_before_state(workspace, client, change_id, before_state_event)
     ident = "req-" + secrets.token_hex(6)
     record = {"schema": REQUEST_SCHEMA, "id": ident, "client": ws.slug_for(client), "change": change_id,
               **req, **derived, "org_id_18": org_id, "org_kind": org_kind,
@@ -1177,18 +1260,25 @@ def create_request(workspace, client, change_id, org_alias, *, argv=None, mcp=No
               "validated_job": validated_job, "created_at": _iso(time.time())}
     dirs = _dirs(workspace, client)
     ws._write_json(dirs["requests"] / f"{ident}.json", record, private=True)
-    ws.share_with_approver(workspace, dirs["requests"] / f"{ident}.json")
-    changes.append_approval_event(workspace, client, change_id, "approval_request",
-                                  {"request_id": ident, "command": derived["command"], "request_kind": kind,
-                                   "command_sha256": derived["command_sha256"],
-                                   "payload_digest": derived["payload_digest"],
-                                   "org_alias": org_alias, "org_id_18": org_id, "org_kind": org_kind,
-                                   "validated_job": validated_job, "before_state_event": before_state_event,
-                                   "manual_recovery": record["manual_recovery"]})
-    if record["manual_recovery"]:
-        changes.add_note(workspace, client, change_id,
-                         f"Manual recovery path for {ident} ({org_alias}): {record['manual_recovery']}",
-                         kind="decision")
+    step = "sharing the request"
+    try:
+        ws.share_with_approver(workspace, dirs["requests"] / f"{ident}.json")
+        step = "recording the request in the change"
+        changes.append_approval_event(workspace, client, change_id, "approval_request",
+                                      {"request_id": ident, "command": derived["command"], "request_kind": kind,
+                                       "command_sha256": derived["command_sha256"],
+                                       "payload_digest": derived["payload_digest"],
+                                       "org_alias": org_alias, "org_id_18": org_id, "org_kind": org_kind,
+                                       "validated_job": validated_job, "before_state_event": before_state_event,
+                                       "manual_recovery": record["manual_recovery"]})
+        if record["manual_recovery"]:
+            step = "recording the manual recovery note"
+            changes.add_note(workspace, client, change_id,
+                             f"Manual recovery path for {ident} ({org_alias}): {record['manual_recovery']}",
+                             kind="decision")
+    except (OSError, ws.WorkspaceError) as exc:
+        raise ws.WorkspaceError(f"Request {ident} was saved, but {step} failed. "
+                                f"Check change {change_id} before retrying. {exc}") from exc
     return record
 
 
@@ -1198,15 +1288,7 @@ def _valid_id(value: str, prefix: str) -> bool:
 
 
 def load_request(workspace, client, request_id) -> dict:
-    if not _valid_id(request_id, "req-"):
-        raise ws.WorkspaceError("a request ID looks like req-0123456789ab")
-    path = _dirs(workspace, client, create=False)["requests"] / f"{request_id}.json"
-    if not path.is_file():
-        raise ws.WorkspaceError(f"no request {request_id} for this client")
-    req = ws._read_json(path)
-    if req.get("schema") != REQUEST_SCHEMA or req.get("id") != request_id or req.get("client") != ws.slug_for(client):
-        raise ws.WorkspaceError(f"invalid request file: {path}")
-    return req
+    return load_request_hashed(workspace, client, request_id)[0]
 
 
 def load_request_hashed(workspace, client, request_id) -> tuple[dict, str]:
@@ -1218,18 +1300,27 @@ def load_request_hashed(workspace, client, request_id) -> tuple[dict, str]:
         raise ws.WorkspaceError("a request ID looks like req-0123456789ab")
     path = _dirs(workspace, client, create=False)["requests"] / f"{request_id}.json"
     try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("expected a regular request file")
         raw = path.read_bytes()
-        req = json.loads(raw)
-    except (OSError, ValueError) as exc:
+        req = json.loads(raw, object_pairs_hook=ws._unique_json_object)
+    except (OSError, ValueError, RecursionError) as exc:
         raise ws.WorkspaceError(f"no readable request {request_id} for this client") from exc
     if not isinstance(req, dict) or req.get("schema") != REQUEST_SCHEMA or req.get("id") != request_id \
             or req.get("client") != ws.slug_for(client):
         raise ws.WorkspaceError(f"invalid request file: {path}")
-    if req.get("kind") not in KINDS or not isinstance(req.get("org_alias"), str) or not req.get("org_alias"):
+    job = req.get("validated_job")
+    if (req.get("kind") not in KINDS or not isinstance(req.get("org_alias"), str) or not req["org_alias"].strip()
+            or not _valid_id(req.get("change"), "chg-") or ws.foreign_owner(req, "client", ws.slug_for(client))
+            or not isinstance(req.get("org_id_18"), str) or not req["org_id_18"]
+            or (job is not None and (not isinstance(job, str) or not job.isalnum()))
+            or any(req.get(k) is not None and not isinstance(req[k], str)
+                   for k in ("before_state_event", "manual_recovery", "purpose"))
+            or (req["kind"] == "mcp" and not isinstance(req.get("mcp"), dict))):
         raise ws.WorkspaceError(f"invalid request file: {path}")
     try:
-        _epoch(req.get("created_at"))
-    except (TypeError, ValueError) as exc:
+        _iso(_epoch(req.get("created_at")) + REQUEST_TTL)
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
         raise ws.WorkspaceError(f"invalid request file: {path}") from exc
     return req, "sha256:" + hashlib.sha256(raw).hexdigest()
 
@@ -1247,16 +1338,18 @@ def operation_for(kind: str, argv: list[str] | None, mcp: dict | None) -> str:
     if kind == "mcp":
         return "mcp:" + str((mcp or {}).get("tool_name"))
     words = [w for w in (argv or [])[1:] if not w.startswith("-")]
-    head = os.path.basename((argv or [""])[0])
-    if head in ("torque", "jsc") or (argv and command_words(shlex.join(argv))):
-        found = command_words(shlex.join(argv))
-        rest = [w for w in (found[1] if found else words) if not w.startswith("-")]
+    found = command_words(shlex.join(argv)) if argv else None
+    if found:
+        from .cli import _context_options
+        rest, _, _ = _context_options(found[1])
         if rest and rest[0] in _TORQUE_OPERATIONS:
             return _TORQUE_OPERATIONS[rest[0]]
+        if rest[:2] == ["data", "bulk"]:
+            rest = ["data", *rest[2:]]
         if rest[:1] == ["data"] and len(rest) > 1:
             return "delete" if rest[1] == "delete" else f"data {rest[1]}"
         return "other:" + " ".join(rest[:3])
-    if head == "sfdx" and words:
+    if words and words[0].startswith("force:"):
         return _SFDX_OPERATIONS.get(words[0], "other:" + words[0])
     for size in (3, 2):
         if tuple(words[:size]) in _SF_OPERATIONS:
@@ -1419,20 +1512,27 @@ def request_view(workspace, client, request_id, *, resolve=None, confined=None, 
     item = _usable_consent(workspace, client)
     if confined is None:
         confined = _view_is_delegated(workspace, getuid)
-    derived = _derive(req, _extra_namespaces(workspace), confined=confined)
-    org_id, org_kind = _org_identity(item, req["org_alias"], resolve)
+    derived = _derive(req, _extra_namespaces(workspace), confined=confined, owner=ws.load_client(workspace, client)[0])
+    org_id, org_kind = _org_identity(item, req["org_alias"], resolve, req["org_id_18"])
+    if not confined:
+        derived = _bind_recovery(derived, workspace, client, req["org_alias"], org_id)
     kind = req["kind"]
     minutes = req.get("browser_minutes") if kind == "browser" else None
     ttl = _ttl(req)
     argv = derived.get("payload_argv") if kind == "command" else None
     cwd = derived.get("cwd")
+    components = (mcp_view_components(req.get("mcp"), cwd) if kind == "mcp"
+                  else view_components(argv, cwd) if argv else [])
+    files = payload_listing(derived.get("payload_argv"), cwd) if cwd else []
+    if derived.get("payload_argv") and (
+            len(files) != derived["payload_files"]
+            or _digest_files((f["path"], f["sha256"]) for f in files) != derived["payload_digest"]):
+        raise ws.WorkspaceError("the files changed during review; show this request again")
     return {"schema": VIEW_SCHEMA, "request_id": request_id, "request_sha256": sha, "client": req["client"],
             "change": req.get("change"), "kind": kind, "operation": operation_for(kind, argv, req.get("mcp")),
             "org_alias": req["org_alias"], "org_id_18": org_id, "org_kind": org_kind,
-            "components": (mcp_view_components(req.get("mcp"), cwd) if kind == "mcp"
-                           else view_components(argv, cwd) if argv else []), "cwd": cwd,
-            "payload": {"digest": derived["payload_digest"], "count": derived["payload_files"],
-                        "files": payload_listing(derived.get("payload_argv"), cwd) if cwd else []},
+            "components": components, "cwd": cwd,
+            "payload": {"digest": derived["payload_digest"], "count": len(files), "files": files},
             "purpose": req.get("purpose"), "browser_minutes": minutes,
             "before_state_event": req.get("before_state_event"), "manual_recovery": req.get("manual_recovery"),
             "validated_job": req.get("validated_job"), "created_at": req.get("created_at"),
@@ -1469,12 +1569,37 @@ def _user() -> str:
 def _audit_trail_rows(path) -> list[dict]:
     """Setup Audit Trail rows from `sf data query --json` output or a JSON list."""
     try:
-        data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        source = Path(path).expanduser()
+        _regular(source)
+        data = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=ws._unique_json_object)
+    except (OSError, ValueError, RuntimeError) as exc:
         raise ws.WorkspaceError(f"cannot read the audit trail file {path}") from exc
+    invalid = ws.WorkspaceError(f"incomplete or invalid audit trail in {path}")
     if isinstance(data, dict):
-        data = (data.get("result") or {}).get("records") if isinstance(data.get("result"), dict) else data.get("records")
-    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        result = data.get("result", data)
+        if (not _cli_ok(data) or not isinstance(result, dict)
+                or result.get("done", result is data) is not True or not isinstance(result.get("records"), list)):
+            raise invalid
+        data = result["records"]
+        total = result.get("totalSize", len(data))
+        if type(total) is not int or total != len(data):
+            raise invalid
+    if not isinstance(data, list):
+        raise invalid
+    for row in data:
+        if not isinstance(row, dict) or _sf_time(row.get("CreatedDate")) is None:
+            raise invalid
+        text = row.get("Display") or row.get("Action")
+        if not isinstance(text, str) or not text.strip():
+            raise invalid
+    return data
+
+
+def _cli_ok(data) -> bool:
+    if not isinstance(data, dict):
+        return False
+    status = data.get("status", 0)
+    return type(status) in (int, str) and status in (0, "0")
 
 
 def _sf_time(text) -> float | None:
@@ -1483,7 +1608,7 @@ def _sf_time(text) -> float | None:
     value = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text.replace("Z", "+00:00"))
     try:
         return _epoch(value)
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -1507,11 +1632,35 @@ def live_deploy_report(job_id: str, org: str) -> dict | None:
     try:
         done = tools.run(["sf", "project", "deploy", "report", "--job-id", job_id, "--target-org", org,
                           "--json"], capture_output=True, text=True, timeout=120)
-        data = json.loads(done.stdout or "{}")
-    except (OSError, ValueError, subprocess.SubprocessError):
+        data = json.loads(done.stdout or "{}", object_pairs_hook=ws._unique_json_object)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         return None
-    result = data.get("result") if isinstance(data, dict) else None
+    result = data.get("result") if done.returncode == 0 and _cli_ok(data) else None
     return result if isinstance(result, dict) else None
+
+
+def _validation_status(job: str, result: dict) -> str:
+    """A live job summary can omit the component list. Its status must still agree with all reported evidence."""
+    from .checks.deploy_result import _normalise
+    if not isinstance(result, dict):
+        return "unknown"
+    for key in ("id", "jobId"):
+        ident = result.get(key, job)
+        if not isinstance(ident, str) or (ident != job and not (
+                {len(ident), len(job)} == {15, 18} and ident[:15] == job[:15])):
+            return "unknown"
+    if result.get("checkOnly") is False:
+        return "(NOT a check-only job)"
+    if result.get("checkOnly") is not True or not result.get("id"):
+        return "unknown"
+    status = result.get("status")
+    if status in ("Failed", "Canceled", "SucceededPartial", "Pending", "Queued", "InProgress", "Canceling"):
+        return status
+    if result.get("done") is True and result.get("success") is True:
+        report = _normalise(result, "", [], "")
+        if report.assessment() in ("reported_success", "missing_components") and not report.invalid_component_rows():
+            return "Succeeded"
+    return "unknown"
 
 
 def _check_review(current_sha: str, derived: dict, request_sha256, payload_digest) -> None:
@@ -1569,10 +1718,11 @@ def grant(workspace, client, request_id, *, new_components=(), presence=None, co
         raise ws.WorkspaceError("this workspace takes approvals only from the approver account "
                                 f"(uid {config.get('approver_uid')}); grant from that account")
     item = _usable_consent(workspace, client)
-    derived = _derive(req, _extra_namespaces(workspace))
-    _check_review(current, derived, request_sha256, payload_digest)
-    org_id, org_kind = _org_identity(item, req["org_alias"], resolve)
+    derived = _derive(req, _extra_namespaces(workspace), owner=ws.load_client(workspace, client)[0])
+    _check_review(current, derived, request_sha256, None)
+    org_id, org_kind = _org_identity(item, req["org_alias"], resolve, req["org_id_18"])
     derived = _bind_recovery(derived, workspace, client, req["org_alias"], org_id)
+    _check_review(current, derived, None, payload_digest)
     new_components = [c for c in new_components if isinstance(c, str) and c]
     before = None
     recovery = req.get("manual_recovery") if isinstance(req.get("manual_recovery"), str) else None
@@ -1613,8 +1763,7 @@ def grant(workspace, client, request_id, *, new_components=(), presence=None, co
         elif not result:
             job_line += " (result could not be read)"
         else:
-            status = result.get("status") or ("Succeeded" if result.get("success") else "unknown")
-            job_line += f" {status}" + ("" if result.get("checkOnly", True) else " (NOT a check-only job)")
+            job_line += " " + _validation_status(job, result)
     drift = _audit_changes(_audit_trail_rows(audit_trail), derived["components"], before["captured_at"]) \
         if audit_trail and before else []
     kind_line = (f"Kind:        {kind}; valid {ttl // 60} minutes"
@@ -1631,6 +1780,7 @@ def grant(workspace, client, request_id, *, new_components=(), presence=None, co
         *([f"Recovery:    snapshot {derived['recovery_snapshot']} will run: "
            f"{ws.command_text(derived['recovery_plan']) if derived['recovery_plan'] else 'NOTHING (no plan)'}"]
           if derived.get("recovery_snapshot") else []),
+        *([f"Not undone:  {left}"] if (left := _recovery_left(derived)) else []),
     ]
     if derived["namespaces"]:
         lines.append("Warning:     this call names managed-package components; check that this is intended.")
@@ -1783,13 +1933,13 @@ def _grant_delegated(workspace, client, request_id, *, model_id, request_sha256,
     except ws.WorkspaceError as exc:
         raise delegation.Refusal("consent-unusable", str(exc)) from None
     try:
-        derived = _derive(req, _extra_namespaces(workspace, config), confined=True)
+        derived = _derive(req, _extra_namespaces(workspace, config), confined=True, owner=client_folder)
     except (OSError, ValueError, TypeError, KeyError, ws.WorkspaceError) as exc:
         raise delegation.Refusal("request-changed", f"the request's call cannot be derived: {exc}") from None
     _check_review(current, derived, request_sha256, payload_digest)
     entry = consent.approved_org(item, req["org_alias"]) or {}
     try:
-        org_id, org_kind = _org_identity(item, req["org_alias"], resolve)
+        org_id, org_kind = _org_identity(item, req["org_alias"], resolve, req["org_id_18"])
     except (ws.WorkspaceError, OSError, ValueError) as exc:
         raise delegation.Refusal("org-production-or-unknown", "delegated approvals need an org identified live "
                                                               f"as non-production: {exc}") from None
@@ -2570,42 +2720,140 @@ def _identity_problem(record: dict, config: dict, verify: str) -> str:
     return ""
 
 
-def _granted(dirs: dict) -> list[tuple[Path, dict]]:
+def _record_paths(folder: Path, pattern: str) -> list[Path]:
+    """A missing store is empty. Report a store that cannot be listed."""
+    try:
+        with os.scandir(folder) as entries:
+            return sorted(folder / e.name for e in entries if fnmatch.fnmatch(e.name, pattern))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ws.WorkspaceError(f"cannot list {folder}") from exc
+
+
+def _granted(dirs: dict, *, inventory=False, problems: list | None = None) -> list[tuple[Path, dict]]:
     out = []
-    for path in sorted(dirs["granted"].glob("apr-*.json")):
-        try:
-            out.append((path, json.loads(path.read_text(encoding="utf-8"))))
-        except (OSError, ValueError):
-            continue
-    return [(p, r) for p, r in out if isinstance(r, dict)]
+    for path in _record_paths(dirs["granted"], "apr-*.json"):
+        record = _read(path)
+        if record is not None:
+            out.append((path, record))
+        elif problems is not None:
+            problems.append(f"invalid approval file: {path.name}")
+        elif inventory:
+            raise ws.WorkspaceError(f"cannot read approval {path.name}")
+    return out
+
+
+def _use_lock(workspace, client):
+    ws.require_writable(workspace)
+    return ws._file_lock(_dirs(workspace, client)["base"] / ".use.lock")
+
+
+def _serialize_use(function):
+    """One order for claims, activity, wrapper starts and confirmed releases."""
+    @wraps(function)
+    def locked(workspace, client, *args, **kwargs):
+        with _use_lock(workspace, client):
+            return function(workspace, client, *args, **kwargs)
+    return locked
 
 
 def _activity(dirs: dict, entry: dict) -> None:
     """One line per allowed connected-mode org action, for the reviewer. Raises when
-    it cannot be written: the caller then refuses the action."""
-    path = dirs["base"] / "activity.jsonl"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"at": _iso(time.time()), **entry}, ensure_ascii=False) + "\n")
+    it cannot be written: the caller then refuses the action. Under the use lock, a
+    last line that was cut off is moved to a file of its own first."""
+    path = ws._inside(dirs["client"], dirs["base"] / "activity.jsonl")
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "a+b") as handle:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ws.WorkspaceError("activity.jsonl must be a regular file")
+        if info.st_size:
+            handle.seek(-1, os.SEEK_END)
+        if info.st_size and handle.read() != b"\n":
+            handle.seek(0)
+            tail = handle.read().rsplit(b"\n", 1)[-1]
+            try:
+                json.loads(tail)
+            except ValueError:
+                backup = path.with_name("activity.partial-" + secrets.token_hex(8))
+                with os.fdopen(ws.create_private(backup), "wb") as saved:
+                    saved.write(tail)
+                    saved.flush()
+                    os.fsync(saved.fileno())
+                handle.truncate(info.st_size - len(tail))
+            else:
+                handle.write(b"\n")
+        handle.write((json.dumps({"at": _iso(time.time()), **entry}, ensure_ascii=False) + "\n").encode())
 
 
+def _logged(dirs: dict, entry: dict) -> bool:
+    """Whether the activity log holds this use. Only lines that name the approval count: a
+    damaged line about another call says nothing here, one about this approval leaves it open.
+    A last line that was cut off holds no use: _activity moves it out of the way."""
+    path = ws._inside(dirs["client"], dirs["base"] / "activity.jsonl")
+    try:
+        lines = path.read_bytes().split(b"\n")
+    except FileNotFoundError:
+        return False
+    ident = entry["approval_id"]
+    # Older attempts may have identical session, tool and timestamp.
+    prior = 0 if entry.get("use_id") else _releases(dirs, ident)
+    for number, line in enumerate(lines, 1):
+        if ident.encode() not in line:
+            continue
+        try:
+            row = json.loads(line, object_pairs_hook=ws._unique_json_object)
+        except (ValueError, ws.WorkspaceError):
+            if number == len(lines):
+                break
+            row = None
+        if not isinstance(row, dict) or (entry.get("use_id") and entry["use_id"] == row.get("use_id") and row != entry):
+            raise ws.WorkspaceError(f"line {number} of {path.name} does not say whether approval {ident} was used")
+        if row.get("approval_id") != ident:
+            continue
+        if prior and str(row.get("action")).startswith("released: "):
+            prior -= 1
+        elif not prior and row.get("action") == entry["action"] and _same_use(row, entry):
+            return True
+    if prior:
+        raise ws.WorkspaceError(f"{path.name} does not hold every release of approval {ident}")
+    return False
+
+
+@_serialize_use
 def log_activity(workspace, client, entry: dict) -> None:
     ws.require_writable(workspace)
     _activity(_dirs(workspace, client), entry)
 
 
-def _claim(dirs: dict, record: dict, now: float, session_id, tool_use_id) -> bool:
-    marker = dirs["consumed"] / record["id"]
+def _unreleased(workspace, client, dirs, record):
+    events = changes.get_change(workspace, client, record["change"])["events"]
+    uses = [e for e in events if e["kind"] == "approval_consume" and e["approval_id"] == record["id"]]
+    for n in range(1, _releases(dirs, record["id"]) + 1):
+        saved = _read(dirs["consumed"] / f"{record['id']}.released-{n}")
+        match = next((e for e in uses if saved and _same_use(e, saved)), None)
+        if (match is None or _log_time(saved.get("at")) == float("-inf")
+                or saved["at"] != match.get("claimed_at", saved["at"])):
+            raise ws.WorkspaceError("uncertain approval release")
+        uses.remove(match)
+    return uses
+
+
+def _same_use(event, marker):
+    return (event.get("use_id") == marker.get("use_id")
+            and all(k in marker and k in event and event[k] == marker[k] for k in ("session_id", "tool_use_id")))
+
+
+def _used(workspace, client, dirs, record):
     try:
-        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return False
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps({"at": _iso(now), "session_id": session_id, "tool_use_id": tool_use_id}))
-    return True
+        return os.path.lexists(dirs["consumed"] / record["id"]) or bool(_unreleased(workspace, client, dirs, record))
+    except (OSError, ws.WorkspaceError):
+        return True
 
 
-def _log_use(workspace, client, record: dict, session_id, tool_use_id) -> None:
+def _log_use(workspace, client, record: dict, claim: dict) -> None:
     """The approval_consume event (and a grant event the approver could not write).
     Raises when the change record cannot be written."""
     events = changes.get_change(workspace, client, record["change"])["events"]
@@ -2620,7 +2868,7 @@ def _log_use(workspace, client, record: dict, session_id, tool_use_id) -> None:
         "delegated": record.get("delegated"), "before_state": record.get("before_state"),
         "manual_recovery": record.get("manual_recovery"), "validated_job": record.get("validated_job"),
         "granted_at": record.get("granted_at"), "expires_at": record.get("expires_at"),
-        "session_id": session_id, "tool_use_id": tool_use_id})
+        **claim})
 
 
 def _binding_problem(workspace, client, record: dict) -> str:
@@ -2645,21 +2893,68 @@ def _binding_problem(workspace, client, record: dict) -> str:
     return ""
 
 
-def _record_use(workspace, client, dirs: dict, record: dict, action: str, session_id, tool_use_id,
-                extra: dict | None = None) -> str:
-    """Write the audit record for a claimed approval; on failure release the claim and
-    say why (the caller refuses the action)."""
+def _use_line(record, claim):
+    action = "browser window first use" if record["kind"] == "browser" else "approved write"
+    return {"action": action, "approval_id": record["id"], "org_alias": record["org_alias"],
+            "command": record["command"], "at": claim.get("claimed_at", claim.get("at")),
+            **{k: claim[k] for k in ("session_id", "tool_use_id", "tool", "use_id") if k in claim}}
+
+
+def _prior_use(workspace, client, dirs, record) -> str:
+    """What earlier calls left of this approval: "available" or "used", or, when one was
+    interrupted, "repaired" (its use now stands in both records) or "interrupted" (a claim
+    without a use). Only a call that saved everything leaves a marker with `at`, the one a
+    wrapper accepts; a repair never writes one."""
+    marker = ws._inside(dirs["client"], dirs["consumed"] / record["id"])
+    claim = ws._read_json(marker) if os.path.lexists(marker) else None
+    if claim is not None and ("at" in claim or claim.get("repaired") is True):
+        return "used"
+    uses = _unreleased(workspace, client, dirs, record)
+    if not uses:
+        return "available" if claim is None else "interrupted"
+    if len(uses) != 1 or any(uses[0].get(k) != record.get(k) for k in ("request_id", "command", "org_alias")):
+        raise ws.WorkspaceError("uncertain use in change record")
+    event = uses[0]
+    # Before 2.0.0a30 a failed line in the log took the marker away and left the event.
+    pending = {k: event[k] for k in ("use_id", "session_id", "tool_use_id", "tool") if k in event}
+    prior_at = claim.get("claimed_at") if claim is not None else event["created_at"]
+    pending["claimed_at"] = event.get("claimed_at", prior_at)
+    if _log_time(pending["claimed_at"]) == float("-inf") or (claim is not None and (
+            not _same_use(event, claim) or prior_at != pending["claimed_at"])):
+        raise ws.WorkspaceError("use marker does not match the change record")
+    if claim is None:
+        ws._write_json(marker, pending, private=True)
+    line = _use_line(record, pending)
+    if not _logged(dirs, line):
+        _activity(dirs, line)
+    ws._atomic_replace_text(marker, json.dumps({**pending, "repaired": True}), private=True)
+    return "repaired"
+
+
+def _save_use(workspace, client, dirs, record, claim) -> None:
+    """The use of a claimed approval in both records, then the marker that says so."""
+    _log_use(workspace, client, record, claim)
+    _activity(dirs, _use_line(record, claim))
+    ws._atomic_replace_text(dirs["consumed"] / record["id"], json.dumps({**claim, "at": claim["claimed_at"]}),
+                            private=True)
+
+
+def _record_use(workspace, client, dirs, record, now, session_id, tool_use_id, **extra) -> str:
+    """Claim the approval and record its use; "" or why the caller refuses the action. A
+    claim stays: whoever cannot say that nothing was recorded must not offer it again."""
+    marker = dirs["consumed"] / record["id"]
+    claim = {"claimed_at": _iso(now), "session_id": session_id, "tool_use_id": tool_use_id,
+             "use_id": secrets.token_hex(16), **extra}
     try:
-        _log_use(workspace, client, record, session_id, tool_use_id)
-        _activity(dirs, {"action": action, "approval_id": record["id"], "org_alias": record["org_alias"],
-                         "command": record["command"], "session_id": session_id, "tool_use_id": tool_use_id,
-                         **(extra or {})})
+        ws._write_json(marker, claim, private=True)
+        _save_use(workspace, client, dirs, record, claim)
     except (OSError, ws.WorkspaceError) as exc:
-        (dirs["consumed"] / record["id"]).unlink(missing_ok=True)
-        return f"the approval's use could not be recorded in the change record ({exc}); nothing ran"
+        counted = "it counts as used now" if os.path.lexists(marker) else "it was not used"
+        return f"the approval's use could not be recorded ({exc}); {counted}, and nothing ran"
     return ""
 
 
+@_serialize_use
 def consume(workspace, client, call_key, org_alias, *, config, session_id=None, tool_use_id=None,
             cwd=None, now=None) -> tuple[bool, str]:
     """Use a matching granted approval once. Returns (True, approval ID) or (False, why).
@@ -2669,12 +2964,26 @@ def consume(workspace, client, call_key, org_alias, *, config, session_id=None, 
     slug = ws.slug_for(client)
     dirs = _dirs(workspace, client)
     reasons = []
+    available = []
     for path, record in _granted(dirs):
         if record.get("call_key") != call_key or record.get("org_alias") != org_alias \
                 or record.get("kind") == "browser":
             continue
-        problem = _problem(record, path, config, slug, now) or _binding_problem(workspace, client, record)
+        problem = _problem(record, path, config, slug, now)
+        # An expired approval without a marker was never used; there is nothing to finish.
+        if not problem or (problem == "approval expired" and os.path.lexists(dirs["consumed"] / record["id"])):
+            try:
+                prior = _prior_use(workspace, client, dirs, record)
+                problem = {"available": "", "repaired": "approval already used, activity log repaired"}.get(
+                    prior, "approval already used")
+            except (OSError, ValueError, ws.WorkspaceError) as exc:
+                problem = f"an earlier use of this approval cannot be ruled out ({exc})"
         if problem:
+            reasons.append(problem)
+            continue
+        available.append(record)
+    for record in available:
+        if problem := _binding_problem(workspace, client, record):
             reasons.append(problem)
             continue
         if record["kind"] == "command":
@@ -2693,10 +3002,7 @@ def consume(workspace, client, call_key, org_alias, *, config, session_id=None, 
             if digest != record.get("payload_digest"):
                 reasons.append("the files this call uses changed after the approval")
                 continue
-        if not _claim(dirs, record, now, session_id, tool_use_id):
-            reasons.append("approval already used")
-            continue
-        failed = _record_use(workspace, client, dirs, record, "approved write", session_id, tool_use_id)
+        failed = _record_use(workspace, client, dirs, record, now, session_id, tool_use_id)
         if failed:
             return False, failed
         return True, record["id"]
@@ -2704,28 +3010,33 @@ def consume(workspace, client, call_key, org_alias, *, config, session_id=None, 
 
 
 def find_browser_approval(workspace, client, org_alias, *, config, now=None) -> dict | None:
-    """A valid browser window for this org, with no side effect."""
+    """A valid browser window for this org, the one granted last, with no side effect."""
     now = now if now is not None else time.time()
     slug = ws.slug_for(client)
     dirs = _dirs(workspace, client)
-    for path, record in _granted(dirs):
+    for path, record in sorted(_granted(dirs), key=lambda found: _log_time(found[1].get("granted_at")), reverse=True):
         if record.get("kind") == "browser" and record.get("org_alias") == org_alias \
                 and not _problem(record, path, config, slug, now) and not _binding_problem(workspace, client, record):
             return record
     return None
 
 
+@_serialize_use
 def note_browser_use(workspace, client, record: dict, *, tool_name=None, session_id=None, tool_use_id=None,
                      now=None) -> None:
     """Log one browser action in a window; its first use is also a change event."""
     ws.require_writable(workspace)
     now = now if now is not None else time.time()
     dirs = _dirs(workspace, client)
-    if _claim(dirs, record, now, session_id, tool_use_id):
-        failed = _record_use(workspace, client, dirs, record, "browser window first use", session_id, tool_use_id,
-                             {"tool": tool_name})
+    prior = _prior_use(workspace, client, dirs, record)
+    if prior == "available":
+        failed = _record_use(workspace, client, dirs, record, now, session_id, tool_use_id, tool=tool_name)
         if failed:
             raise ws.WorkspaceError(failed)
+    elif prior == "interrupted":
+        # A window serves every action until it ends, so its first use is only finished here.
+        claim = ws._read_json(dirs["consumed"] / record["id"])
+        _save_use(workspace, client, dirs, record, claim)
     _activity(dirs, {"action": "browser", "approval_id": record["id"], "org_alias": record["org_alias"],
                      "tool": tool_name, "session_id": session_id, "tool_use_id": tool_use_id})
 
@@ -2775,9 +3086,9 @@ def _config(workspace) -> dict:
 def _consumed(dirs: dict, record: dict) -> tuple[Path, dict] | None:
     marker = dirs["consumed"] / str(record.get("id"))
     try:
-        used = json.loads(marker.read_text(encoding="utf-8"))
+        used = _read(marker)
         _epoch(used["at"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, ws.WorkspaceError):
         return None
     return (marker, used) if isinstance(used, dict) else None
 
@@ -2802,10 +3113,11 @@ def _exclusive(path: Path, value: dict) -> bool:
 
 def _read(path: Path) -> dict | None:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if stat.S_ISREG(path.lstat().st_mode):
+            return ws._read_json(path)
+    except (OSError, ws.WorkspaceError):
         return None
-    return value if isinstance(value, dict) else None
+    return None
 
 
 def _same_folder(record: dict, cwd) -> bool:
@@ -2853,8 +3165,11 @@ def consumed_for_wrapper(workspace, client, invocation: tuple[str, list[str]], o
                 continue
             if digest != record.get("payload_digest"):
                 continue
-        if _exclusive(dirs["consumed"] / f"{record['id']}.wrapper", {"at": _iso(now), "cwd": record.get("cwd")}):
-            return record
+        # The files can be large, so they are read before the lock other sessions wait for.
+        with _use_lock(workspace, client):
+            if _consumed(dirs, record) and _exclusive(dirs["consumed"] / f"{record['id']}.wrapper",
+                                                      {"at": _iso(now), "cwd": record.get("cwd")}):
+                return record
     return None
 
 
@@ -2884,6 +3199,7 @@ def _release(dirs: dict, approval_id: str, why: str, org_alias: str) -> bool:
     return True
 
 
+@_serialize_use
 def release_for_retry(workspace, client, invocation: tuple[str, list[str]], org_alias, *,
                       window=WRAPPER_WINDOW, now=None, config=None, cwd=None) -> bool:
     """After the wrapper could not resolve the org (nothing ran), return the approval
@@ -2902,6 +3218,7 @@ def release_for_retry(workspace, client, invocation: tuple[str, list[str]], org_
 PARENT_WINDOW = 1800
 
 
+@_serialize_use
 def authorize_child(workspace, client, approval_id, child_words: list[str]) -> None:
     """The revert executor names the one wrapper command it will start for the
     approval its own run verified (once per verified run)."""
@@ -2937,6 +3254,7 @@ def _parent_state(workspace, client, approval_id, org_alias, invocation, *, wind
     return dirs, record
 
 
+@_serialize_use
 def approved_parent(workspace, client, approval_id, org_alias, invocation=None, *, window=PARENT_WINDOW,
                     now=None, config=None, cwd=None) -> dict | None:
     """For the wrapper the revert executor starts: the approval its parent verified in
@@ -2955,6 +3273,7 @@ def approved_parent(workspace, client, approval_id, org_alias, invocation=None, 
     return record
 
 
+@_serialize_use
 def release_child(workspace, client, approval_id, org_alias, invocation, *, window=PARENT_WINDOW, now=None,
                   config=None, cwd=None) -> bool:
     """The revert's child could not resolve the org (nothing ran): return the parent's
@@ -2972,40 +3291,68 @@ def release_child(workspace, client, approval_id, org_alias, invocation, *, wind
     return _release(dirs, approval_id, "the recovery child could not resolve the org", org_alias)
 
 
-def list_approvals(workspace, client) -> list[dict]:
-    dirs = _dirs(workspace, client)
+def list_approvals(workspace, client, problems: list | None = None) -> list[dict]:
+    """Every approval of this client. With `problems`, a file that is none is named there
+    and the others are listed; without it, it raises."""
+    dirs = _dirs(workspace, client, create=False)
+    slug = ws.slug_for(client)
     out = []
-    for _path, record in _granted(dirs):
+    for path, record in _granted(dirs, inventory=True, problems=problems):
+        # History includes approvals written before delegated identity fields existed.
+        if (record.get("schema") != SCHEMA or record.get("client") != slug or ws.foreign_owner(record, "client", slug)
+                or not _valid_id(record.get("id"), "apr-") or path.stem != record["id"]
+                or not _valid_id(record.get("request_id"), "req-") or not _valid_id(record.get("change"), "chg-")
+                or record.get("kind") not in KINDS or not isinstance(record.get("command"), str)
+                or not record["command"].strip() or _log_time(record.get("granted_at")) == float("-inf")
+                or _log_time(record.get("expires_at")) < _log_time(record["granted_at"])):
+            if problems is None:
+                raise ws.WorkspaceError(f"invalid approval file: {path.name}")
+            problems.append(f"invalid approval file: {path.name}")
+            continue
         out.append({**{k: record.get(k) for k in ("id", "request_id", "change", "kind", "command", "org_alias",
                                                   "org_kind", "granted_at", "expires_at", "approver")},
-                    "used": (dirs["consumed"] / str(record.get("id"))).is_file()})
+                    "used": _used(workspace, client, dirs, record)})
     return out
 
 
-def list_requests(workspace, client) -> list[dict]:
-    dirs = _dirs(workspace, client)
+def list_requests(workspace, client, problems: list | None = None) -> list[dict]:
+    """Every request of this client; `problems` as in list_approvals."""
+    dirs = _dirs(workspace, client, create=False)
     out = []
-    for path in sorted(dirs["requests"].glob("req-*.json")):
+    for path in _record_paths(dirs["requests"], "req-*.json"):
         try:
-            req = ws._read_json(path)
+            req = load_request(workspace, client, path.stem)
+            if not isinstance(req.get("command"), str) or not req["command"].strip():
+                raise ws.WorkspaceError(f"invalid request file: {path.name}")
         except ws.WorkspaceError:
+            if problems is None:
+                raise
+            problems.append(f"invalid request file: {path.name}")
             continue
         out.append({k: req.get(k) for k in ("id", "change", "kind", "command", "org_alias", "org_kind",
                                             "created_at")})
     return out
 
 
+def _cutoff(since: str) -> float:
+    try:
+        cutoff = ws._record_datetime(since)
+        if cutoff.utcoffset() is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
+        return cutoff.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        raise ws.WorkspaceError("--since needs a real ISO date or time") from None
+
+
 def _before(since: str | None, at) -> bool:
     """Compare instants. A date alone starts at midnight UTC, as in the log.
     Leave records with missing or unreadable timestamps visible for review.
     """
-    if not since or not at:
+    if since is None or not at:
         return False
+    cutoff = _cutoff(since)
     try:
-        cutoff = datetime.fromisoformat(since)
-        if cutoff.utcoffset() is None:
-            cutoff = cutoff.replace(tzinfo=timezone.utc)
-        return _epoch(at) < cutoff.timestamp()
+        return _epoch(at) < cutoff
     except (TypeError, ValueError, OverflowError, OSError):
         return False
 
@@ -3029,7 +3376,7 @@ def _log_time(at) -> float:
     caught, so a malformed or hostile value never crashes the sort."""
     try:
         return _epoch(at) if at else float("-inf")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):
         return float("-inf")
 
 
@@ -3066,12 +3413,13 @@ def _launch_verified(root: Path, config: dict, slug: str, record: dict) -> bool:
     if record.get("via") != "binding" or not delegation.delegated_tier2(config):
         return False
     try:
-        binding, _created, _expires = launch_mod._checked_binding(root, config, slug, record.get("binding_id"),
-                                                                   time.time())
+        binding, created, expires = launch_mod._checked_binding(root, config, slug, record.get("binding_id"),
+                                                                time.time())
     except (delegation.Refusal, TypeError, ValueError, KeyError, AttributeError, OSError):
         return False
     approver = {k: binding[k] for k in ("approver", "approver_uid", "approver_kind", "approver_model")}
-    return not (record.get("nonce") != binding["nonce"] or record.get("kind") != binding["approver_kind"]
+    return not (record.get("id") != binding["id"] or not created - SKEW <= _log_time(record.get("created_at")) <= expires
+               or record.get("nonce") != binding["nonce"] or record.get("kind") != binding["approver_kind"]
                or record.get("binding_created_at") != binding["created_at"]
                or record.get("binding_expires_at") != binding["expires_at"] or record.get("approver") != approver)
 
@@ -3111,8 +3459,11 @@ def approval_log(workspace, client, since: str | None = None) -> list[dict]:
     still names its kind and source, `problem` names the file and why, and
     the rest of the log (grants, denials, other launches, setup steps)
     renders normally around it."""
+    from . import launch
     root, config = ws.load_workspace(workspace)
     slug = ws.slug_for(client)
+    if since is not None:
+        _cutoff(since)
     rows = []
     for change in changes.list_changes(workspace, client):
         item = changes.get_change(workspace, client, change["id"])
@@ -3136,7 +3487,8 @@ def approval_log(workspace, client, since: str | None = None) -> list[dict]:
                     {"job_id": j.get("job_id"), "result": j.get("result"),
                      "linked": bool(event.get("validated_job")) and j.get("job_id") == event.get("validated_job")}
                     for j in jobs
-                    if j.get("target_org") == event.get("org_alias") and j["created_at"] >= event["created_at"]]
+                    if j.get("target_org") == event.get("org_alias")
+                    and _epoch(j["created_at"]) >= _epoch(event["created_at"])]
             elif event["kind"] == "approval_executed":
                 # R52 (F46): outcome and exit_status, for this kind only; every
                 # other kind's rows keep exactly their a15 keys and values.
@@ -3146,7 +3498,7 @@ def approval_log(workspace, client, since: str | None = None) -> list[dict]:
     dirs = _dirs(workspace, client, create=False)
     logged = {r.get("approval_id") for r in rows if r["kind"] == "approval_grant"}
     for path, record in _granted(dirs):
-        if not record.get("delegated") or record.get("id") in logged:
+        if not record.get("delegated") or not _valid_id(record.get("id"), "apr-") or record["id"] in logged:
             continue
         if _before(since, record.get("granted_at")):
             continue
@@ -3173,7 +3525,7 @@ def approval_log(workspace, client, since: str | None = None) -> list[dict]:
                      "approver": denial.get("approver"), "approver_uid": denial.get("approver_uid"),
                      "approver_kind": denial.get("approver_kind"), "approver_model": denial.get("approver_model"),
                      "delegated": True, "source": "decision file"})
-    for path in sorted(dirs["consumed"].glob("*.launch")):
+    for path in _record_paths(dirs["consumed"], "*.launch"):
         # Fix round 1, item 1: every step below reads content the launching
         # account (which, for a delegated AI launch, is the agent) wrote.
         # Nothing here may raise; a file that cannot be trusted enough to
@@ -3185,19 +3537,22 @@ def approval_log(workspace, client, since: str | None = None) -> list[dict]:
         kind = record.get("kind")
         if kind == "probe":
             continue
-        approval_id = record.get("id") if isinstance(record.get("id"), str) else None
-        if kind not in ("human", "ai"):
-            rows.append(_launch_problem_row(path, f"unrecognized launch kind {kind!r}", approval_id))
+        if (record.get("schema") != launch.LAUNCH_SCHEMA or record.get("client") != slug
+                or not isinstance(record.get("workspace"), str) or not launch.LAUNCH_ID.fullmatch(path.stem)
+                or record.get("id") != path.stem or kind not in ("human", "ai")
+                or record.get("via") not in ("binding", "presence")):
+            rows.append(_launch_problem_row(path, "invalid or misplaced launch record"))
             continue
         created_at = record.get("created_at")
-        if not isinstance(created_at, str) or not created_at:
-            rows.append(_launch_problem_row(path, f"missing or malformed created_at ({created_at!r})",
-                                            approval_id))
+        if _log_time(created_at) == float("-inf"):
+            rows.append(_launch_problem_row(path, "missing or malformed created_at", path.stem))
             continue
         if _before(since, created_at):
             continue
+        # The folder was renamed or moved since, or typed in another case; or the file is another workspace's.
+        here = record["workspace"] == str(root)
         approver = record.get("approver")
-        approver = approver if isinstance(approver, dict) else {}
+        approver = approver if here and isinstance(approver, dict) else {}
         rows.append({"change": None, "created_at": created_at, "kind": "launch",
                      "request_id": None, "approval_id": record.get("id"), "command": None,
                      "approver": approver.get("approver"), "approver_uid": approver.get("approver_uid"),
@@ -3209,9 +3564,11 @@ def approval_log(workspace, client, since: str | None = None) -> list[dict]:
                      "delegated": record.get("via") == "binding", "via": record.get("via"),
                      # R53: agent-written evidence; verified only for a binding launch whose
                      # binding still checks out and whose fields still agree with it.
-                     "verified": _launch_verified(root, config, slug, record),
-                     "reason_class": None, "source": "launch record", "problem": None})
-    for step in delegation.setup_steps(root):
+                     "verified": here and _launch_verified(root, config, slug, record),
+                     "reason_class": None, "source": "launch record",
+                     "problem": None if here else f"{path.name}: recorded when the workspace had another path; "
+                                                  "the file names the account"})
+    for step in delegation.setup_steps(root, slug):
         if _before(since, step.get("at")):
             continue
         rows.append({"change": None, "created_at": step.get("at"), "kind": "setup", "request_id": None,
@@ -3273,12 +3630,12 @@ def decision(workspace, client, request_id, *, now=None, config=None) -> tuple[s
     for path, record in _granted(dirs):
         if record.get("request_id") != request_id:
             continue
-        used = (dirs["consumed"] / str(record.get("id"))).is_file()
         problem = _problem(record, path, config, slug, now)
+        if problem and problem != "approval expired":
+            continue
+        used = _used(workspace, client, dirs, record)
         if problem == "approval expired" and not used:
             expired = True
-            continue
-        if problem and not (used and problem == "approval expired"):
             continue
         return "granted", {"approval_id": record["id"], "expires_at": record["expires_at"], "used": used,
                            "approver": record.get("approver"), "approver_kind": record.get("approver_kind")}

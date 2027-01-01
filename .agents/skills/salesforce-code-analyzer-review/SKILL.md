@@ -15,10 +15,11 @@ given or the current documentation. field-reported = seen in real client work.
 
 ## Run it
 
-With Torque, run `torque check metadata PATH --changed-from dry-run.json`: it runs the
-analyzer on the changed flow, Apex and component files with the right selectors, merges
-its findings with Torque's own and says when the analyzer did not run. Without it, one
-command:
+With Torque, save the dry-run JSON as `dry-run.json` first. Run
+`torque check metadata PATH --changed-from dry-run.json`. It looks for local files for
+components reported as Created, Changed or Failed. It tries the analyzer on eligible flow,
+Apex and component files, merges findings and says when the analyzer did not run.
+To run the analyzer directly, use this command.
 
 ```sh
 sf code-analyzer run --workspace . --target PATH_TO_CHANGED_FILES --rule-selector Recommended --rule-selector flow --output-file analyzer.json
@@ -42,7 +43,9 @@ sf code-analyzer run --workspace . --target PATH_TO_CHANGED_FILES --rule-selecto
    the command through a filter: an exit code alone is not proof of a clean run, and a pipe
    hides a failure (field-reported). `--severity-threshold 2` makes the command fail on a
    finding of severity 2 or worse.
-5. **Keep the result file** with the change record.
+5. **Keep the result file** with the change record. Torque removes its temporary analyzer
+   file. Save Torque's output with `--json` for the combined report or run the analyzer
+   directly to keep its own report.
 
 ## Read the result
 
@@ -65,8 +68,8 @@ A clean scan says nothing about these; check them another way:
 
 | Not covered | Check |
 | --- | --- |
-| Descriptions and help text on fields, objects, validation rules and permission sets | `torque check metadata`: `[check: doc.description-missing, doc.help-text-missing, doc.too-long]`; `salesforce-build/references/documentation-and-naming.md` |
-| Field access shipped with a new field | `torque check metadata`: `[check: access.field-without-grant]`; `salesforce-build/references/access-and-sharing.md` |
+| Descriptions on custom fields, custom objects, validation rules and permission sets. Help text on custom fields users fill in | `torque check metadata`: `[check: doc.description-missing, doc.help-text-missing, doc.too-long]`. Length checks cover custom fields, validation rules and permission sets. See `salesforce-build/references/documentation-and-naming.md` |
+| Field access shipped with a new custom field that takes field-level security | `torque check metadata`: `[check: access.field-without-grant]`; `salesforce-build/references/access-and-sharing.md` |
 | A Lightning page that is deployed but not activated or assigned | `salesforce-build/references/pages-and-reports.md` |
 | A managed-package component in the change; a profile edit | Read the manifest |
 | Whether a deployment, an access model or a user's task works | Tests and a run as the intended user |

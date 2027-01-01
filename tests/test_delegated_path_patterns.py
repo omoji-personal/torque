@@ -55,6 +55,24 @@ def test_above_the_working_folder_two_names_are_looked_up_and_nothing_is_opened(
     assert [p for p in opened if not p.startswith(str(cwd))] == []
 
 
+def test_the_check_for_other_engagements_stats_only_documented_paths(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    cwd = root / "clients/acme/cases/ax-01"
+    cwd.mkdir(parents=True)
+    (root / "workspace.json").write_text("{}", encoding="utf-8")
+    (cwd / "flow.xml").write_text("x", encoding="utf-8")
+    seen, opened = set(), set()
+    monkeypatch.setattr(os.path, "samefile", lambda a, b, f=os.path.samefile: (seen.update((str(a), str(b))), f(a, b))[1])
+    for name in ("listdir", "scandir"):
+        monkeypatch.setattr(os, name, lambda path=".", f=getattr(os, name): (opened.add(str(path)), f(path))[1])
+    argv = ["sf", "project", "deploy", "start", "-d", "flow.xml", "--target-org", "acme-dev"]
+    assert approval.payload_root_problems(argv, cwd, owner=root / "clients/acme") == []
+    reads, _ = approval.delegated_path_patterns("acme", "clients/acme/cases/ax-01")
+    inside = {Path(p).relative_to(root).as_posix() for p in seen if p.startswith(str(root) + os.sep)}
+    assert "initiatives" in inside and [p for p in inside if not matches(p, reads)] == []
+    assert [p for p in opened if not p.startswith(str(cwd))] == []
+
+
 def test_a_working_folder_at_the_workspace_root_has_no_parents():
     reads, _ = approval.delegated_path_patterns("acme", "project")
     assert reads.count("project") == 1 and "." not in reads and "" not in reads

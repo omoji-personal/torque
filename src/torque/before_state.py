@@ -169,10 +169,12 @@ def path_limit_problem(source_dir: Path, target: Path, limited: bool | None = No
         limited = os.name == "nt" and not _long_paths_enabled()
     if not limited:
         return ""
-    base = len(str(target)) + 1
-    worst = max((base + len(str(path.relative_to(source_dir)))
-                 - (_WINDOWS_FOLDER_LIMIT if path.is_dir() else _WINDOWS_FILE_LIMIT)
-                 for path in source_dir.rglob("*")), default=0)
+    base = ws.windows_length(target) + 1
+    worst = base - 1 - _WINDOWS_FOLDER_LIMIT
+    for parent, dirs, files in _walk(source_dir):
+        for names, limit in ((dirs, _WINDOWS_FOLDER_LIMIT), (files, _WINDOWS_FILE_LIMIT)):
+            for name in names:
+                worst = max(worst, base + ws.windows_length((parent / name).relative_to(source_dir)) - limit)
     if worst <= 0:
         return ""
     return (f"the before-state would pass Windows' path limit by {worst} character(s): its files go under "
@@ -189,17 +191,23 @@ def _store(workspace, client, change_id, source_dir: Path, job: str | None, how:
     if problem:
         raise ws.WorkspaceError(problem)
     evidence.mkdir(mode=0o700, exist_ok=True)
-    shutil.copytree(source_dir, target, symlinks=True, copy_function=ws.copy_private)
-    files = []
-    for path in sorted(target.rglob("*")):
-        if path.is_symlink():
-            shutil.rmtree(target)
-            raise ws.WorkspaceError(f"a before-state must not contain links: {path.relative_to(target)}")
-        if path.is_file():
-            files.append({"path": path.relative_to(root).as_posix(), "sha256": _file_sha(path)})
-    if not files:
-        shutil.rmtree(target)
-        raise ws.WorkspaceError("the before-state has no files")
+    # Give only a complete, inventoried copy its final name. Keep the staging
+    # name shorter than the destination for the Windows path limit above.
+    pending = evidence / (".copy-" + uuid4().hex)
+    pending.mkdir(mode=0o700)
+    try:
+        shutil.copytree(source_dir, pending, symlinks=True, copy_function=ws.copy_private,
+                        ignore=_reject_links, dirs_exist_ok=True)
+        files = []
+        for path in sorted(_files(pending), key=lambda p: p.relative_to(pending).as_posix()):
+            name = target / path.relative_to(pending)
+            files.append({"path": name.relative_to(root).as_posix(), "sha256": _file_sha(path)})
+        if not files:
+            raise ws.WorkspaceError("the before-state has no files")
+        pending.rename(target)
+    finally:
+        if pending.exists():
+            shutil.rmtree(pending)
     event = changes._append(root, record, {"kind": changes.BEFORE_STATE_KIND, "summary": f"before-state by {how}",
                                            "basis": "torque_before_state",
                                            "path": target.relative_to(root).as_posix(),
@@ -220,15 +228,32 @@ def _export_records(path: Path, sobject: str | None) -> list[dict]:
     records: list[dict] = []
     if path.suffix.lower() == ".json":
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
+            data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=ws._unique_json_object)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise ws.WorkspaceError(f"cannot read JSON export {path.name}") from exc
+        record_list = bool(sobject)
         if isinstance(data, dict):
-            result = data.get("result")
-            data = (result.get("records") if isinstance(result, dict) else None) or data.get("records") or []
+            result = data.get("result", data)
+            if "records" not in data and not (isinstance(result, dict) and "records" in result):
+                if "status" in data and ("result" in data or "message" in data):
+                    raise ws.WorkspaceError(f"JSON answer has no record list in {path.name}")
+                return []  # Other JSON files in a retrieve are not record exports.
+            status = data.get("status", 0)
+            if (type(status) is not int or status != 0 or not isinstance(result, dict)
+                    or (result is not data and "records" in data) or not isinstance(result.get("records"), list)
+                    or result.get("done", True) is not True
+                    or ("totalSize" in result and (type(result["totalSize"]) is not int
+                                                  or result["totalSize"] != len(result["records"])))):
+                raise ws.WorkspaceError(f"incomplete or conflicting JSON export {path.name}")
+            data = result["records"]
+            record_list = True
         for row in data if isinstance(data, list) else []:
             if not isinstance(row, dict):
+                if record_list:
+                    raise ws.WorkspaceError(f"invalid record in JSON export {path.name}")
                 continue
+            if "Id" in row and "id" in row and row["Id"] != row["id"]:
+                raise ws.WorkspaceError(f"conflicting record IDs in JSON export {path.name}")
             kind = (row.get("attributes") or {}).get("type") if isinstance(row.get("attributes"), dict) else None
             kind = kind or sobject
             record_id = row.get("Id") or row.get("id")
@@ -238,29 +263,73 @@ def _export_records(path: Path, sobject: str | None) -> list[dict]:
         import csv
         try:
             with path.open(newline="", encoding="utf-8-sig") as handle:
-                for row in csv.DictReader(handle):
+                reader = csv.DictReader(handle, strict=True)
+                fields = [name.casefold() for name in reader.fieldnames or []]
+                if not fields or len(set(fields)) != len(fields) or any(not name.strip() for name in fields):
+                    raise ws.WorkspaceError(f"invalid or duplicate CSV columns in {path.name}")
+                for row in reader:
+                    if None in row or None in row.values():
+                        raise ws.WorkspaceError(f"wrong number of CSV fields in {path.name} at line {reader.line_num}")
                     record_id = row.get("Id") or row.get("ID") or row.get("id")
                     if record_id:
                         records.append({"type": sobject, "id": record_id, "fields": dict(row)})
-        except (OSError, UnicodeError, csv.Error):
-            return []
+        except (OSError, UnicodeError, csv.Error) as exc:
+            raise ws.WorkspaceError(f"cannot read CSV export {path.name}") from exc
     return records
 
 
 def _save_record(target: Path, record: dict) -> None:
-    text = json.dumps(record, indent=2)
+    # Python 3.14 reads and writes deeper JSON than older versions can read back.
+    level, depth = [record], 0
+    while level := [child for item in level if isinstance(item, (dict, list))
+                    for child in (item.values() if isinstance(item, dict) else item)]:
+        depth += 1
+        if depth > 512:
+            raise ws.WorkspaceError("record cannot be saved as JSON: nested too deeply")
     try:
-        with target.open("x", encoding="utf-8") as stream:
+        text = json.dumps(record, indent=2, allow_nan=False)
+    except (ValueError, RecursionError) as exc:
+        raise ws.WorkspaceError("record cannot be saved as JSON") from exc
+    try:
+        with target.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
     except FileExistsError as exc:
-        if target.is_symlink() or target.read_bytes() != text.replace("\n", os.linesep).encode("utf-8"):
+        if (target.is_symlink()
+                or target.read_bytes().removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n") != text.encode("utf-8")):
             raise ws.WorkspaceError(f"two records would use the same file: {target.name}") from exc
+
+
+def _reject_links(directory, names):
+    # copytree(symlinks=True) still descends into Windows junctions, and copying
+    # even a regular symlink can require privileges. Check before the copy.
+    parent = Path(directory)
+    for name in names:
+        if ws.is_link(parent / name):
+            raise ws.WorkspaceError(f"a before-state must not contain links: {name}")
+    return set()
+
+
+def _walk(folder: Path):
+    """Walk the entire private copy without following links or skipping unreadable folders."""
+    def unreadable(exc):
+        raise exc
+
+    for parent, dirs, files in os.walk(folder, onerror=unreadable):
+        _reject_links(parent, dirs + files)
+        yield Path(parent), dirs, files
+
+
+def _files(folder: Path):
+    for parent, _, files in _walk(folder):
+        for name in files:
+            yield parent / name
 
 
 def _normalize_exports(folder: Path, sobject: str | None) -> None:
     """Write each exported record as records/Object__Id.json, the form coverage reads,
     next to the original export files."""
-    exports = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in (".json", ".csv")
+    # Finish checking the whole tree, including records/, before writing there.
+    exports = [p for p in _files(folder) if p.suffix.lower() in (".json", ".csv")
                and "records" not in p.relative_to(folder).parts[:1]]
     for export in exports:
         for record in _export_records(export, sobject):
@@ -278,22 +347,32 @@ def import_before_state(workspace, client, change_id, source, sobject: str | Non
     export needs `sobject`). The org it came from is not verified."""
     ws.require_writable(workspace)
     source = Path(source).expanduser().absolute()
-    if source.is_symlink() or not (source.is_dir() or source.is_file()):
+    if ws.is_link(source) or not (source.is_dir() or source.is_file()):
         raise ws.WorkspaceError(f"before-state must be a folder or a file (not a link): {source}")
     folder, _, _ = ws.load_client(workspace, client)
-    clients = folder.parent
     resolved = source.resolve()
-    if (clients == resolved or clients in resolved.parents) and not (folder == resolved or folder in resolved.parents):
-        raise ws.WorkspaceError("the before-state belongs to a different client")
+    root = folder.parent.parent
+    containers = (root, *root.parents, *(root / name for name in ws.ENGAGEMENT_FOLDERS))
+    if ws.foreign_engagement(folder, resolved) or (
+            resolved.is_dir() and any(p.exists() and resolved.samefile(p) for p in containers)):
+        raise ws.WorkspaceError("the before-state may include a different client or initiative")
     if sobject is not None and not sobject.replace("_", "").isalnum():
         raise ws.WorkspaceError(f"not an object name: {sobject!r}")
+
+    def check_directory(directory, names):
+        # copytree calls this before entering each folder, including nested workspaces.
+        path = Path(directory)
+        if path.name.casefold() in ws.ENGAGEMENT_FOLDERS and (path.parent / ws.CONFIG).is_file():
+            raise ws.WorkspaceError("the before-state may include a different client or initiative")
+        return _reject_links(path, names)
+
     with tempfile.TemporaryDirectory(prefix="torque-before-") as tmp:
         staging = Path(tmp) / "import"
         if resolved.is_file():
             staging.mkdir()
             shutil.copyfile(resolved, staging / resolved.name)
         else:
-            shutil.copytree(resolved, staging, symlinks=True)
+            shutil.copytree(resolved, staging, symlinks=True, ignore=check_directory)
         _normalize_exports(staging, sobject)
         return _store(workspace, client, change_id, staging, None, "import")
 
@@ -304,12 +383,13 @@ def _sf_json(run, cmd: list[str], timeout: int) -> dict:
         from jsc_common.tools import run
     try:
         done = run(cmd, capture_output=True, text=True, timeout=timeout)
-        data = json.loads(done.stdout or "{}")
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise ws.WorkspaceError(f"{' '.join(cmd[:4])} failed; no before-state recorded ({exc})") from exc
-    if done.returncode != 0 or not isinstance(data, dict) or data.get("status") != 0:
-        message = str(data.get("message") if isinstance(data, dict) else "") or (done.stderr or "")
-        raise ws.WorkspaceError(f"{' '.join(cmd[:4])} failed; no before-state recorded: {message[:300]}")
+        data = json.loads(done.stdout or "{}", object_pairs_hook=ws._unique_json_object)
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
+        raise ws.WorkspaceError(f"{' '.join(cmd[:4])} failed, no before-state recorded ({type(exc).__name__})") from exc
+    if (done.returncode != 0 or not isinstance(data, dict)
+            or type(data.get("status")) is not int or data["status"] != 0):
+        raise ws.WorkspaceError(f"{' '.join(cmd[:4])} failed or returned invalid status "
+                                f"(exit {done.returncode}), no before-state recorded")
     return data
 
 
@@ -326,9 +406,17 @@ def capture_metadata(workspace, client, change_id, org, components: list[str], r
             cmd += ["--metadata", component]
         data = _sf_json(run, cmd, 600)
         result = data.get("result") if isinstance(data.get("result"), dict) else {}
+        # Retain the compact job-ID response. Never contradict an explicit
+        # completion flag or use files from a failed or unfinished retrieve.
+        job = result.get("id")
+        if (result.get("done", True) is not True or result.get("success", True) is not True
+                or result.get("status", "Succeeded") != "Succeeded"
+                or not ((isinstance(job, str) and job.strip()) or
+                        (result.get("done") is True and result.get("success") is True))):
+            raise ws.WorkspaceError("retrieve did not confirm success, no before-state recorded")
         for archive in Path(tmp).glob("*.zip"):
             archive.unlink()
-        return _store(workspace, client, change_id, Path(tmp), result.get("id"), "retrieve", org, org_id_18)
+        return _store(workspace, client, change_id, Path(tmp), job, "retrieve", org, org_id_18)
 
 
 def _record_file(sobject: str, record_id: str) -> str:
@@ -352,6 +440,10 @@ def capture_records(workspace, client, change_id, org, records: list[str], run=N
                                   "--target-org", org, "--json"], 120)
             record = data.get("result")
             found = record.get("Id") if isinstance(record, dict) else None
+            attributes = record.get("attributes", {}) if isinstance(record, dict) else {}
+            kind = attributes.get("type", sobject) if isinstance(attributes, dict) else None
+            if not isinstance(kind, str) or kind.casefold() != sobject.casefold():
+                raise ws.WorkspaceError("the record has the wrong object type. No backup was saved.")
             if not isinstance(found, str) or (found != record_id and not (
                     {len(found), len(record_id)} == {15, 18} and found[:15] == record_id[:15])):
                 raise ws.WorkspaceError(f"the answer did not contain the requested record {item}. No backup was saved.")
@@ -366,14 +458,19 @@ def _manifest_components(path: Path) -> list[str]:
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             raise ws.WorkspaceError(f"manifest is too large to read: {path}")
         tree = ET.fromstring(path.read_bytes())
-    except (OSError, ET.ParseError, ValueError) as exc:
+    except (OSError, ET.ParseError, ValueError, LookupError) as exc:
         raise ws.WorkspaceError(f"cannot read manifest {path}") from exc
+    if tree.tag not in ("Package", "{http://soap.sforce.com/2006/04/metadata}Package"):
+        raise ws.WorkspaceError(f"expected a Package manifest: {path}")
     out = []
-    for types in tree.iter():
+    for types in tree:
         if types.tag.split("}")[-1] != "types":
             continue
-        name = next((c.text or "" for c in types if c.tag.split("}")[-1] == "name"), "")
-        out += [f"{name}:{m.text or ''}" for m in types if m.tag.split("}")[-1] == "members"]
+        names = [(c.text or "").strip() for c in types if c.tag.split("}")[-1] == "name"]
+        members = [(m.text or "").strip() for m in types if m.tag.split("}")[-1] == "members"]
+        if len(names) != 1 or not names[0] or not members or not all(members):
+            raise ws.WorkspaceError(f"missing or ambiguous type or member in manifest {path}")
+        out += [f"{names[0]}:{member}" for member in members]
     return out
 
 
@@ -397,8 +494,12 @@ def _source_components(root: Path, cwd: Path | None = None) -> list[str]:
     if root.is_file():
         return [component(root)]
     out, seen = [], 0
-    for folder, _dirs, files in os.walk(root):
-        for name in files:
+    def unreadable(exc):
+        raise ws.WorkspaceError(f"cannot read source folder {exc.filename or root}") from exc
+
+    for folder, dirs, files in os.walk(root, onerror=unreadable):
+        dirs[:] = sorted(d for d in dirs if not ws.is_link(Path(folder, d)))
+        for name in sorted(files):
             seen += 1
             if seen > DEPLOY_WALK_CAP:
                 raise ws.WorkspaceError(f"{root} holds more than {DEPLOY_WALK_CAP} files; deploy a narrower folder")
@@ -506,7 +607,12 @@ def load_before_state(workspace, client, change_id, event_id, verify: bool = Tru
         root = Path(item["change_root"])
         if not event["files"] or _digest(event["files"]) != event["sha256"]:
             raise ws.WorkspaceError("the before-state file list changed or is empty")
+        folder = changes._evidence_path(event["path"])
+        if len(folder.parts) < 2:
+            raise ws.WorkspaceError("invalid before-state folder")
         for entry in event["files"]:
+            if folder not in changes._evidence_path(entry["path"]).parents:
+                raise ws.WorkspaceError("the before-state folder does not match its files")
             path = ws._inside(root, root / entry["path"])
             if not path.is_file() or _file_sha(path) != entry["sha256"]:
                 raise ws.WorkspaceError(f"the before-state file {entry['path']} changed or is missing")

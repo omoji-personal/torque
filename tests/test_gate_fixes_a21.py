@@ -528,11 +528,12 @@ def test_a_rest_request_the_shell_fills_in_is_not_a_schema_read(w, command):
      [("read", "acme-prod", None), ("unverifiable", "acme-prod", None)], "ask"),
     ("export X=1; sf sobject describe -s Account -o acme-prod",
      [("local", None, None), ("read", "acme-prod", None), ("unverifiable", "acme-prod", None)], "ask"),
-    ("X=1 sf data delete record -s Account -i 001 -o acme-prod", [("unverifiable", "acme-prod", None)], "ask"),
+    ("X=1 sf data delete record -s Account -i 001 -o acme-prod",
+     [("org_write", "acme-prod", None), ("unverifiable", "acme-prod", None)], "deny"),
 ])
 def test_a_variable_keeps_the_route_and_its_data_class(w, command, kinds, action):
-    # The consultant is asked because of the variable; the consent's classes and the
-    # approval a write needs still apply.
+    # The consultant is asked because of the variable; the consent's classes still apply. A write
+    # is refused: its approval names the plain command, and a yes to the question is no approval.
     assert B(command) == kinds
     decision = run(w, command)
     assert decision.action == action, decision.reason
@@ -1772,7 +1773,10 @@ def test_a_variable_the_next_commands_read_is_asked_about_without_export(w, monk
     assert "read" in kinds and "unverifiable" in kinds, (command, kinds)
     assert run(w, command, "dontAsk").action == "deny"
     write = setter + UPDATE + ' "Name=x"'
-    assert "org_write" not in KINDS(write) and "unverifiable" in KINDS(write), (write, KINDS(write))
+    # the write stays a write beside the question, so a yes at the prompt cannot stand for its approval
+    assert "org_write" in KINDS(write) and "unverifiable" in KINDS(write), (write, KINDS(write))
+    for mode in (None, "bypassPermissions"):
+        assert run(w, write, mode).action == "deny", (write, mode)
 
 
 def test_a_loop_variable_and_an_ordinary_variable_are_as_before(w, monkeypatch):

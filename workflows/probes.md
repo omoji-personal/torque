@@ -1,6 +1,6 @@
 # /probes
 
-Generate editable Apex test drafts (null and empty inputs for each public method) from class files, then turn them into real tests. Use it when Apex needs edge-case tests written quickly.
+Generate editable Apex test drafts from class files, then turn them into real tests. Torque drafts calls for supported public and global methods and tries empty collections where they apply. Use it when Apex needs edge-case tests written quickly.
 
 **Interface:** Native CLI with conversational interpretation. A slash command is an assistant instruction, not a separate shell executable.
 
@@ -18,7 +18,9 @@ choose an explicit private output directory so generated files do not unexpected
 appear alongside the input source. `torque probes --help` gives the generator contract:
 which classes and methods it drafts, what each case holds, how regeneration, `--force` and
 the API version work, and how QA reports generation. Use `--force` only when you explicitly
-intend to replace generated files.
+intend to replace generated files. Directory runs also find `.CLS` files.
+Use separate output folders for classes that would produce the same draft or
+if a draft would replace a production class.
 
 Replace each `DRAFT` assertion with an explicit expected value, state or exception, and
 review the cases left in comments rather than guessing those calls. Review client

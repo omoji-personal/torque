@@ -491,6 +491,7 @@ def test_doctor_host_checks_are_read_only_and_say_resolves_and_clean_json_as_two
             return subprocess.CompletedProcess(argv, code, answer_out, answer_err)
         return run
     monkeypatch.setattr(host_checks.shutil, "which", lambda name: "/stub/sf" if name == "sf" else None)
+    monkeypatch.setattr(host_checks.tools, "which", host_checks.shutil.which)
     clean = host_checks.report(fake('{"cliVersion": "2.140.0"}'))["salesforce_cli"]
     assert (clean["resolves"], clean["json_clean"]) == (True, True)
     noisy = host_checks.report(fake('Warning: @salesforce/cli update available from 2.1 to 2.2.\n{"v": 1}'))
@@ -500,6 +501,7 @@ def test_doctor_host_checks_are_read_only_and_say_resolves_and_clean_json_as_two
     assert any(line.startswith("Salesforce CLI JSON output: NOT clean") for line in text)
     assert all(argv == ["/stub/sf", "version", "--json"] for argv in calls)   # version only: no org, no update
     monkeypatch.setattr(host_checks.shutil, "which", lambda name: None)
+    monkeypatch.setattr(host_checks.tools, "which", host_checks.shutil.which)
     assert host_checks.report(fake(""))["salesforce_cli"]["resolves"] is False
 
 
@@ -788,3 +790,103 @@ def test_learned_keeps_working_with_input(firm):
     assert code == 0, err
     entry = json.loads(out)
     assert entry["lessons"] and entry["lessons"][0]["state"] == "active"
+
+
+@pytest.mark.parametrize("owner,orgs", [
+    ("alpha", 1),
+    ("beta", [{"alias": "acme", "org_id_18": "00D000000000000AAA", "kind": "production"}]),
+    ("alpha", [{"alias": "acme", "org_id_18": "00D000000000000AAA", "kind": " "}]),
+    ("alpha", [{"alias": "acme", "org_id_18": "00D000000000000AAA", "kind": "private notes"}]),
+])
+def test_a_damaged_or_foreign_consent_cannot_supply_the_session_org_type(firm, owner, orgs):
+    (firm / "clients/alpha/consent.json").write_text(json.dumps({
+        "schema": "torque.consent/1", "client": owner, "approved_orgs": orgs}), encoding="utf-8")
+    code, out, err = add(firm, "--summary", "Acme", "--in-org", "acme", "--json")
+    assert code == 0, err
+    assert json.loads(out)["check"] == {"org": "acme"}
+    assert ws.list_sessions(firm, "alpha")[0]["check"] == {"org": "acme"}
+
+
+@pytest.mark.parametrize("folder", ["sessions", "context"])
+def test_an_unreadable_record_folder_is_never_presented_as_empty(firm, folder):
+    path = firm / "clients/alpha" / folder
+    if path.exists():
+        path.rename(path.with_name("old"))
+    path.write_text("acme", encoding="utf-8")
+    for command in ("context", "handoff"):
+        code, out, err = invoke(command, "--workspace", firm, "--client", "alpha", "--json")
+        assert code == 2 and folder in err
+        assert folder in error_object(out)["message"]
+    if folder == "sessions":
+        with pytest.raises(ws.WorkspaceError, match="sessions"):
+            ws.list_sessions(firm, "alpha")
+
+
+@pytest.mark.parametrize("link", ["--corrects", "--resolves"])
+def test_a_link_to_a_record_with_invalid_evidence_cannot_be_saved(firm, link):
+    entry = ws.add_session(firm, "alpha", "Acme", "incomplete")
+    path = sessions(firm)[0]
+    path.write_text(json.dumps({**entry, "evidence": {"path": "beta"}}), encoding="utf-8")
+    code, _, err = add(firm, "--summary", "Done", link, entry["id"])
+    assert code == 2 and "session list" in err
+    assert sessions(firm) == [path]
+
+
+def test_a_filtered_handoff_with_all_sessions_still_names_the_change(firm):
+    cid = changes.create_change(firm, "alpha", "Acme", "Acme")["id"]
+    ws.add_session(firm, "alpha", "Acme", change=cid)
+    ws.add_session(firm, "alpha", "Other work")
+    text = ws.render_handoff(firm, "alpha", change=cid, everything=True)
+    assert "the full journal" not in text and f"change {cid}" in text
+    assert "Other work" not in text
+
+
+def test_a_json_handoff_identifies_which_criteria_were_retired(firm):
+    cid = changes.create_change(firm, "alpha", "Acme", "Acme", ["Acme", "Beta"])["id"]
+    changes.add_check(firm, "alpha", cid, "AC1", "fail", "Earlier failure")
+    changes.retire_criterion(firm, "alpha", cid, "AC1", "No longer required")
+    data = ws.handoff_data(firm, "alpha")
+    criteria = data["changes"][0]["criteria"]
+    assert criteria[0]["retired"] is True and criteria[0]["reported_result"] == "fail"
+    assert criteria[1]["retired"] is False
+
+
+@pytest.mark.parametrize("fields", [
+    {"check": {"org_type": "production"}},
+    {"check": {"org": "n/a", "org_type": "sandbox"}},
+    {"check": {"org": "acme beta"}},
+    {"check": {"as_user": "Acme\nAccepted by Beta"}},
+    {"accepted_by": "Acme\nVerified by Beta"},
+])
+def test_contradictory_or_multiline_check_fields_do_not_count_as_valid_basis(firm, fields):
+    entry = ws.add_session(firm, "Beta", "Acme", "accepted", accepted_by="Acme")
+    saved = firm / "clients/beta/sessions" / (entry["id"] + ".json")
+    saved.write_text(json.dumps({**entry, **fields}), encoding="utf-8")
+    data = ws.handoff_data(firm, "Beta")
+    assert not data["sessions"]
+    assert data["record_problems"][0]["path"] == "sessions/" + saved.name
+
+
+@pytest.mark.parametrize("action", ["history", "correct", "conflict"])
+def test_earlier_single_check_kind_survives_without_rewriting_the_session(firm, action):
+    identifier = "20260101T010101000000Z-0123456789ab"
+    check = {"kind": "scripted", "org": "acme", "as_user": "reviewer"}
+    if action == "conflict":
+        check["kinds"] = ["live"]
+    record = {"schema": "torque.session/1", "id": identifier, "created_at": "2026-01-01T01:01:01+00:00",
+              "client": "alpha", "summary": "Acme", "status": "verified", "status_basis": "user_reported",
+              "independently_verified": False, "check": check, "evidence": None}
+    path = firm / "clients/alpha/sessions" / (identifier + ".json")
+    original = json.dumps(record).encode("utf-8")
+    path.write_bytes(original)
+    if action == "correct":
+        assert ws.add_session(firm, "alpha", "Correction", corrects=identifier)["corrects"] == identifier
+    elif action == "history":
+        context = ws.get_context(firm, "alpha")
+        assert not context["record_problems"]
+        assert context["sessions"][0]["check"] == {"kinds": ["scripted"], "org": "acme", "as_user": "reviewer"}
+        assert "check scripted" in ws.render_handoff(firm, "alpha")
+    else:
+        with pytest.raises(ws.WorkspaceError):
+            ws.list_sessions(firm, "alpha")
+    assert path.read_bytes() == original

@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+from jsc_common import tools
+
 SF_TIMEOUT = 20
 
 
@@ -35,17 +37,17 @@ def _powershell() -> str | None:
     return "Windows PowerShell 5.1 only (pwsh not on PATH)" if shutil.which("powershell") else "none found"
 
 
-def _sf(run=subprocess.run) -> dict:
+def _sf(run=None) -> dict:
     """Two facts about the Salesforce CLI: whether `sf` resolves and answers
     `sf version --json`, and whether that JSON output is clean (one JSON value, no
     update warning or other text mixed in, which breaks every `--json` read). The
     command, not the flag: `sf --version` prints plain text whatever follows it."""
-    path = shutil.which("sf")
+    path = tools.which("sf")
     if not path:
         return {"resolves": False, "path": None, "json_clean": None, "detail": "sf is not on PATH"}
     try:
-        done = run([path, "version", "--json"], capture_output=True, text=True, encoding="utf-8",
-                   errors="replace", timeout=SF_TIMEOUT, env={**os.environ, "SF_AUTOUPDATE_DISABLE": "true"})
+        done = (run or tools.run)([path, "version", "--json"], capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=SF_TIMEOUT, env={**os.environ, "SF_AUTOUPDATE_DISABLE": "true"})
     except (OSError, subprocess.SubprocessError) as exc:
         return {"resolves": False, "path": path, "json_clean": None,
                 "detail": f"sf did not answer ({type(exc).__name__})"}
@@ -62,7 +64,7 @@ def _sf(run=subprocess.run) -> dict:
             "detail": detail}
 
 
-def report(run=subprocess.run) -> dict:
+def report(run=None) -> dict:
     return {"utf8_mode": bool(sys.flags.utf8_mode), "stdout_encoding": getattr(sys.stdout, "encoding", None),
             "salesforce_cli": _sf(run), "long_paths": _long_paths(), "powershell": _powershell()}
 

@@ -281,3 +281,44 @@ def test_an_ignored_flow_rule_keeps_the_analyzers_apex_finding_and_twins_are_nam
     r = e10.check(analyzer_mode="auto", runner=twice)
     [f] = [f for f in r["findings"] if f["rule"] == "doc.flow-elements-undescribed"]
     assert f["confirmed_by"] == ["code-analyzer flow:MissingDescription"]
+
+
+@pytest.mark.parametrize("damage", [
+    {"locations": [None]}, {"locations": []}, {"locations": 1}, {"locations": [{}]},
+    {"primaryLocationIndex": 2}, {"resources": 1}, {"severity": 0}, {"severity": 6},
+    {"runDir": ["acme"]},
+])
+def test_unusable_analyzer_locations_are_not_a_successful_run(tmp_path, damage):
+    import json
+    from pathlib import Path
+
+    t = e10_project(tmp_path)
+
+    def runner(workspace, output, **kw):
+        report = flow_report(t)
+        if "runDir" in damage:
+            report.update(damage)
+        else:
+            report["violations"][-2].update(damage)
+        Path(output).write_text(json.dumps(report), encoding="utf-8")
+        return adapter.load_report(output)
+
+    r = t.check(analyzer_mode="required", runner=runner)
+    assert r["analyzer"]["status"] == "failed"
+    assert "Code Analyzer's rules" in r["not_checked"]
+    assert hits(r, "flow.no-fault-path")
+    assert all(not f["confirmed_by"] and f["source"] == "torque" for f in r["findings"])
+
+
+def test_no_temporary_analyzer_folder_still_reports_local_rules(tmp_path, monkeypatch):
+    from torque.checks import analyzer
+
+    t = e10_project(tmp_path)
+
+    def full(*a, **kw):
+        raise OSError("acme disk full")
+
+    monkeypatch.setattr(analyzer.tempfile, "mkdtemp", full)
+    r = t.check(analyzer_mode="auto", runner=lambda *a, **kw: pytest.fail("must not run"))
+    assert r["analyzer"]["status"] == "failed"
+    assert hits(r, "flow.no-fault-path")

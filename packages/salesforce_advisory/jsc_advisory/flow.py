@@ -5,6 +5,11 @@ from __future__ import annotations
 from .sf import SfClient, Unknown, records, require_api_name, soql_literal
 
 
+def _same_name(found, asked: str) -> bool:
+    """Salesforce finds an API name in any letter case and answers with its own spelling."""
+    return isinstance(found, str) and found.casefold() == asked.casefold()
+
+
 def verify_flow(client: SfClient, target_org: str, api_name: str) -> dict:
     """Check a Flow definition through both supported definition-scoped paths.
 
@@ -25,12 +30,21 @@ def verify_flow(client: SfClient, target_org: str, api_name: str) -> dict:
             f"FROM FlowDefinition WHERE DeveloperName = '{literal}'",
             tooling=True,
         ))
+        if len(tooling_rows) > 1:
+            raise Unknown("multiple definitions matched this Flow")
+        if tooling_rows:
+            row = tooling_rows[0]
+            if "ActiveVersionId" not in row or not _same_name(row.get("DeveloperName", api_name), api_name):
+                raise Unknown("missing active version ID or unexpected Flow name")
+            for key in ("ActiveVersionId", "LatestVersionId"):
+                if row.get(key) is not None and (not isinstance(row[key], str) or not row[key].strip()):
+                    raise Unknown(f"invalid {key}")
         sources["tooling_flow_definition"] = {
             "api": "tooling",
             "rows": len(tooling_rows),
             "active_version_id": tooling_rows[0].get("ActiveVersionId") if tooling_rows else None,
             "latest_version_id": tooling_rows[0].get("LatestVersionId") if tooling_rows else None,
-            "active": bool(tooling_rows and tooling_rows[0].get("ActiveVersionId")),
+            "active": tooling_rows[0]["ActiveVersionId"] is not None if tooling_rows else None,
         }
     except Unknown as exc:
         sources["tooling_flow_definition"] = {"api": "tooling", "error": str(exc)}
@@ -43,10 +57,15 @@ def verify_flow(client: SfClient, target_org: str, api_name: str) -> dict:
             f"FROM FlowDefinitionView WHERE ApiName = '{literal}'",
             tooling=False,
         ))
+        if len(view_rows) > 1:
+            raise Unknown("multiple definitions matched this Flow")
+        if view_rows and (type(view_rows[0].get("IsActive")) is not bool
+                          or not _same_name(view_rows[0].get("ApiName", api_name), api_name)):
+            raise Unknown("missing boolean IsActive or unexpected Flow name")
         sources["standard_flow_definition_view"] = {
             "api": "standard",
             "rows": len(view_rows),
-            "active": bool(view_rows and view_rows[0].get("IsActive")),
+            "active": view_rows[0]["IsActive"] if view_rows else None,
             "process_type": view_rows[0].get("ProcessType") if view_rows else None,
             "trigger_type": view_rows[0].get("TriggerType") if view_rows else None,
         }

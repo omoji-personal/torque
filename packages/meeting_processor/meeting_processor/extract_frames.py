@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,9 @@ import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from jsc_common.workspace import retry_rollback
+from torque.workspace import _file_lock, _unique_json_object, exclusive_directory, is_link, replace_file, temporary_directory
 
 # Pillow checks the sampled JPEGs and provides the hashes for perceptual dedup.
 # If unavailable, fall back to the old pixel-diff scroll collapse.
@@ -63,7 +67,8 @@ def _get_duration(video_path: str, ffmpeg: str) -> float:
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
         # Fallback: try co-located with ffmpeg
-        candidate = os.path.join(os.path.dirname(ffmpeg), "ffprobe")
+        name = "ffprobe.exe" if os.path.splitext(ffmpeg)[1].lower() == ".exe" else "ffprobe"
+        candidate = os.path.join(os.path.dirname(ffmpeg), name)
         if os.path.isfile(candidate):
             ffprobe = candidate
         else:
@@ -187,6 +192,92 @@ def _extract_all_raw_pixels(ffmpeg: str, video_path: str, sample_interval: int,
     return frames
 
 
+def previous_pictures(output: Path) -> set[str]:
+    """Only retire pictures actually named by the old timeline."""
+    timeline, counts = output / "timeline.json", output / "meta.json"
+    if not timeline.exists() and not counts.exists():
+        return set()
+    try:
+        rows = json.loads(timeline.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_json_object)["frames"]
+        total = json.loads(counts.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_json_object)["total_kept"]
+        if not isinstance(rows, list) or type(total) is not int or len(rows) != total:
+            raise ValueError
+        paths = {row["path"] for row in rows}
+        if len(paths) != total or not all(re.fullmatch(r"frames/\d{4,}_(?:\d+h)?[0-5]\dm[0-5]\ds\.jpg", p)
+                                          for p in paths):
+            raise ValueError
+        return paths
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise OSError("Cannot verify the previous meeting files. Choose a different output folder.") from exc
+
+
+def publish_outputs(staged: Path, output: Path, *, reports: bool) -> None:
+    """Withdraw the old timeline first and publish the new one last, under one writer lock."""
+    with _file_lock(output / ".meeting.lock"):
+        names = ("timeline.json", "meta.json", "frames") if reports else ("frames",)
+        for name in names:
+            target = output / name
+            if is_link(target) or (target.exists() and
+                                   not (target.is_dir() if name == "frames" else target.is_file())):
+                raise OSError(f"Unexpected meeting output: {target}")
+        if not reports and any(os.path.lexists(output / name) for name in ("timeline.json", "meta.json")):
+            raise OSError("Choose a new folder for pictures, separate from the existing meeting.")
+        retired = previous_pictures(output) if reports else set()
+        previous = exclusive_directory(output, ".previous-")
+        moves = []
+
+        def move(source, target):
+            initial = source.lstat()
+
+            def unchanged():
+                now = source.lstat()
+                if (not os.path.samestat(initial, now) or initial.st_mtime_ns != now.st_mtime_ns
+                        or initial.st_size != now.st_size or os.path.lexists(target)):
+                    raise OSError(f"Meeting output changed while saving: {source}")
+
+            # An interruption can arrive just after the rename has taken effect.
+            moves.append((source, target))
+            replace_file(source, target, check=unchanged)
+
+        try:
+            for name in names:
+                if (output / name).exists():
+                    move(output / name, previous / name)
+            move(staged / "frames", output / "frames")
+            # An output folder can also hold the original recording or user notes.
+            if (previous / "frames").is_dir():
+                for item in list((previous / "frames").iterdir()):
+                    target = output / "frames" / item.name
+                    if f"frames/{item.name}" in retired:
+                        if is_link(item) or not item.is_file():
+                            raise OSError(f"Expected a plain picture file at {target}")
+                        continue
+                    if os.path.lexists(target):
+                        raise OSError("A new picture would replace an unrelated file. Choose another folder.")
+                    move(item, target)
+            if reports:
+                move(staged / "meta.json", output / "meta.json")
+                move(staged / "timeline.json", output / "timeline.json")
+        except BaseException:
+            try:
+                for source, target in reversed(moves):
+                    if os.path.lexists(source):  # the forward move never happened
+                        continue
+
+                    def restore():
+                        if os.path.lexists(source):
+                            raise FileExistsError(f"Meeting output changed during rollback: {source}")
+                        # Keep rename's no-overwrite behavior on Windows.
+                        target.rename(source)
+
+                    retry_rollback(restore)
+            except OSError as exc:
+                raise OSError(f"Could not restore all meeting files. Check {previous} and {output}: {exc}") from exc
+            previous.rmdir()
+            raise
+        shutil.rmtree(previous, ignore_errors=True)
+
+
 def extract_frames(
     video_path: str,
     output_dir: str,
@@ -217,7 +308,6 @@ def extract_frames(
     t_start = time.monotonic()
     ffmpeg = _require_ffmpeg()
     video_path = str(Path(video_path).resolve())
-    frames_dir = Path(output_dir) / "frames"
 
     duration = _get_duration(video_path, ffmpeg)
     if duration == 0.0:
@@ -243,15 +333,9 @@ def extract_frames(
         sample_files = sorted(Path(tmp).glob("sample_*.jpg"))
         total_sampled = len(sample_files)
         if p1_result.returncode != 0:
-            if not total_sampled:
-                stderr_snippet = (p1_result.stderr or "")[:500]
-                raise RuntimeError(
-                    f"ffmpeg Pass 1 failed with exit code {p1_result.returncode} "
-                    f"and produced 0 frames. stderr: {stderr_snippet}"
-                )
-            # Non-zero but some frames produced — warn and continue
-            print(f"Warning: ffmpeg Pass 1 exited with code {p1_result.returncode} "
-                  f"but produced {len(sample_files)} frames. Continuing.", file=sys.stderr)
+            note = " Unreadable bytes (\ufffd) in diagnostics." if "\ufffd" in (p1_result.stderr or "") else ""
+            raise RuntimeError(f"ffmpeg sampling stopped with exit code {p1_result.returncode} "
+                               f"after {total_sampled} frames. No pictures published.{note}")
 
         if total_sampled == 0:
             raise RuntimeError("ffmpeg produced 0 sampled frames. The video may be corrupt or in an "
@@ -348,7 +432,6 @@ def extract_frames(
             kept = retained
 
         # ── Copy kept frames to output ──
-        frames_dir.mkdir(parents=True, exist_ok=True)
         frames: list[Frame] = []
         kept_by_diff = kept_by_min = uncompared = 0
         for seq, (ts, src, diff_score, _px) in enumerate(kept, 1):
@@ -359,8 +442,6 @@ def extract_frames(
             else:
                 kept_by_min += 1
             fname = _frame_filename(seq, ts)
-            dest = frames_dir / fname
-            shutil.copy2(str(src), str(dest))
             frames.append(Frame(
                 id=f"{seq:04d}",
                 timestamp_seconds=round(ts, 2),
@@ -368,6 +449,13 @@ def extract_frames(
                 path=f"frames/{fname}",
                 diff_score=None if diff_score is None else round(diff_score, 4),
             ))
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        with temporary_directory(output, ".pictures-") as staged:
+            (staged / "frames").mkdir()
+            for frame, (_, src, _, _) in zip(frames, kept):
+                shutil.copy2(str(src), str(staged / frame.path))
+            publish_outputs(staged, output, reports=False)
 
     elapsed = time.monotonic() - t_start
     return ExtractionResult(

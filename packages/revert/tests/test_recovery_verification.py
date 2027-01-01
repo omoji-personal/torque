@@ -97,6 +97,7 @@ def test_unknown_state_blocks_recovery_even_with_force(tmp_path, monkeypatch, un
 
 @pytest.mark.parametrize("force,expected", [(False, 50), (True, 0)])
 def test_verified_drift_requires_override_and_lease_covers_child(tmp_path, monkeypatch, force, expected):
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
     snap = manifest(tmp_path)
     backend(monkeypatch)
     stale_detector.capture_deployment_state(tmp_path, snap, "synthetic")
@@ -125,6 +126,7 @@ assert x.acquire_org_lock()==0
 x.ensure_ownership()
 x.release_lock()
 assert org_sequence.org_lock_path(p["org_id"]).exists()
+print("Acmé")
 '''
         # Started the way the executor starts its child (no launcher in between in a Windows venv).
         return original(revert_executor._direct_interpreter([sys.executable, "-c", script], kwargs["env"]), **kwargs)
@@ -158,3 +160,21 @@ def test_deploy_captures_result_under_lease_or_reports_partial(tmp_path, monkeyp
     assert saved["phases"]["underlying_command"]["status"] == "complete"
     assert saved["snapshot_status"] == ("partial" if capture_fails else "complete")
     assert bool(saved["payload"].get("after_state")) is not capture_fails
+
+
+def test_edit_during_drift_check_stops_restore(tmp_path, monkeypatch):
+    snap = manifest(tmp_path)
+    backend(monkeypatch)
+    stale_detector.capture_deployment_state(tmp_path, snap, "acme")
+
+    def edit_during_check(selectors, target, output, **kwargs):
+        source = Path(snap["payload"]["files"][0]["filePath"])
+        source.write_text("<CustomField><label>Acme edit</label></CustomField>", encoding="utf-8")
+        return captured(output, "deployed")
+
+    monkeypatch.setattr(snapshot_pre, "run_pre_snapshot_retrieve", edit_during_check)
+    monkeypatch.setattr(org_detect, "resolve_org", lambda target: org())
+    monkeypatch.setattr(mf, "load_by_id", lambda *a: (tmp_path, snap))
+    monkeypatch.setattr(common, "connected_approval", lambda *a: (0, None))
+    monkeypatch.setattr(revert_executor.subprocess, "run", lambda *a, **k: pytest.fail("edited backup used"))
+    assert revert_executor.execute_revert(snap["snapshot_id"], "acme", force_ack=True) == 50

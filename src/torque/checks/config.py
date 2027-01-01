@@ -63,17 +63,43 @@ class Config:
         return {e.rule for e in self.entries if e.rule and e.path is None}
 
 
+def settings_file(path: Path) -> bool:
+    """Only an absent file permits looking in the next folder up."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    if not path.is_file():
+        raise ConfigError(f"{path}: expected a regular file")
+    return True
+
+
 def find(paths: list[str], project_root: str | None) -> str | None:
     here = Path(os.path.abspath(paths[0] if paths else "."))
     if here.is_file():
         here = here.parent
     stop = Path(project_root) if project_root else here
     for folder in (here, *here.parents):
-        if (folder / NAME).is_file():
+        if settings_file(folder / NAME):
             return str(folder / NAME)
         if folder == stop:
             break
     return None
+
+
+def yaml_document(text: str):
+    """Check explicit keys in settings and session drafts before YAML merges defaults."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        def compose_mapping_node(self, anchor):
+            node = super().compose_mapping_node(anchor)
+            names = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+            if len(set(names)) != len(names):
+                raise ConfigError("duplicate field")
+            return node
+
+    return yaml.load(text, Loader=Loader)
 
 
 def load(path: str | None, known_rules) -> Config:
@@ -84,9 +110,16 @@ def load(path: str | None, known_rules) -> Config:
     except ImportError as exc:  # pragma: no cover - PyYAML is a Torque dependency
         raise ConfigError(f"{path}: PyYAML is needed to read it ({exc})") from None
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8-sig")) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        raise ConfigError(f"{path} could not be read: {' '.join(str(exc).split())[:200]}") from None
+        data = yaml_document(Path(path).read_text(encoding="utf-8-sig"))
+    except ConfigError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    except OSError as exc:
+        raise ConfigError(f"{path} could not be read: {exc.strerror or type(exc).__name__}") from None
+    except (yaml.YAMLError, ValueError, RecursionError, OverflowError, AttributeError, LookupError) as exc:
+        # PyYAML's message includes source lines, which may hold client notes.
+        mark = getattr(exc, "problem_mark", None)
+        at = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise ConfigError(f"{path} could not be read as UTF-8 YAML{at}") from None
     if not isinstance(data, dict) or not isinstance(data.get("ignore", []), list) or set(data) - {"ignore"}:
         raise ConfigError(f"{path}: the file holds one key, ignore, with a list of entries (rule, path, reason)")
     entries = []
@@ -96,10 +129,13 @@ def load(path: str | None, known_rules) -> Config:
         rule, where, reason = item.get("rule"), item.get("path"), str(item.get("reason") or "").strip()
         if not reason:
             raise ConfigError(f"{path}: ignore entry {i} has no reason; say why the finding does not apply")
+        for key in ("rule", "path"):
+            if key in item and (not isinstance(item[key], str) or not item[key].strip()):
+                raise ConfigError(f"{path}: ignore entry {i} needs nonempty text for {key}")
         if not rule and not where:
             raise ConfigError(f"{path}: ignore entry {i} names neither a rule nor a path")
-        if rule and rule not in known_rules and not str(rule).startswith("code-analyzer:"):
+        if rule and rule not in known_rules and not rule.startswith("code-analyzer:"):
             raise ConfigError(f"{path}: ignore entry {i} names an unknown rule {rule!r}; "
                               "`torque check metadata --help` lists the rules")
-        entries.append(Ignore(str(rule) if rule else None, str(where) if where else None, reason))
+        entries.append(Ignore(rule, where, reason))
     return Config(path, entries)

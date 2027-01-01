@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
@@ -159,7 +160,7 @@ def test_the_page_works_from_an_empty_folder(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("immediate", [False, True])
 def test_recovery_deploy_example_feeds_the_same_check(tmp_path, monkeypatch, capsys, immediate):
-    from jsc_revert import org_detect, snapshot_pre, stale_detector
+    from jsc_revert import org_detect, snapshot_pre
     from jsc_revert.wrappers import _common as common
 
     start = tmp_path / "acme project"
@@ -170,7 +171,6 @@ def test_recovery_deploy_example_feeds_the_same_check(tmp_path, monkeypatch, cap
     check = next(cmd for cmd in commands if cmd[:3] == ["torque", "check", "deployed"])
     deploy = next(cmd for cmd in commands if cmd[:2] == ["torque", "deploy"])
     sf = StandInSf()
-    sf.source = Path("force-app").resolve()
     final = json.loads(Path("dry-run.json").read_bytes())
     final["result"]["checkOnly"] = False
     job = final["result"]["id"]
@@ -184,7 +184,19 @@ def test_recovery_deploy_example_feeds_the_same_check(tmp_path, monkeypatch, cap
                 return 0, json.dumps({"result": {"id": job, "status": "Pending"}}), ""
         else:
             assert command[1:4] == ["project", "deploy", "report"] and job in command
+        sf.source = Path("force-app").resolve()
         return 0, json.dumps(final), ""
+
+    def retrieve(command, *, cwd, **kwargs):
+        assert command[1:4] == ["project", "retrieve", "start"]
+        if sf.source is None:
+            files = [{"type": item["type"], "fullName": item["fullName"], "state": "Failed",
+                      "error": f"Entity of type '{item['type']}' named '{item['fullName']}' cannot be found"}
+                     for item in final["result"]["files"]]
+        else:
+            root = shutil.copytree(sf.source / "main" / "default", Path(cwd) / "retrieved")
+            files = [{**sf.component(path), "state": "Created"} for path in root.rglob("*-meta.xml")]
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"result": {"status": "Succeeded", "files": files}}))
 
     org = org_detect.OrgInfo("sample-sandbox", "00D000000000001EAA", "00D000000000001", False,
                              "https://example.com", "https://example.com", "sandbox")
@@ -193,12 +205,14 @@ def test_recovery_deploy_example_feeds_the_same_check(tmp_path, monkeypatch, cap
     monkeypatch.setattr(common.mf, "get_sf_cli_version", lambda: "offline")
     monkeypatch.setattr(common, "auto_enqueue_if_pending", lambda *a: None)
     monkeypatch.setattr(common, "run_sf_subprocess", respond)
-    monkeypatch.setattr(snapshot_pre, "run_pre_snapshot_retrieve",
-                        lambda *a, **kw: snapshot_pre.RetrieveResult("Succeeded", [], tmp_path / "before"))
-    monkeypatch.setattr(stale_detector, "capture_deployment_state", lambda *a, **kw: None)
+    monkeypatch.setattr(snapshot_pre.tool_launch, "run", retrieve)
     monkeypatch.setattr(deployed, "run_tool", sf)
     assert cli.main(deploy[1:]) == 0
     folder = Path(re.search(r"captured at (.+)", capsys.readouterr().err)[1])
+    snapshot = json.loads((folder / "manifest.json").read_bytes())
+    assert snapshot["revert_capabilities"]["automatic_revertible"] is False
+    assert {row["fullName"] for row in snapshot["payload"]["after_state"] if row["state"] == "present"
+            and row["checksum"]} == {"Account.Tier__c", "Membership_Staff"}
     assert (folder / "deploy-report.json").exists() == (not immediate)
     assert commands[-1] == deploy        # nothing else to run: the check reads the file Torque saved
     saved = folder / ("underlying-result.json" if immediate else "deploy-report.json")

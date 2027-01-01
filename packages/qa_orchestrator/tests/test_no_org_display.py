@@ -44,7 +44,8 @@ def calls(monkeypatch):
 
     def run(argv, **options):
         seen.append(list(argv))
-        answer = {"status": 0, "result": {"records": [{"Id": ORG, "IsSandbox": True, "OrganizationType": "X",
+        user = any("FROM User" in word for word in argv)
+        answer = {"status": 0, "result": {"records": [{"Id": "005000000000001AAA" if user else ORG, "IsSandbox": True, "OrganizationType": "X",
                                                         "Username": "admin@acme.example", "IsActive": True}],
                                           "url": "https://acme.my.salesforce.com/secur/frontdoor.jsp?otp=x",
                                           "orgId": ORG, "username": "admin@acme.example"}}

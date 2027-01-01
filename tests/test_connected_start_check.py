@@ -26,7 +26,7 @@ def connected(tmp_path, monkeypatch):
     for key in ("TORQUE_CLIENT", "TORQUE_WORKSPACE", "TORQUE_LAUNCH", hosts.HOOK_HOST_ENV):
         monkeypatch.setenv(key, "placeholder")
         monkeypatch.delenv(key)
-    monkeypatch.setattr("torque.consent.consent_problems", lambda consent: [])
+    monkeypatch.setattr("torque.consent.consent_problems", lambda consent, client=None: [])
     monkeypatch.setattr("torque.consent.load_consent", lambda root, client: dict(CONSENT))
     return Path(root)
 
@@ -379,6 +379,24 @@ def test_a_hook_claude_code_does_not_wait_for_starts_no_session(connected, field
 
 
 @pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("kind", ["prompt", "http", "agent", None])
+def test_a_hook_of_another_type_starts_no_session(connected, host, kind):
+    # Its command answers the test call, but the host runs a command only for the type "command".
+    set_up(connected)
+    change(connected, host, lambda data: pre_entries(data, host)[0]["hooks"][0].update(type=kind))
+    text = refused(connected, host)
+    assert ("has no type" if kind is None else f'has the type "{kind}"') in text and "Repair it with: " in text
+    set_up(connected)
+    assert start(connected, host) == [hosts.get(host).binary]
+
+
+def test_an_entry_without_a_type_starts_no_session(connected):
+    set_up(connected)
+    change(connected, "claude", lambda data: pre_entries(data, "claude")[0]["hooks"][0].pop("type"))
+    assert "has no type" in refused(connected, "claude")
+
+
+@pytest.mark.parametrize("host", HOSTS)
 def test_the_test_call_gets_no_more_time_than_the_entry_gives(connected, tmp_path, host):
     set_up(connected)
     module = "torque.gate" if host == "claude" else agy.HOOK_MODULE
@@ -450,6 +468,32 @@ def test_a_settings_file_is_read_from_the_workspace_the_program_starts_in(connec
         with pytest.raises(ws.WorkspaceError, match="Leave disableAllHooks out, then launch again"):
             launched(connected, ["--settings", path])
     assert launched(connected, ["--settings", "other.json"])  # no such file in the workspace
+
+
+def test_a_broken_entry_in_a_file_the_session_does_not_read_stops_no_start(connected):
+    set_up(connected)
+    broken = json.loads(hook_file(connected, "claude").read_text(encoding="utf-8"))
+    pre_entries(broken, "claude")[0]["hooks"][0]["async"] = True
+    (connected / ".claude" / "settings.local.json").write_text(json.dumps(broken), encoding="utf-8")
+    for extra in ([], ["--setting-sources", "project,local"], ["--setting-sources="]):
+        with pytest.raises(ws.WorkspaceError, match=r'settings.local.json has "async" set|leaves out project'):
+            launched(connected, extra)
+    assert launched(connected, ["--setting-sources", "project"])
+    assert launched(connected, ["--setting-sources=user,project"])
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_a_damaged_hook_file_is_not_called_missing(connected, host):
+    set_up(connected)
+    path = hook_file(connected, host)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[:-40], encoding="utf-8")
+    said = refused(connected, host)
+    assert f"could not be read from {hosts.get(host).hook_file}, which is not valid JSON" in said
+    assert "is missing" not in said and "Correct the file, or move it away and run: " in said
+    path.rename(path.with_name("moved-away.json"))
+    set_up(connected)
+    assert start(connected, host) == [hosts.get(host).binary]
 
 
 def test_the_source_that_holds_the_hook_is_the_one_that_has_to_be_read(connected, monkeypatch):

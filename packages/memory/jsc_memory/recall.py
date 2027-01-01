@@ -176,10 +176,12 @@ def _names_under(folder: Path, scopes: Scopes | None, capped: list | None = None
     """Names of the files and folders under a folder, at most _WALK_LIMIT of them. Links to
     folders are not followed, and the folders of other clients and initiatives are not entered.
     A folder whose walk stops at the limit is added to `capped`."""
+    from torque.workspace import is_link
     count = 0
     for top, folders, files in os.walk(folder):
-        folders[:] = [name for name in folders if not (scopes and scopes.foreign(Path(top, name)))]
-        for name in (*folders, *files):
+        folders[:] = sorted(name for name in folders if not is_link(Path(top, name))
+                            and not (scopes and scopes.foreign(Path(top, name))))
+        for name in (*folders, *sorted(files)):
             count += 1
             if count > _WALK_LIMIT:
                 if capped is not None:
@@ -207,7 +209,7 @@ def path_types(paths, scopes: Scopes | None = None, notes: list | None = None) -
                 text = path.read_text(encoding="utf-8", errors="replace")[:200_000]
                 types += [vocab.TYPES[name.lower()] for name in re.findall(r"<name>\s*(\w+)\s*</name>", text)
                           if name.lower() in vocab.TYPES]
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             continue
     if notes is not None and capped:
         notes.append(f"Read the first {_WALK_LIMIT} names under {', '.join(capped)}; component types further down "

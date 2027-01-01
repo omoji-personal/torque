@@ -79,22 +79,23 @@ and how to record, the standing rules, the Salesforce build practice, and which 
 and which command to run for which work. Its one source is `floor/AGENTS-floor.md` in this
 repository. `workspace init` writes it; `workspace upgrade` adds or replaces it between the
 markers and never changes text outside them
-([workspace upgrades](workspace-upgrades.md#the-torque-block-in-agentsmd)); `torque doctor`
-reports its version and whether each host loads it.
+([workspace upgrades](workspace-upgrades.md#the-torque-block-in-agentsmd)). From the workspace,
+`torque doctor --workspace .` reports the block version and how each host would load it.
 
 Codex can run repository hooks from `.codex/hooks.json` once the owner trusts them, and a
 hook there can deny a call ([hooks](https://learn.chatgpt.com/docs/hooks)). Torque ships no
-Codex adapter. The instructions check in `torque doctor` can inspect the
+Codex adapter. The instructions check in `torque doctor --workspace .` can inspect the
 workspace files for Codex. It cannot verify enforcement or launch Codex.
 Do not use Codex for a build-only or connected workspace.
 
 ## Choosing the host
 
 - The owner edits `host` in `workspace.json`. Use `claude` (default) or `antigravity`
-  (also `agy` or `gemini`). Other names fail in `torque launch` and `torque doctor`.
+  (also `agy` or `gemini`). Other names fail in `torque launch` and `torque doctor --workspace W`.
 - `torque launch --workspace W --client Acme --host claude` selects Claude for one run.
   Use `--host antigravity` for Antigravity. Omit `--host` to use the workspace choice.
-- `torque doctor` checks the workspace choice.
+- `torque doctor --workspace W` checks the workspace choice. Without `--workspace`, it checks no
+  workspace; started inside one, it names it and prints the command.
 
 ## What works today
 
@@ -103,10 +104,10 @@ Do not use Codex for a build-only or connected workspace.
 | Workspace files | `init` and `upgrade` write rules, recipes, worker roles and skills under `.claude/`. `/help`, `/context`, `/status`, `/security-review` and `/undo` are `/torque-help`, `/torque-context`, `/torque-status`, `/torque-security-review` and `/torque-undo`, because Claude Code answers those names itself; text that mentions them names the new ones. | The same content under `.agents/` in Antigravity's format. A recipe is a skill. `/help`, `/context` and `/undo` are `/torque-help`, `/torque-context` and `/torque-undo`, and text that mentions them names the new ones. |
 | Mode rule | `build-only.md` in a build-only workspace and `production-approval.md` in a connected one, in `.claude/rules/`. | The same two in `.agents/rules/`, with the `trigger: always_on` header. |
 | Gate hook | In `.claude/settings.json`, wired by `init`, `ai-access full` and `ai-access build-only`, and for connected mode by `torque approval permissions --write --with-hooks`. In full mode it only keeps tools from changing consent, approval and control records. | In `.agents/hooks.json` (`torque.gate_antigravity`), wired by the same commands. The same gate decides. The answer format differs, see below. |
-| Connected mode and launch | `torque launch` tests the hook with two made-up calls, then starts `claude`, bound to one client. A hook that is missing, does not cover every call or does not answer as it should stops the start, and the message says how to repair it. | `torque launch --host antigravity` does the same with Antigravity's hook and starts `agy`. Written and tested offline. Not run in a live session. |
+| Connected mode and launch | `torque launch` tests the hook with two made-up calls, then starts `claude`, bound to one client. A hook that is missing, does not cover every call, that the host would not run or not wait for (another `type`, `async`, `if`), or that does not answer as it should stops the start, and the message says how to repair it. `torque doctor` names the same faults. | `torque launch --host antigravity` does the same with Antigravity's hook and starts `agy`. Written and tested offline. Not run in a live session. |
 | Approvals | Request, grant, single use. A record of how the approved call ended, when the after-call hooks are wired. | Request, grant and single use run through the same code. No record of how the call ended. |
 | Delegated launch | Passes only the listed `claude` options. | Passes only `-p`, `--print`, `--model`, `--add-dir`, `--output-format` and `--print-timeout`. Not run in a live session. |
-| Permission rules | `torque approval permissions` writes them to `.claude/settings.json`. | None. Torque writes no permission rules for Antigravity. |
+| Permission rules | `torque approval permissions --workspace W` prints them. Add `--write` to merge them into `.claude/settings.json`. | None. Torque writes no permission rules for Antigravity. |
 | Doctor, build-only | Checks the hook and runs it on a made-up client path and on an ordinary read. | The same for the Antigravity hook. |
 | Doctor, full | Says whether record protection is in force: the hook is wired and blocks a made-up consent-record write. | The same for the Antigravity hook, which must also allow an ordinary read. A hook that cannot run, exits non-zero, refuses the read or allows the write makes doctor report not ready (exit 3). No hook, or a disabled one, is advice only. |
 | Doctor, connected | Checks the hook, the rules, consent and the probes. | Not checked. Doctor says so and reports not ready. |
@@ -251,5 +252,7 @@ only there.
 - **No record after the call.** The Antigravity hook handles the before-call event only.
 - **The call ID** is the conversation ID and the step number. It is not known to be unique
   when one step makes several calls.
-- **`torque launch` does not check the hook.** For either host, run `torque doctor` first. A
-  session without its hook is not gated.
+- **`torque launch` cannot prove that the host calls the hook.** It tests the hook's entry
+  and its answers before it starts the host. For either host, run
+  `torque doctor --workspace W --client Acme` for the fuller check, using your workspace
+  and client. A session without its hook is not gated.

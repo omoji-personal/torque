@@ -3,6 +3,7 @@ their host paths, and a rollback puts the tree back byte for byte. Synthetic pac
 no network."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -85,6 +86,22 @@ def test_unmodified_default_is_replaced_and_the_build_copy_kept(workspace):
     assert "rule v2" in read(root, AGY_RULE) and read(root, AGY_RULE).startswith("---\ntrigger: always_on\n")
     assert set(rows(report, "replaced")) == {RULE, AGY_RULE}
     assert not (root / "overlay").exists()
+
+
+def test_an_editor_signature_does_not_turn_a_rule_into_an_override(workspace):
+    root, package = workspace
+    (root / RULE).write_bytes(read(root, RULE).replace("\n", "\r\n").encode("utf-8-sig"))
+    put(package, "data/rules/standing.md", "# Standing rule\n\nrule v2\n")
+    local = ws.floor_block()[0].replace("<!-- torque:floor:end -->", "Acme override\n<!-- torque:floor:end -->")
+    path = put(root, "overlay/floor/AGENTS-floor.md", "")
+    path.write_bytes(local.replace("\n", "\r\n").encode("utf-8-sig"))
+    before = tree(root)
+    overlay.upgrade(root)
+    assert "Acme override" in read(root, "AGENTS.md") and "\ufeff" not in read(root, "AGENTS.md")
+    assert "rule v2" in read(root, RULE)
+    assert not (root / OVERLAY_RULE).exists()
+    overlay.rollback(root)
+    assert tree(root) == before
 
 
 def test_edited_rule_moves_to_the_overlay_and_stays_in_force_at_its_path(workspace):
@@ -366,3 +383,113 @@ def test_cli_dry_run_then_run_then_rollback(workspace, capsys):
     assert "Rolled back" in capsys.readouterr().out and tree(root) == before
     assert cli.main(["workspace", "upgrade", str(root), "--dry-run"]) == 2
     assert "--dry-run goes with --overlay" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("damage", ["client path", "bad hash", "duplicate", "floor"])
+def test_damaged_overlay_state_never_removes_client_work(workspace, damage):
+    root, _ = workspace
+    note = "clients/acme/context.md"
+    put(root, note, "Acme")
+    before = tree(root)
+    state = {"schema": overlay._STATE_SCHEMA, "applied": {}, "floor": None}
+    if damage == "client path":
+        state["applied"][note] = before[note]
+    elif damage == "bad hash":
+        state["applied"][RULE] = []
+    elif damage == "floor":
+        state["floor"] = 1
+    raw = json.dumps(state)
+    put(root, overlay.STATE, '{"applied": {},' + raw[1:] if damage == "duplicate" else raw)
+    before = tree(root)
+    with pytest.raises(ws.WorkspaceError, match="overlay.json"):
+        overlay.upgrade(root)
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("damage", ["file", "unreadable", "disappeared"])
+def test_an_unreadable_overlay_does_not_mean_the_override_was_deleted(workspace, monkeypatch, damage):
+    root, _ = workspace
+    put(root, OVERLAY_RULE, "Acme")
+    overlay.upgrade(root)
+    if damage == "file":
+        (root / "overlay").rename(root / "previous")
+        put(root, "overlay", "Acme")
+    elif damage == "disappeared":
+        original = updates._read
+        monkeypatch.setattr(updates, "_read", lambda fd, p: None if p == OVERLAY_RULE else original(fd, p))
+    else:
+        scan = os.scandir
+
+        def deny(path):
+            if str(path) == str(root / "overlay/claude/rules"):
+                raise PermissionError(13, "blocked", str(path))
+            return scan(path)
+
+        monkeypatch.setattr(os, "scandir", deny)
+    before = (root / overlay.STATE).read_bytes()
+    with pytest.raises(ws.WorkspaceError, match="overlay"):
+        overlay.upgrade(root)
+    assert read(root, RULE) == "Acme" and (root / overlay.STATE).read_bytes() == before
+
+
+@pytest.mark.parametrize("floor", [False, True])
+def test_overlay_does_not_choose_between_two_independent_edits(workspace, floor):
+    root, _ = workspace
+    local, copy = ("AGENTS.md", "overlay/floor/AGENTS-floor.md") if floor else (RULE, OVERLAY_RULE)
+    marker = "<!-- torque:floor:end -->" if floor else "rule v1"
+    put(root, local, read(root, local).replace(marker, "Acme\n" + marker))
+    overlay.upgrade(root)
+    put(root, local, read(root, local).replace("Acme", "Acme local"))
+    put(root, copy, read(root, copy).replace("Acme", "Acme overlay"))
+    before = tree(root)
+    with pytest.raises(ws.WorkspaceError, match="overlay"):
+        overlay.upgrade(root)
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("damage", [b"", b"Acme\n", b"\xff", b"<!-- torque:floor:begin 1 -->\nAcme"])
+def test_a_damaged_floor_copy_cannot_replace_a_working_block(workspace, damage):
+    root, _ = workspace
+    path = put(root, "overlay/floor/AGENTS-floor.md", "")
+    path.write_bytes(damage)
+    before = tree(root)
+    with pytest.raises(ws.WorkspaceError, match="AGENTS-floor.md"):
+        overlay.upgrade(root)
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("notes", [None, "Acme local\r\n"])
+def test_a_restored_agents_file_includes_the_overlay_on_the_first_run(workspace, notes):
+    root, _ = workspace
+    block = ws.floor_block()[0].replace("<!-- torque:floor:end -->", "Acme override\n<!-- torque:floor:end -->")
+    put(root, "overlay/floor/AGENTS-floor.md", block)
+    if notes is None:
+        (root / "AGENTS.md").rename(root / "saved.md")
+    else:
+        put(root, "AGENTS.md", notes)
+    overlay.upgrade(root)
+    text = (root / "AGENTS.md").read_bytes()
+    assert b"Acme override" in text
+    assert notes is None or text.startswith(notes.encode("utf-8"))
+    assert not overlay.upgrade(root)["writes"]
+
+
+def test_a_linked_overlay_does_not_drop_the_working_rule(workspace):
+    root, _ = workspace
+    path = put(root, OVERLAY_RULE, "Acme")
+    overlay.upgrade(root)
+    saved = path.rename(root / "saved.md")
+    path.symlink_to(saved)
+    with pytest.raises(ws.WorkspaceError):
+        overlay.upgrade(root)
+    assert read(root, RULE) == "Acme"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash in a POSIX file name")
+def test_an_overlay_name_that_contains_a_literal_backslash_can_be_rolled_back(workspace):
+    root, _ = workspace
+    put(root, r"overlay/claude/rules/acme\qa.md", "Acme")
+    before = tree(root)
+    report = overlay.upgrade(root)
+    assert overlay.rollback(root)["run"] == report["run"]
+    assert tree(root) == before

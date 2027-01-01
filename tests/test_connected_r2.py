@@ -387,9 +387,11 @@ def test_d10_consume_refused_when_the_change_record_cannot_be_written(w, tmp_pat
                                    config=CONFIG, cwd=folder)
     finally:
         os.chmod(events, 0o700)
-    assert not ok and "record" in why
-    assert approval.consume(w, "Acme", approval.call_key_for_command(req["command"]), "acme-sbx", config=CONFIG,
-                            cwd=folder)[0]
+    assert not ok and "counts as used now, and nothing ran" in why
+    # Whether the record was written is not certain from here, so the approval is never offered twice.
+    ok, why = approval.consume(w, "Acme", approval.call_key_for_command(req["command"]), "acme-sbx", config=CONFIG,
+                               cwd=folder)
+    assert not ok, why
 
 
 @posix_only
@@ -526,10 +528,12 @@ def test_d13_grant_shows_validation_result_and_audit_trail(w, tmp_path):
                                   before_state_event=before["event_id"], validated_job="0Af000000000001AAA")
     trail = tmp_path / "trail.json"
     trail.write_text(json.dumps({"result": {"records": [
-        {"CreatedDate": "2999-01-01T00:00:00.000+0000", "Display": "Changed Apex Class code: A", "Section": "Apex"}]}}),
+        {"CreatedDate": "2999-01-01T00:00:00.000+0000", "Display": "Changed Apex Class code: A", "Section": "Apex"}],
+        "totalSize": 1, "done": True}}),
         encoding="utf-8")
     out = io.StringIO()
-    grant(w, req, out=out, report=lambda job, org: {"status": "Succeeded", "checkOnly": True}, audit_trail=trail)
+    grant(w, req, out=out, audit_trail=trail, report=lambda job, org: {
+        "id": job, "status": "Succeeded", "checkOnly": True, "done": True, "success": True})
     text = out.getvalue()
     assert "Succeeded" in text and "changed after the before-state" in text
 

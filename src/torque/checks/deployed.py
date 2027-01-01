@@ -20,6 +20,7 @@ from jsc_common.coverage import closing_line
 
 from . import compare, rules, scope as scopes
 from .components import find_project, read_tree
+from .config import ConfigError
 from .deploy_result import ResultError, _first_object, plain_name
 from .rules_access import needs_grant
 
@@ -60,7 +61,11 @@ def retrieve(alias: str, members: list[str], folder: str) -> tuple[set, list[str
     for i in range(0, len(members), CHUNK):
         batch = members[i:i + CHUNK]
         dest = os.path.join(folder, f"batch-{i}")
-        os.mkdir(dest)
+        try:
+            os.mkdir(dest)
+        except OSError as exc:
+            errors.append(f"Could not create a retrieve folder: {exc}")
+            continue
         argv = ["sf", "project", "retrieve", "start", "--target-org", alias, "--target-metadata-dir", dest,
                 "--unzip", "--json"]
         for m in batch:
@@ -71,7 +76,11 @@ def retrieve(alias: str, members: list[str], folder: str) -> tuple[set, list[str
             errors.append(f"sf project retrieve start: {type(exc).__name__}")
             continue
         issues = []
-        payload, _ = _first_object(proc.stdout or "", issues=issues)
+        try:
+            payload, _ = _first_object(proc.stdout or "", issues=issues)
+        except ResultError as exc:
+            errors.append(str(exc))
+            continue
         result = payload.get("result") if isinstance(payload, dict) else None
         if proc.returncode != 0 or not isinstance(result, dict):
             message = payload.get("message") if isinstance(payload, dict) else None
@@ -92,9 +101,14 @@ def retrieve(alias: str, members: list[str], folder: str) -> tuple[set, list[str
                 absent.update((m.group(1), name) for name in (m.group(2).lower(), plain_name(m.group(2))))
         requested = {(t, n.lower()) for t, _, n in (m.partition(":") for m in batch)}
         visible = requested - absent
+        try:
+            items = read_tree([dest], keep_objects=True)
+        except OSError as exc:
+            errors.append(f"Could not read a retrieve folder: {exc}")
+            continue
         missing.update(requested & absent)
         ok += 1
-        for item in read_tree([dest], keep_objects=True):
+        for item in items:
             if item.key not in visible:
                 continue
             if item.key in returned:
@@ -139,10 +153,16 @@ def referenced(comps) -> set[str]:
 
 def compared_version(f: dict | None) -> tuple[str, str | None]:
     """(which flow version the retrieve's copy is, why the comparison does not prove the deploy or None)."""
-    if not f or f.get("latest_is_active") is None:
-        return "the version the retrieve returned (the org's versions could not be read)", None
-    latest, active = f.get("latest_version") or "?", f.get("active_version")
-    if f["latest_is_active"]:
+    f = f or {}
+    latest, active = f.get("latest_version"), f.get("active_version")
+    if (type(latest) is not int or latest < 1
+            or (active is not None and (type(active) is not int or not 1 <= active <= latest))
+            or f.get("latest_is_active") is not (active == latest)):
+        reason = None
+        if f and f.get("status") not in ("NOT_FOUND", "UNKNOWN"):
+            reason = "the active and latest versions could not be confirmed together"
+        return "the version the retrieve returned (the org's versions could not be confirmed)", reason
+    if active == latest:
         return f"version {latest}, the latest and the active one", None
     if active is None:
         if f.get("status") in ("INACTIVE", "PARTIALLY_OBSERVED_INACTIVE"):
@@ -165,31 +185,44 @@ def flow_state(client, alias: str, comp, namespace: str = "") -> dict:
         return {**out, "status": "UNKNOWN", "message": f"could not read the flow definition: {exc}"}
     tooling = report["sources"].get("tooling_flow_definition", {})
     out.update(status=report["status"], undetermined=report["undetermined"])
-    versions = {}
+    active_id, latest_id = tooling.get("active_version_id"), tooling.get("latest_version_id")
+    out.update(active_version=None, latest_version=None, latest_is_active=None)
     try:
         rows = records(client.query(alias, "SELECT DeveloperName, ActiveVersion.VersionNumber, "
                                     "LatestVersion.VersionNumber FROM FlowDefinition WHERE DeveloperName = "
                                     f"'{soql_literal(comp.name)}' AND {_namespace(namespace)}", tooling=True))
-        if rows:
-            versions = {"active": (rows[0].get("ActiveVersion") or {}).get("VersionNumber"),
-                        "latest": (rows[0].get("LatestVersion") or {}).get("VersionNumber")}
+        if not rows and report["status"] == "NOT_FOUND":
+            return {**out, "message": "the org has no flow with this name"}
+        name = rows[0].get("DeveloperName") if len(rows) == 1 else None
+        if name is None or str(name).casefold() != comp.name.casefold():
+            raise Unknown("expected one matching Flow definition")
+        row = rows[0]
+
+        def number(key):
+            if key == "ActiveVersion" and key in row and row[key] is None:
+                return None
+            value = row[key].get("VersionNumber") if isinstance(row.get(key), dict) else None
+            if type(value) is not int or value < 1:
+                raise Unknown(f"missing or invalid {key} number")
+            return value
+
+        active, latest = number("ActiveVersion"), number("LatestVersion")
+        out.update(active_version=active, latest_version=latest)
+        if report["status"] not in ("ACTIVE", "INACTIVE") or latest_id is None:
+            raise Unknown("activation readings disagree or are incomplete")
+        if ((active is None) != (active_id is None) or (active == latest) != (active_id == latest_id)
+                or (active is not None and active > latest)):
+            raise Unknown("the version IDs and numbers disagree")
     except Unknown as exc:
-        out.setdefault("undetermined", []).append(f"version numbers: {exc}")
-    active_id, latest_id = tooling.get("active_version_id"), tooling.get("latest_version_id")
-    out.update(active_version=versions.get("active"), latest_version=versions.get("latest"))
-    if report["status"] == "NOT_FOUND":
-        out.update(latest_is_active=None, message="the org has no flow with this name")
-    elif "error" in tooling or latest_id is None:
-        out.update(latest_is_active=None, message="the active and latest versions could not be read")
-    elif not active_id:
-        out.update(latest_is_active=False, message=f"no version is active; the latest is version "
-                                                   f"{versions.get('latest') or '?'}")
-    elif active_id == latest_id:
-        out.update(latest_is_active=True, message=f"the latest version {versions.get('latest') or '?'} is the "
-                                                  "active one")
+        out["undetermined"].append(f"version numbers: {exc}")
+        return {**out, "message": f"cannot confirm the active and latest versions: {exc}"}
+    if active is None:
+        out.update(latest_is_active=False, message=f"no version is active; the latest is version {latest}")
+    elif active == latest:
+        out.update(latest_is_active=True, message=f"the latest version {latest} is the active one")
     else:
-        out.update(latest_is_active=False, message=f"the latest version {versions.get('latest') or '?'} is not the "
-                                                   f"active one; the org runs version {versions.get('active') or '?'}")
+        out.update(latest_is_active=False, message=f"the latest version {latest} is not the active one; "
+                                                   f"the org runs version {active}")
     if out.get("latest_is_active") is False and out["source_status"] == "Active":
         out["message"] += " (the file asked for Active)"
     return out
@@ -211,26 +244,48 @@ def field_access(client, alias: str, fields: list, as_sets: list[str]) -> list[d
             rows = records(client.query(alias, "SELECT Field, Parent.Name, Parent.IsOwnedByProfile, "
                                         "Parent.Profile.Name, PermissionsRead, PermissionsEdit FROM FieldPermissions "
                                         f"WHERE Field IN ({names})"))
+            requested = {k.lower() for c in chunk for k in _field_names(c.name)}
+            if any(not isinstance(r.get("Field"), str) or r["Field"].lower() not in requested for r in rows):
+                raise Unknown("a row does not identify a requested field")
         except Unknown as exc:
             out += [{"name": c.name, "rows": None, "message": f"could not read FieldPermissions: {exc}"} for c in chunk]
             continue
         for c in chunk:
             keys = {k.lower() for k in _field_names(c.name)}
-            mine = [r for r in rows if str(r.get("Field") or "").lower() in keys
-                    and (r.get("PermissionsRead") or r.get("PermissionsEdit"))]
+            matches = [r for r in rows if r["Field"].lower() in keys]
+            mine = [r for r in matches if r.get("PermissionsRead") or r.get("PermissionsEdit")]
+            uncertain = any(type(r.get(k)) is not bool for r in matches for k in ("PermissionsRead", "PermissionsEdit"))
             sets, profiles = [], []
             grants = {}
+            unclassified = {}
             for r in sorted(mine, key=lambda row: str(row.get("Field"))):
-                parent = r.get("Parent") or {}
+                parent = r.get("Parent")
+                if not isinstance(parent, dict) or type(r.get("PermissionsEdit")) is not bool:
+                    uncertain = True
+                    continue
                 grant = "read and edit" if r.get("PermissionsEdit") else "read"
-                if parent.get("IsOwnedByProfile"):
-                    profiles.append({"profile": (parent.get("Profile") or {}).get("Name") or parent.get("Name"),
-                                     "access": grant})
+                owner = parent.get("IsOwnedByProfile")
+                profile = parent.get("Profile")
+                name = profile.get("Name") if owner is True and isinstance(profile, dict) else parent.get("Name")
+                if not isinstance(name, str) or not name.strip():
+                    uncertain = True
+                    continue
+                obj = r["Field"].partition(".")[0]
+                if type(owner) is not bool:
+                    # Keep observed Task/Event levels without claiming who owns them.
+                    uncertain = True
+                    unclassified.setdefault(name.lower(), []).append(f"{obj} {grant}")
+                elif owner:
+                    profiles.append({"profile": name, "access": grant})
                 else:
-                    name = parent.get("Name")
                     sets.append({"permission_set": name, "access": grant})
-                    obj = r["Field"].partition(".")[0]
                     grants.setdefault(name, set()).add((obj, grant))
+            if uncertain:
+                named = {n: "unknown" + (f" (owner unclear: {', '.join(unclassified[n.lower()])})"
+                                         if n.lower() in unclassified else "") for n in as_sets}
+                out.append({"name": c.name, "rows": None, "message": "could not read complete FieldPermissions",
+                            "as_permission_sets": named})
+                continue
             by_name = {}
             for name, rows_for_set in grants.items():
                 levels = {level for _, level in rows_for_set}
@@ -260,18 +315,29 @@ def rule_states(client, alias: str, comps: list, namespace: str = "") -> list[di
         rows = records(client.query(alias, "SELECT ValidationName, Active, EntityDefinition.QualifiedApiName "
                                     f"FROM ValidationRule WHERE ValidationName IN ({names}) AND "
                                     f"{_namespace(namespace)}", tooling=True))
+        states = {}
+        for row in rows:
+            entity = row.get("EntityDefinition")
+            obj = entity.get("QualifiedApiName") if isinstance(entity, dict) else None
+            name = row.get("ValidationName")
+            if not all(isinstance(value, str) and value.strip() for value in (obj, name)):
+                raise Unknown("a validation rule has no readable object or name")
+            key, active = (obj.lower(), name.lower()), row.get("Active")
+            if type(active) is not bool or states.get(key, active) is not active:
+                active = None
+            states[key] = active
     except Unknown as exc:
         return [{"name": c.name, "active": None, "message": f"could not read: {exc}"} for c in comps]
     out = []
     for c in comps:
         obj, rule = c.name.split(".", 1)
-        row = next((r for r in rows if str(r.get("ValidationName") or "").lower() == rule.lower()
-                    and str((r.get("EntityDefinition") or {}).get("QualifiedApiName") or "").lower() == obj.lower()),
-                   None)
-        if row is None:
+        key = obj.lower(), rule.lower()
+        if key not in states:
             out.append({"name": c.name, "active": None, "message": "not found in the org"})
+        elif states[key] is None:
+            out.append({"name": c.name, "active": None, "message": "could not read a consistent Active flag"})
         else:
-            active = bool(row.get("Active"))
+            active = states[key]
             out.append({"name": c.name, "active": active, "message": "active" if active else "inactive"})
     return out
 
@@ -318,26 +384,38 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
     if not os.path.isdir(paths[0]):
         raise InputError(f"--source-dir {paths[0]} is not a folder")
     try:
+        project = find_project(paths)
         if changed_from:
             sc = scopes.changed_from(paths, changed_from)
         elif only:
             sc = scopes.only(paths, only)
         else:
             sc = scopes.everything_under(paths)
-    except (ResultError, scopes.ScopeError) as exc:
+    except (ResultError, scopes.ScopeError, ConfigError, OSError) as exc:
         raise InputError(str(exc)) from None
     failed = [c for c in sc.in_scope if c.status == "failed"]
     comps = [c for c in sc.in_scope if c.status != "failed"]
     members = sorted({f"{c.type}:{c.name}" for c in comps if c.type in RETRIEVABLE})
     extra = sorted(referenced(comps) - set(members)) if members else []
-    folder = tempfile.mkdtemp(prefix="torque-deployed-")
+    try:
+        folder = tempfile.mkdtemp(prefix="torque-deployed-")
+    except OSError as exc:
+        raise InputError(f"Could not create the temporary retrieve folder: {exc}") from None
+    folder_note = "a fresh private temporary folder, removed afterwards"
+    cleanup_error = None
     try:
         if members:
             missing, errors, ok, org_side, included = retrieve(target_org, members + extra, folder)
         else:
             missing, errors, ok, org_side, included = set(), [], 0, {}, {}
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            cleanup_error = f"Could not finish removing the private retrieve folder. Check {folder}."
+            folder_note = f"cleanup incomplete at {folder}"
+    if cleanup_error:
+        errors.append(cleanup_error)
     rows = []
     for c in comps:
         row = {"type": c.type, "name": c.name, "status": c.status, "differences": [], "not_compared_entries": 0,
@@ -359,7 +437,6 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
             row.update(comparison="could-not-compare", reason="the retrieve returned no file for it")
         rows.append(row)
     client = _client()
-    project = find_project(paths)
     ctx = rules.build_context(project, sc.everything, comps, sc.grant_scope, None)
     flows = [flow_state(client, target_org, c, project.namespace) for c in comps if c.type == "Flow"]
     by_flow = {f["name"].lower(): f for f in flows}
@@ -387,7 +464,7 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
                   "unsupported": dict(sc.unsupported), "deleted": sc.deleted, "unchanged": sc.unchanged},
         "retrieve": {"members": len(members), "referenced_members": len(extra), "calls_succeeded": ok,
                      "errors": errors,
-                     "folder": "a fresh private temporary folder, removed afterwards"},
+                     "folder": folder_note},
         "components": rows, "flows": flows, "fields": access, "validation_rules": vrules,
         "totals": {**counts, "flows_latest_not_active": sum(1 for f in flows if f.get("latest_is_active") is False),
                    "fields_without_grants": sum(1 for a in access if a.get("rows") == 0),
@@ -425,7 +502,7 @@ def text(rep: dict) -> str:
     lines = [f"torque check deployed: org {rep['target_org']} ({rep['label']}).",
              f"Scope: {rep['scope']['components']} component(s) ({rep['scope']['mode']}"
              + (f" {rep['scope']['source']}" if rep["scope"]["source"] else "") + ").",
-             f"Requested {rep['retrieve']['members']} component(s) in a fresh private folder (removed afterwards): "
+             f"Requested {rep['retrieve']['members']} component(s) in {rep['retrieve']['folder']}: "
              f"{t['same']} same, {t['unexplained-additions']} as submitted plus content only the org has (look at "
              f"it), {t['partly-compared']} partly compared, {t['different']} different, {t['could-not-compare']} "
              "could not compare, "

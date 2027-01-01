@@ -11,11 +11,13 @@ line that holds what the caller typed and names from describe, and any other
 failure is one fixed line. See docs/guarded-reads.md."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field as dc_field
 import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,11 +69,15 @@ def _approvals(folder: Path, name: str, create: bool = False) -> Path:
 
 def _read(path: Path, *, missing=None):
     """The file's JSON, or the given default when absent. Unreadable is an error."""
-    if not path.exists() and not path.is_symlink():
-        return missing
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            return missing
+        if not stat.S_ISREG(mode):
+            raise ValueError
+        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=ws._unique_json_object)
+    except (OSError, ValueError, RecursionError):
         raise Error(f"{path.name} could not be read; the consultant repairs or removes it") from None
 
 
@@ -83,17 +89,21 @@ def _write(path: Path, payload: dict) -> None:
         ws.atomic_write_new(path, text)
 
 
+def _policy(folder: Path) -> tuple[dict, core.Policy]:
+    empty = {"schema": core.POLICY_SCHEMA, "fields": {}, "objects": {}}
+    payload = _read(_approvals(folder, POLICY_FILE), missing=empty)
+    if payload is None:
+        raise Error("the guarded policy file is malformed")
+    return payload, core.parse_policy(payload)
+
+
 def policy_payload(folder: Path) -> dict:
     """The policy file as stored (checked), or a new empty one."""
-    payload = _read(_approvals(folder, POLICY_FILE))
-    if payload is None:
-        return {"schema": core.POLICY_SCHEMA, "fields": {}, "objects": {}}
-    core.parse_policy(payload)
-    return payload
+    return _policy(folder)[0]
 
 
 def load_policy(folder: Path) -> core.Policy:
-    return core.parse_policy(_read(_approvals(folder, POLICY_FILE)))
+    return _policy(folder)[1]
 
 
 def load_registry(folder: Path) -> list[dict]:
@@ -107,14 +117,19 @@ def _registry_payload(folder: Path) -> dict:
     if not isinstance(payload, dict) or payload.get("schema") != REGISTRY_SCHEMA \
             or not isinstance(payload.get("records"), list) or len(payload["records"]) > MAX_REGISTERED:
         raise bad
+    objects = {}
     for entry in payload["records"]:
         try:
-            ok = (isinstance(entry, dict) and isinstance(entry.get("alias"), str) and entry["alias"]
-                  and isinstance(entry.get("org_id_18"), str) and entry["org_id_18"].isalnum()
+            ok = (isinstance(entry, dict) and isinstance(entry.get("alias"), str) and entry["alias"].strip()
+                  and isinstance(entry.get("org_id_18"), str) and len(entry["org_id_18"]) in (15, 18)
+                  and entry["org_id_18"].isascii() and entry["org_id_18"].isalnum()
                   and core.object_name(entry.get("object")) and core.record_id(entry.get("id")) == entry["id"])
         except Error:
             ok = False
         if not ok:
+            raise bad
+        name = entry["object"].casefold()
+        if objects.setdefault((entry["org_id_18"], entry["id"]), name) != name:
             raise bad
     return payload
 
@@ -206,28 +221,42 @@ def _sf(run, argv: list[str], what: str):
     failed = Error(f"the Salesforce CLI did not answer the {what}; nothing is shown")
     try:
         done = run(argv, capture_output=True, text=True, timeout=SF_TIMEOUT, stdin=subprocess.DEVNULL)
-        data = json.loads(done.stdout or "")
-    except (OSError, subprocess.SubprocessError, ValueError):
+        data = json.loads(done.stdout or "", object_pairs_hook=ws._unique_json_object)
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         raise failed from None
-    if done.returncode != 0 or not isinstance(data, dict) or data.get("status") != 0 or "result" not in data:
+    if (done.returncode != 0 or not isinstance(data, dict) or type(data.get("status")) is not int
+            or data["status"] != 0 or "result" not in data):
         raise failed
     return data["result"]
 
 
 def _describe(run, alias: str, name) -> core.Describe:
     name = core.object_name(name)
-    return core.parse_describe(_sf(run, ["sf", "sobject", "describe", "--sobject", name, "--target-org", alias,
-                                         "--json"], "describe"))
+    describe = core.parse_describe(_sf(run, ["sf", "sobject", "describe", "--sobject", name, "--target-org", alias,
+                                           "--json"], "describe"))
+    if describe.name.casefold() != name.casefold():
+        raise Error("the Salesforce CLI returned a describe for a different object")
+    return describe
 
 
-def _query(run, alias: str, soql: str, what: str) -> list:
+def _query(run, alias: str, soql: str, what: str, sobject: str | None = None) -> list:
     with tempfile.TemporaryDirectory(prefix="torque-guarded-") as tmp:
         path = Path(tmp) / "query.soql"
         path.write_text(soql, encoding="utf-8")
         result = _sf(run, ["sf", "data", "query", "--file", str(path), "--target-org", alias, "--json"], what)
+    failed = Error(f"the Salesforce CLI did not answer the {what}; nothing is shown")
     if not isinstance(result, dict) or result.get("done") is not True or not isinstance(result.get("records"), list):
-        raise Error(f"the Salesforce CLI did not answer the {what}; nothing is shown")
-    return result["records"]
+        raise failed
+    rows = result["records"]
+    total = result.get("totalSize", len(rows))
+    if type(total) is not int or total != len(rows) or result.get("nextRecordsUrl") not in (None, ""):
+        raise failed
+    if sobject:
+        for row in rows:
+            attrs = row.get("attributes", {}) if isinstance(row, dict) else None
+            if not isinstance(attrs, dict) or str(attrs.get("type", sobject)).casefold() != sobject.casefold():
+                raise failed
+    return rows
 
 
 def _field_groups(infos: list) -> list[list]:
@@ -245,7 +274,7 @@ def _field_groups(infos: list) -> list[list]:
     return [*groups, ident + current]
 
 
-def _rows(run, alias: str, infos: list, build, what: str) -> list[dict]:
+def _rows(run, alias: str, infos: list, build, what: str, sobject: str) -> list[dict]:
     """Rows read in as many queries as the field list needs and joined on Id.
     `build(fields)` gives the query for one group of fields. Every query has to
     answer with the same rows as the first: a row that is missing later, or one
@@ -254,14 +283,16 @@ def _rows(run, alias: str, infos: list, build, what: str) -> list[dict]:
     odd = Error(f"the Salesforce CLI did not answer the {what} the same way twice; nothing is shown")
     for index, group in enumerate(_field_groups(infos)):
         seen = set()
-        for row in _query(run, alias, build(group), what):
+        for row in _query(run, alias, build(group), what, sobject):
             key = row.get("Id") if isinstance(row, dict) else None
             if not isinstance(key, str) or key in seen or (index and key not in merged):
                 raise odd
             seen.add(key)
-            merged.setdefault(key, {}).update(row)
+            merged.setdefault(key, {}).update({i.name: row[i.name] for i in group if i.name in row})
         if index and seen != set(merged):
             raise odd
+    if any(len(row) != len(infos) for row in merged.values()):
+        raise Error(f"the Salesforce CLI omitted fields from the {what}; nothing is shown")
     return list(merged.values())
 
 
@@ -287,7 +318,7 @@ def _facts(run, alias: str, describe: core.Describe, policy: core.Policy) -> cor
 
 def _record(ctx: Context, lane: str, entry: dict) -> None:
     """One new file per call, written before anything is shown. No value from the org."""
-    body = {"schema": ACTIVITY_SCHEMA, "at": ws._now(), "lane": lane, "org_alias": ctx.alias,
+    body = {"schema": ACTIVITY_SCHEMA, "at": ws._now(), "client": ctx.slug, "lane": lane, "org_alias": ctx.alias,
             "org_id_18": ctx.org_id, **entry}
     try:
         ws.require_writable(ctx.root)
@@ -296,9 +327,7 @@ def _record(ctx: Context, lane: str, entry: dict) -> None:
         # The name sorts by time (as fine as the clock gives it), then by a random part.
         seconds, fraction = divmod(time.time_ns(), 10**9)
         name = f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime(seconds))}-{fraction:09d}-{secrets.token_hex(4)}.json"
-        fd = os.open(ws._inside(ctx.folder, folder / name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(body, indent=2, ensure_ascii=False) + "\n")
+        ws.atomic_write_new(ws._inside(ctx.folder, folder / name), json.dumps(body, indent=2, ensure_ascii=False) + "\n")
     except (OSError, ws.WorkspaceError):
         raise Error("the record of this call could not be written, so nothing is shown") from None
 
@@ -350,7 +379,11 @@ def config(workspace, client, alias, sobject, fields=(), limit=core.CONFIG_LIMIT
     if not names and released and core.ALL_FIELDS not in released:
         names = [info.name for info in describe.fields.values() if info.name.casefold() in released]
     infos = core.select_names(names, describe, default_all=True)
-    found = _rows(run, alias, infos, lambda group: core.build_config_query(describe, ctx.policy, group, limit), "rows")
+    found = _rows(run, alias, infos, lambda group: core.build_config_query(describe, ctx.policy, group, limit),
+                  "rows", describe.name)
+    ids = {_row_id(row) for row in found}
+    if len(found) > limit or "" in ids or len(ids) != len(found):
+        raise Error("the Salesforce CLI did not answer the configuration rows; nothing is shown")
     rows = [core.show_config_row(describe, infos, record, ctx.policy, facts) for record in found]
     # What was shown is what the rows hold, not what the release would allow: a value the
     # rules could not read prints as a mask, and with no rows nothing was shown at all.
@@ -385,7 +418,7 @@ def record(workspace, client, alias, sobject, rid, fields=(), every=False, *, en
                     "registers one with `torque guarded test-records add`")
     facts = _facts(run, alias, describe, ctx.policy)
     infos = _all_or_named(describe, fields, every)
-    found = _rows(run, alias, infos, lambda group: core.build_record_query(describe, group, rid), "record")
+    found = _rows(run, alias, infos, lambda group: core.build_record_query(describe, group, rid), "record", describe.name)
     if len(found) != 1 or _row_id(found[0]) != rid:
         # Only the row that was asked for is shown, whatever the answer holds.
         raise Error("the registered record was not found in the org")
@@ -410,15 +443,17 @@ def related(workspace, client, alias, parent, child, fields=(), every=False, lim
     facts = _facts(run, alias, describe, ctx.policy)
     infos = _all_or_named(describe, fields, every)
     ids = []
-    for found in _query(run, alias, core.build_child_ids_query(describe, lookup, parent), "children"):
+    for found in _query(run, alias, core.build_child_ids_query(describe, lookup, parent), "children", describe.name):
         try:
             ids.append(core.record_id(found.get("Id") if isinstance(found, dict) else None))
         except Error:
             raise Error("the Salesforce CLI did not answer the children; nothing is shown") from None
+    if len(set(ids)) != len(ids):
+        raise Error("the Salesforce CLI returned duplicate children; nothing is shown")
     mine = registered_ids(ctx.registry, ctx.org_id, describe.name)
     shown = [i for i in ids if i in mine][:limit]
     answered = _rows(run, alias, infos, lambda group: core.build_children_query(describe, group, shown),
-                     "children") if shown else []
+                     "children", describe.name) if shown else []
     if sorted(_row_id(row) for row in answered) != sorted(shown):
         raise Error("the Salesforce CLI did not answer the children; nothing is shown")
     rows = _test_rows(ctx, describe, facts, infos, answered)
@@ -493,11 +528,13 @@ def _admin(workspace, client) -> tuple[Path, dict, str, Path]:
     return root, config, slug, folder
 
 
-def _save_policy(folder: Path, payload: dict) -> core.Policy:
-    policy = core.parse_policy(payload)
-    _approvals(folder, POLICY_FILE, create=True)
-    _write(_approvals(folder, POLICY_FILE), payload)
-    return policy
+@contextmanager
+def _edit_policy(folder: Path):
+    with ws._file_lock(_approvals(folder, POLICY_FILE + ".lock", create=True)):
+        payload = policy_payload(folder)
+        yield payload
+        core.parse_policy(payload)
+        _write(_approvals(folder, POLICY_FILE), payload)
 
 
 def _drop(mapping: dict, key: str) -> bool:
@@ -520,11 +557,10 @@ def policy_release(workspace, client, alias, target, level, *, sensitive=False, 
     core.check_release(describe, info, level, _facts(run, alias, describe, ctx.policy), acknowledged=sensitive)
     # The code is asked for last: a release that would be refused costs the consultant no typing.
     _operator(presence, confirm, "a field is released by the consultant")
-    payload = policy_payload(folder)
     key = f"{describe.name}.{info.name}"
-    _drop(payload.setdefault("fields", {}), key)
-    payload["fields"][key] = level
-    _save_policy(folder, payload)
+    with _edit_policy(folder) as payload:
+        _drop(payload.setdefault("fields", {}), key)
+        payload["fields"][key] = level
     return {"released": key, "as": level}
 
 
@@ -538,10 +574,9 @@ def policy_release_object(workspace, client, alias, sobject, fields=(), *, recor
     names = core.check_object_release(describe, fields, _facts(run, alias, describe, ctx.policy), records=records,
                                       sensitive=sensitive)
     _operator(presence, confirm, "an object is released by the consultant")
-    payload = policy_payload(folder)
-    _drop(payload.setdefault("objects", {}), describe.name)
-    payload["objects"][describe.name] = names
-    _save_policy(folder, payload)
+    with _edit_policy(folder) as payload:
+        _drop(payload.setdefault("objects", {}), describe.name)
+        payload["objects"][describe.name] = names
     return {"released_object": describe.name, "fields": names}
 
 
@@ -549,10 +584,8 @@ def policy_change(workspace, client, change, *, presence=None, confirm=None) -> 
     """A policy change that needs no org: `change(payload)` edits the stored policy."""
     _, _, _, folder = _admin(workspace, client)
     _operator(presence, confirm, "the guarded policy is changed by the consultant")
-    payload = policy_payload(folder)
-    result = change(payload)
-    _save_policy(folder, payload)
-    return result
+    with _edit_policy(folder) as payload:
+        return change(payload)
 
 
 def policy_unrelease(workspace, client, target, **kw) -> dict:
@@ -586,7 +619,7 @@ def _exists(run, alias: str, describe: core.Describe, rid: str) -> None:
     if not describe.queryable:
         raise Error(f"{describe.name} cannot be queried")
     soql = f"SELECT Id FROM {describe.name} WHERE Id = {core.soql_string(rid)} LIMIT 1"
-    found = _query(run, alias, soql, "record")
+    found = _query(run, alias, soql, "record", describe.name)
     if len(found) != 1 or _row_id(found[0]) != rid:
         raise Error("no record with that id was found in the org")
 
@@ -611,13 +644,15 @@ def test_records_add(workspace, client, alias, sobject, rid, with_children=(), n
             raise Error("name the children as Object.LookupField, for example Opportunity.AccountId")
         child = _describe(run, alias, text.split(".")[0])
         lookup = core.parse_child(text, child)
-        found = _query(run, alias, core.build_child_ids_query(child, lookup, rid), "children")
+        found = _query(run, alias, core.build_child_ids_query(child, lookup, rid), "children", child.name)
         if len(found) > core.MAX_GROUPS:
             raise Error(f"more than {core.MAX_GROUPS} children; register them one by one")
         try:
             ids = [core.record_id(item.get("Id") if isinstance(item, dict) else None) for item in found]
         except Error:       # the id came from the org: its text is not repeated
             raise Error("the Salesforce CLI did not answer the children; nothing was registered") from None
+        if len(set(ids)) != len(ids):
+            raise Error("the Salesforce CLI returned duplicate children; nothing was registered")
         _operator(presence, confirm, "children are registered by the consultant",
                   f"{len(ids)} {child.name} records point at this record now. Each becomes a test record: "
                   "they hold made-up data too.", out)
@@ -667,31 +702,71 @@ def test_records_list(workspace, client) -> list[dict]:
     return load_registry(_folder(workspace, client)[3])
 
 
+def _activity_fields(entry: dict, slug: str) -> list[str]:
+    """Validate a call before counting it. Older calls did not store the client."""
+    lane = entry["lane"]
+    if (entry.get("schema") != ACTIVITY_SCHEMA or entry.get("client", slug) != slug or lane not in LANE_CLASS
+            or not ws._session_timestamp(entry["at"])
+            or any(not isinstance(entry[k], str) or not entry[k].strip() for k in ("org_alias", "org_id_18"))):
+        raise ValueError
+    if lane == "org":
+        return []
+    core.object_name(entry["object"])
+    if lane == "candidates":
+        return []
+    if lane in ("config", "related", "counts"):
+        size = entry["groups_shown" if lane == "counts" else "rows_shown"]
+        if type(size) is not int or size < 0:
+            raise ValueError
+        if not size:
+            return []
+    if lane in ("fill", "record", "related"):
+        fields = entry["fields"]
+        if not isinstance(fields, dict) or any(v not in ("shown", "masked", "suppressed") for v in fields.values()):
+            raise ValueError
+        return [core.object_name(n) for n, how in fields.items() if how == "shown"]
+    shown = entry["dimensions" if lane == "counts" else "fields_shown"]
+    if not isinstance(shown, list) or not all(isinstance(n, str) for n in shown):
+        raise ValueError
+    for n in shown:
+        if lane == "counts" and n in core.RECORD_TYPE_PATHS.values():
+            continue
+        field, sep, bucket = n.partition(":")
+        core.object_name(field)
+        if sep and (lane != "counts" or bucket not in core.BUCKETS):
+            raise ValueError
+    return shown
+
+
 def exposure(workspace, client, since: str | None = None) -> dict:
     """What the lanes have shown for this client, from the records of their calls."""
-    folder = _approvals(_folder(workspace, client)[3], ACTIVITY_DIR)
+    if since is not None and (not consent._valid_day(since) or not since.isascii()):
+        raise Error("--since must be a real date, YYYY-MM-DD")
+    _, _, slug, directory = _folder(workspace, client)
+    folder = _approvals(directory, ACTIVITY_DIR)
     calls: dict = {}
     fields: dict = {}
     unreadable = 0
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+    try:
+        paths = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".json")
+    except FileNotFoundError:
+        paths = []
+    except OSError:
+        raise Error("the guarded activity folder could not be read") from None
+    for path in paths:
         try:
-            entry = json.loads(path.read_text(encoding="utf-8"))
-            lane, name, at = entry["lane"], entry.get("object") or "", str(entry["at"])
-        except (OSError, ValueError, KeyError, TypeError):
+            entry = ws._read_json(ws._inside(directory, path))
+            shown = _activity_fields(entry, slug)
+            lane, name, at = entry["lane"], entry.get("object", ""), entry["at"]
+        except (ws.WorkspaceError, Error, OSError, ValueError, KeyError, TypeError):
             unreadable += 1
             continue
         if since and at[:10] < since:
             continue
         key = f"{lane} {name}".strip()
         calls[key] = calls.get(key, 0) + 1
-        if entry.get("groups_shown") == 0:
-            continue
-        if isinstance(entry.get("fields"), dict):
-            shown = [n for n, how in entry["fields"].items() if how == "shown"]
-        else:
-            shown = entry.get("fields_shown") or entry.get("dimensions") or entry.get("fields") or []
-        for one in shown if isinstance(shown, list) else []:
-            fields.setdefault(name, set()).add(str(one))
+        for one in shown:
+            fields.setdefault(name, set()).add(one)
     return {"calls": calls, "fields_shown": {name: sorted(names) for name, names in fields.items()},
             "unreadable_records": unreadable}
 
@@ -840,7 +915,10 @@ def register(subparsers) -> None:
 
 
 def _names(text) -> list[str]:
-    return [part.strip() for part in str(text or "").split(",") if part.strip()]
+    names = [part.strip() for part in str(text or "").split(",") if part.strip()]
+    if text is not None and not names:
+        raise Error("name at least one field with --fields")
+    return names
 
 
 def _dispatch(a) -> object:

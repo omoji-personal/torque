@@ -8,10 +8,11 @@ Load the selected client's configuration, recent sessions, change records and le
 torque context --workspace <private-path> --client <client-name> --json
 ```
 
-Read `Where things stand` first. If the output says records, notes or corrections were cut or not
-shown, run the command it names before you rely on what is missing (`torque context --help` says
-what each option selects). The output starts with this client's lessons from earlier work; read them, and ask for the ones
-that fit the task with the `torque lesson for` command it prints. Then read the requirements,
+Read `where_things_stand` first. Use `more_command` for omitted sessions and `show_command` for
+truncated change history. For cut or missing notes, check the paths in `notes_files`.
+`torque context --help` lists the options. Even in JSON, each notes file is limited to 65,536 characters.
+Read the client and firm lessons in `lessons`. Use the `torque lesson for` command in
+`lessons.commands.query` for the task. Then read the requirements,
 decision notes and change files the output points to, only as far as the present task needs.
 
 Summarize the engagement, intended org, active change, known constraints and next step. Recheck

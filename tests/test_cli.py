@@ -254,13 +254,15 @@ class CliTests(unittest.TestCase):
                 self.assertNotIn("hidden", out + err)
 
     def test_process_preference_disables_secondary_providers_before_input_or_staging(self):
-        from jsc_ai_prompt_regression import harness
+        # Import the command module first: loaded inside the patch below, it would keep the stand-in for later tests.
+        from jsc_ai_prompt_regression import cli as regression, harness
         from jsc_browser_tests import vision
         from meeting_processor import cli as meeting
         for setting in ("off", "OFF", "typo"):
             os.environ["TORQUE_EXTERNAL_AI"] = setting
             with patch.object(vision, "staging_gc", side_effect=AssertionError("staged")), \
                     patch.object(harness, "load_fixture", side_effect=AssertionError("opened fixture")), \
+                    patch.object(regression, "load_fixture", side_effect=AssertionError("opened fixture")), \
                     patch.object(meeting, "extract_frames", side_effect=AssertionError("opened video")):
                 self.assertEqual(vision.analyze_screenshot("missing.png").status, "GEMINI_UNAVAILABLE")
                 self.assertEqual(harness.replay_fixture(types.SimpleNamespace(name="test")).status,
@@ -332,7 +334,7 @@ class CliTests(unittest.TestCase):
         src, dest = self.root / "synthetic.mp4", self.root / "extraction"
         src.touch()
         frames = [types.SimpleNamespace(id=str(i), timestamp_seconds=i, timestamp_display="sample",
-                                        path=f"frame-{i}.jpg", diff_score=0) for i in range(2)]
+                                        path=f"frames/{i:04d}_00m0{i}s.jpg", diff_score=0) for i in range(2)]
         sample = types.SimpleNamespace(frames=frames, total_sampled=2, kept_by_diff=1, kept_by_min_interval=1,
                                        kept_uncompared=0, dropped_static=0, scroll_collapsed=0, duration_seconds=5,
                                        processing_time_seconds=0)
@@ -362,7 +364,8 @@ class CliTests(unittest.TestCase):
         self.assertTrue(seen[1][-1].startswith(str(self.alpha / "artifacts" / "meetings")))
 
     def test_doctor_uses_local_presence_checks_only(self):
-        with patch.object(cli.shutil, "which", return_value=None), patch.object(cli.importlib.util, "find_spec", return_value=None):
+        with (patch.object(cli.shutil, "which", return_value=None), patch("jsc_common.tools.which", return_value=None),
+              patch.object(cli.importlib.util, "find_spec", return_value=None)):
             code, output, _ = self.run_cli("doctor", *self.context_args(), "--json")
         self.assertEqual(code, 0)
         report = json.loads(output)
@@ -370,7 +373,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(report["client"]["name"], "Alpha")
 
     def test_doctor_missing_optional_runtime_is_incomplete_only_when_requested(self):
-        with patch.object(cli.shutil, "which", return_value=None), patch.object(cli.importlib.util, "find_spec", return_value=None):
+        with (patch.object(cli.shutil, "which", return_value=None), patch("jsc_common.tools.which", return_value=None),
+              patch.object(cli.importlib.util, "find_spec", return_value=None)):
             code, output, _ = self.run_cli("doctor", "--for", "browser", "--json")
         self.assertEqual(code, 3)
         data = json.loads(output)

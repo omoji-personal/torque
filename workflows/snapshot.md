@@ -24,4 +24,5 @@ do not mark that redacted summary reversible.
 Validate that the needed files/results actually exist and identify missing surfaces.
 For ongoing work keep the baseline immutable and stage proposed edits separately.
 Report what the capture can restore, what it merely documents, and operations needing
-manual recovery or external backups. Use `/revert-preview` before a later restoration.
+manual recovery or external backups. Use `/revert-preview` for a Torque bundle with a snapshot ID.
+For a manual baseline, review the proposed restore against the saved files and current org.

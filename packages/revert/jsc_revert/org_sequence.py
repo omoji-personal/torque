@@ -36,12 +36,13 @@ import sys
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
-from . import bundle
+from torque.workspace import _record_datetime
+
+from . import bundle, evidence_json
 
 
 LOCK_HEARTBEAT_SECONDS = 60
@@ -69,28 +70,42 @@ def org_lock_path(org_id: str) -> Path:
 
 # Cmdline marker: substring identifying a revert wrapper process
 JSC_WRAPPER_CMDLINE_MARKER = "jsc_revert"
-WRAPPER_CMDLINE_MARKERS = (JSC_WRAPPER_CMDLINE_MARKER, "torque.cli", "/torque", "/jsc")
+# A module launch has no script path. /proc separates argv with NUL, ps with spaces.
+WRAPPER_CMDLINE_MARKERS = (JSC_WRAPPER_CMDLINE_MARKER, "torque.cli", "/torque", "/jsc",
+                           "-m\0torque\0", "-m torque ")
 
 
 def _win_pid_alive(pid: int) -> bool | None:
     """Windows liveness check via OpenProcess (no subprocess, no dependency).
 
-    Returns True if a process with this pid exists and could be opened, None
-    if OpenProcess confirms no such process exists (ERROR_INVALID_PARAMETER),
+    Returns True if the process is running, None if it has exited or
+    OpenProcess confirms no such process exists (ERROR_INVALID_PARAMETER),
     or False for anything else (including access denied) - identity can't be
     confirmed either way. False, not a guessed True/None, is deliberate:
     stealing a lock from a still-live operation is the unsafe direction to
     be wrong in, so an unrecognized failure must not read as "dead."
     """
     import ctypes
+    from ctypes import wintypes
 
-    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    SYNCHRONIZE = 0x00100000
+    WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
     ERROR_INVALID_PARAMETER = 87  # OpenProcess: no process with this pid
     kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
     if handle:
-        kernel32.CloseHandle(handle)
-        return True
+        # A parent can retain the process object after a crash. An exited
+        # process is signaled even while its PID and handle still exist.
+        try:
+            wait = kernel32.WaitForSingleObject(handle, 0)
+            return None if wait == WAIT_OBJECT_0 else wait == WAIT_TIMEOUT
+        finally:
+            kernel32.CloseHandle(handle)
     # ctypes.GetLastError() calls the real Win32 GetLastError() directly; it
     # works regardless of whether this DLL was loaded with use_last_error=True
     # (windll.kernel32 is not), unlike ctypes.get_last_error().
@@ -130,27 +145,25 @@ def _iso_now() -> str:
 def _seconds_since_iso(iso: str) -> float:
     """Returns seconds since the ISO timestamp; large positive number on parse fail."""
     try:
-        if iso.endswith("Z"):
-            iso = iso.replace("Z", "+00:00")
-        dt = datetime.fromisoformat(iso)
+        dt = _record_datetime(iso)
         return time.time() - dt.timestamp()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OSError, OverflowError):
         return float("inf")  # treat unparseable as ancient
 
 
 def _try_read_lock(lock_path: Path) -> LockReadResult:
     """Tagged read: returns (status, state)."""
-    if not lock_path.exists():
-        return LockReadResult(LockReadStatus.NOT_PRESENT, None)
     try:
-        content = lock_path.read_text(encoding="utf-8")
-    except OSError:
+        content = lock_path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return LockReadResult(LockReadStatus.NOT_PRESENT, None)
+    except (OSError, UnicodeError):
         return LockReadResult(LockReadStatus.MALFORMED, None)
     if not content.strip():
         return LockReadResult(LockReadStatus.EMPTY, None)
     try:
-        state = json.loads(content)
-    except json.JSONDecodeError:
+        state = evidence_json.loads(content)
+    except (ValueError, RecursionError):
         return LockReadResult(LockReadStatus.MALFORMED, None)
     if not isinstance(state, dict):
         return LockReadResult(LockReadStatus.MALFORMED, None)
@@ -168,10 +181,13 @@ def _try_read_lock(lock_path: Path) -> LockReadResult:
     # AttributeError on a non-str (only ValueError/TypeError were caught there).
     # Treat any type mismatch as MALFORMED → fail-closed to the mtime-threshold
     # steal path, same as garbage JSON.
-    if not isinstance(state["owner_pid"], int) or isinstance(state["owner_pid"], bool):
+    if type(state["owner_pid"]) is not int or not 0 < state["owner_pid"] <= (0xffffffff if os.name == "nt" else 0x7fffffff):
         return LockReadResult(LockReadStatus.MALFORMED, None)
     for str_field in ("owner_token", "owner_hostname", "heartbeat_at_iso", "acquired_at_iso"):
-        if not isinstance(state[str_field], str):
+        if not isinstance(state[str_field], str) or not state[str_field].strip():
+            return LockReadResult(LockReadStatus.MALFORMED, None)
+    for field in ("heartbeat_at_iso", "acquired_at_iso"):
+        if _seconds_since_iso(state[field]) == float("inf"):
             return LockReadResult(LockReadStatus.MALFORMED, None)
     return LockReadResult(LockReadStatus.VALID, state)
 
@@ -230,9 +246,8 @@ def _check_pid_is_jsc_wrapper(pid: int) -> PidStatus:
                 capture_output=True, text=True, encoding="utf-8", errors="strict",
                 timeout=PS_CHECK_TIMEOUT_SECONDS,
             )
-            if result.returncode != 0:
-                # ps couldn't find process (it died between kill -0 and ps) → not wrapper
-                return PidStatus.NOT_WRAPPER
+            if result.returncode != 0 or not result.stdout.strip():
+                return PidStatus.UNKNOWN
             if any(marker in result.stdout for marker in WRAPPER_CMDLINE_MARKERS):
                 return PidStatus.WRAPPER
             return PidStatus.NOT_WRAPPER
@@ -324,6 +339,16 @@ def _lease_edit(lock_path: Path):
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def idle_org(org_id_short: str):
+    """Serialize short manifest edits with lease acquisition and other editors."""
+    path = org_lock_path(org_id_short)
+    with _lease_edit(path):
+        if not _is_stale(path, _try_read_lock(path)):
+            raise LockConflictError("An operation still owns the org. Retry after it finishes.")
+        yield
 
 
 def acquire_lock(

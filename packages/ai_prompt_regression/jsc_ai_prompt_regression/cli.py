@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from jsc_common.workspace import external_ai_disabled
+from jsc_common.models import _MODEL_ID
 from .contracts import parse_targets, strict_json, validate_against_spec
 from .harness import (
     DEFAULT_TIMEOUT_S,
@@ -57,7 +58,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
         return 2
     result = replay_fixture(
         fixture,
-        models=tuple(args.models.split(",")) if args.models else None,
+        models=args.models,
         timeout_s=args.timeout,
     )
     print(json.dumps(result.to_dict(), indent=2))
@@ -71,7 +72,7 @@ def cmd_replay_all(args: argparse.Namespace) -> int:
         return 2
     results = replay_directory(
         root,
-        models=tuple(args.models.split(",")) if args.models else None,
+        models=args.models,
         timeout_s=args.timeout,
     )
     summary = {
@@ -109,13 +110,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p1 = sub.add_parser("replay", help="Replay one fixture dir")
     p1.add_argument("fixture", help="Path to fixture dir (containing spec.json + prompt.txt + input.txt)")
-    p1.add_argument("--models", default="", help="Comma-separated model chain override")
+    p1.add_argument("--models", help="Comma-separated model chain override")
     p1.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     p1.set_defaults(func=cmd_replay)
 
     p2 = sub.add_parser("replay-all", help="Replay every fixture in a root dir")
     p2.add_argument("fixtures_root", help="Path to fixtures root (one subdir per fixture)")
-    p2.add_argument("--models", default="")
+    p2.add_argument("--models")
     p2.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     p2.set_defaults(func=cmd_replay_all)
 
@@ -126,6 +127,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in ("replay", "replay-all") and external_ai_disabled():
         print("External replay is disabled. Use check-output SPEC RESPONSE for local validation.", file=sys.stderr)
         return 2
+    if args.cmd in ("replay", "replay-all"):
+        if args.timeout <= 0:
+            print("Provide a positive timeout.", file=sys.stderr)
+            return 2
+        if args.models is not None:
+            args.models = tuple(name.strip() for name in args.models.split(",") if name.strip())
+            if not args.models or not all(_MODEL_ID.fullmatch(name) for name in args.models):
+                print("Provide a comma-separated list of model IDs.", file=sys.stderr)
+                return 2
     if not getattr(args, "func", None):
         parser.print_help()
         return 0

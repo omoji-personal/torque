@@ -70,10 +70,12 @@ def _faults(files: dict, host: hosts.Host, failed) -> tuple[str, list[str]]:
         return "is missing", [host.hook_file]
     if not cli._matcher_covers([matcher for _, _, matcher, _ in rows], probes):
         return "does not cover every tool call", list(dict.fromkeys(row[0] for row in rows))
-    for name, _, _, item in rows if host is hosts.CLAUDE else ():
-        for field in permissions.UNGATED_FIELDS:
-            if item.get(field):
-                return f'has "{field}" set, so Claude Code does not wait for it before every call', [name]
+    for name, _, _, item in rows:
+        kind = permissions.unchecked_type(item)
+        fault = permissions.ungated(item) if host is hosts.CLAUDE else (
+            f"{kind}, so {host.name} does not run its command" if kind else "")
+        if fault:
+            return fault, [name]
     names = [name for name, command, _, _ in rows if command in failed]
     return ("did not pass a test call", list(dict.fromkeys(names))) if names else ("", [])
 
@@ -127,13 +129,36 @@ def _left_out(files: dict, host: hosts.Host, extra) -> str:
     given = [value for name, value in _options(extra) if name == "--setting-sources"]
     if host is not hosts.CLAUDE or not given:
         return ""
-    sources = {".claude/settings.json": "project", ".claude/settings.local.json": "local"}
-    read = re.split(r"[,\s]+", given[-1])
-    if not _faults({name: data for name, data in files.items() if sources[name] in read}, host, ())[0]:
+    if not _faults(_read_files(files, host, extra), host, ())[0]:
         return ""
     from . import cli
-    return next((source for name, source in sources.items()
+    read = re.split(r"[,\s]+", given[-1])
+    return next((source for name, source in _SOURCES.items()
                  if source not in read and cli._gate_hook_rows({name: files.get(name, {})})), "")
+
+
+# What --setting-sources calls the two files that can hold the hook.
+_SOURCES = {".claude/settings.json": "project", ".claude/settings.local.json": "local"}
+
+
+def _read_files(files: dict, host: hosts.Host, extra) -> dict:
+    """The hook files this launch reads: --setting-sources can leave one out."""
+    given = [value for name, value in _options(extra) if name == "--setting-sources"]
+    if host is not hosts.CLAUDE or not given:
+        return files
+    read = re.split(r"[,\s]+", given[-1])
+    return {name: data for name, data in files.items() if _SOURCES[name] in read}
+
+
+def _damaged(root: Path, host: hosts.Host) -> bool:
+    """The host's hook file is there and does not hold JSON."""
+    try:
+        json.loads(root.joinpath(*host.hook_file.split("/")).read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    except ValueError:
+        return True
+    return False
 
 
 def problem(root, host: hosts.Host, extra=()) -> str:
@@ -160,7 +185,7 @@ def problem(root, host: hosts.Host, extra=()) -> str:
     if report.get("disabled_by"):
         return start + ("does not run, because hooks are turned off by " + "; ".join(report["disabled_by"])
                         + ". Turn them on there, then launch again.")
-    files, failed = _hook_files(root, host), report.get("failed_commands", [])
+    files, failed = _read_files(_hook_files(root, host), host, extra), report.get("failed_commands", [])
     fault, names = _faults(files, host, failed)
     if not fault:
         return ""
@@ -169,6 +194,9 @@ def problem(root, host: hosts.Host, extra=()) -> str:
     text = start + (f"is missing from {where}" if fault == "is missing" else f"in {where} {fault}")
     text += f" ({detail.rstrip('.')})" if detail else ""
     repair, python = _repair(root, failed)
+    if fault == "is missing" and _damaged(root, host):
+        return (start + f"could not be read from {host.hook_file}, which is not valid JSON. Correct the file, or move it "
+                f"away and run: {repair}")
     left, names = _faults(_repaired(files, host, python), host, failed)
     if left and fault != "is missing":
         from . import gate_antigravity as agy

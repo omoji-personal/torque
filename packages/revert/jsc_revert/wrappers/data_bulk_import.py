@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import argparse
 import csv
-import io
-import json
+import re
+import sys
 import time
 from pathlib import Path
 
 from . import _common as c
+from .data_bulk_upsert import _fetch_bulk_results
 
 
 def run(args: argparse.Namespace) -> int:
@@ -39,11 +40,19 @@ def run(args: argparse.Namespace) -> int:
         if input_path is None:
             return c.EXIT_PRESNAP_FAILED_PROD if ctx.org.is_production else c.EXIT_PRESNAP_FAILED_SANDBOX
 
+        count = _csv_row_count(input_path)
+        if not count:
+            message = "No import submitted. Check the CSV header, encoding and row lengths."
+            ctx.manifest["snapshot_status"] = "failed"
+            ctx.update_phase("pre_snapshot", status="failed", error=message)
+            ctx.save()
+            print(message, file=sys.stderr)
+            return c.EXIT_PRESNAP_FAILED_PROD
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject,
             "input_file": str(Path(args.file)),
             "input_snapshot_path": str(input_path),
-            "input_row_count": _csv_row_count(input_path),
+            "input_row_count": count,
             "inserted_record_ids": [],
             "bulk_job_id": None,
         }
@@ -67,11 +76,11 @@ def run(args: argparse.Namespace) -> int:
                "--json"]
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=timeout_s)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
         c.bundle.atomic_write_json(ctx.snap_dir / "underlying-command.json",
             {"command": cmd, "exit_code": exit_code, "stdout": stdout, "stderr": stderr})
         sf_json = c.parse_sf_json_safely(stdout)
-        snap_status, wrapper_exit, job_id = c.capture_bulk_outcome(ctx, sf_json, exit_code)
+        snap_status, wrapper_exit, job_id = c.record_bulk_submission(ctx, sf_json, exit_code)
         ctx.manifest["payload"]["bulk_job_id"] = job_id
         ctx.manifest["snapshot_status"] = snap_status
         ctx.update_phase("underlying_command",
@@ -83,9 +92,15 @@ def run(args: argparse.Namespace) -> int:
         # Codex-R1-P1-06: fetch inserted IDs via bulk results
         if snap_status in ("complete", "applied_partial") and job_id:
             success_csv = ctx.snap_dir / "after_success.csv"
-            if _fetch_bulk_results(args.target_org, job_id, success_csv):
-                ctx.manifest["payload"]["after_success_csv"] = str(success_csv)
-                ctx.manifest["payload"]["inserted_record_ids"] = _ids_from_success_csv(success_csv)
+            copied = _fetch_bulk_results(args.target_org, job_id, success_csv)
+            problem = check_results(ctx.manifest["payload"], success_csv, copied, snap_status == "complete")
+            if problem:
+                print(problem, file=sys.stderr)
+                ctx.update_phase("post_finalize", status="partial", error=problem)
+                if snap_status == "complete":
+                    return c.finish_record_capture(ctx, snap_status, before_ok=True, after_ok=False)
+                ctx.save()
+                return wrapper_exit
         ctx.update_phase("post_finalize", status="complete", duration_seconds=0.0)
         ctx.save()
         return wrapper_exit
@@ -93,53 +108,47 @@ def run(args: argparse.Namespace) -> int:
         ctx.release_lock()
 
 
-def _fetch_bulk_results(target_org: str, job_id: str, out_path: Path) -> bool:
-    """Codex-R2-P1-02: sf `data bulk results` returns `successFilePath`,
-    not `filesWritten`. Read the actual installed-CLI shape.
-    """
-    cmd = ["sf", "data", "bulk", "results", "--job-id", job_id,
-           "--target-org", target_org, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=120, cwd=str(out_path.parent))
-    if code != 0:
-        return False
-    try:
-        data = json.loads(stdout)
-    except json.JSONDecodeError:
-        return False
-    result = data.get("result") if isinstance(data, dict) else None
-    if not isinstance(result, dict):
-        return False
-    success_path = result.get("successFilePath") or result.get("success_file_path")
-    if not isinstance(success_path, str) or not success_path:
-        return False
-    try:
-        src = Path(success_path)
-        if not src.is_absolute():
-            src = out_path.parent / src
-        if src.is_symlink() or not src.resolve().is_relative_to(out_path.parent.resolve()):
-            return False
-        if src.is_file():
-            out_path.write_bytes(src.read_bytes())
-            return True
-    except OSError:
-        pass
-    return False
+def check_results(payload, path, copied, complete):
+    count = payload.get("input_row_count")
+    ids = _ids_from_success_csv(path) if copied else []
+    if type(count) is not int or not ids or len(ids) > count or (complete and len(ids) != count):
+        payload["inserted_record_ids"] = []
+        return "Could not verify the inserted IDs. Check the exact job results before any deletion."
+    payload.update(after_success_csv=str(path), inserted_record_ids=ids)
 
 
 def _ids_from_success_csv(csv_path: Path) -> list[str]:
-    """Extract `id` column from bulk-success CSV."""
+    """Accept unique inserted IDs from both current and legacy reports."""
     try:
-        with csv_path.open(encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            return [row.get("sf__Id") or row.get("Id") or row.get("id") for row in reader
-                    if (row.get("sf__Id") or row.get("Id") or row.get("id"))]
-    except OSError:
+        with csv_path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f, strict=True)
+            headers = {key.lower(): key for key in reader.fieldnames or []}
+            if len(headers) != len(reader.fieldnames or []):
+                return []
+            ids = []
+            for row in reader:
+                rid = row[headers.get("sf__id") or headers["id"]]
+                if (None in row or None in row.values() or not re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", rid)
+                        or ("sf__created" in headers and row[headers["sf__created"]].lower() != "true")):
+                    return []
+                ids.append(rid)
+            return ids if len({rid[:15] for rid in ids}) == len(ids) else []
+    except (OSError, ValueError, csv.Error, KeyError):
         return []
 
 
-def _csv_row_count(path: Path) -> int:
+def _csv_row_count(path: Path) -> int | None:
     try:
-        with path.open(encoding="utf-8") as f:
-            return sum(1 for _ in csv.DictReader(f))
-    except OSError:
-        return 0
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f, strict=True)
+            names = reader.fieldnames or []
+            if any(not name.strip() for name in names) or len(set(map(str.lower, names))) != len(names):
+                return None
+            count = 0
+            for row in reader:
+                if None in row or None in row.values():
+                    return None
+                count += 1
+            return count
+    except (OSError, ValueError, csv.Error):
+        return None

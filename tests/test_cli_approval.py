@@ -314,3 +314,61 @@ def test_consent_and_request_through_the_cli(connected, tmp_path, monkeypatch, c
 def test_invocation_is_recorded():
     cli.main(["workflows", "list", "--json"])
     assert cli.INVOCATION == ("torque", ["workflows", "list", "--json"])
+
+
+def test_launch_checks_the_client_on_the_agreement(ready, monkeypatch):
+    monkeypatch.setattr("torque.consent.load_consent", lambda *_: dict(CONSENT, client="beta"))
+    monkeypatch.setattr("torque.launch.process_start", lambda pid: "started")
+    calls = []
+    with pytest.raises(ws.WorkspaceError, match="another client"):
+        cli_approval.launch(ready, "Acme", [], presence=YES, execvp=lambda *args: calls.append(args))
+    assert not calls
+    assert not list((ready / "clients/acme/approvals/consumed").glob("*.launch"))
+
+
+def test_failed_launch_cannot_leave_the_caller_in_the_other_client(ready, tmp_path, monkeypatch):
+    from torque import hosts
+    monkeypatch.setattr("torque.launch.process_start", lambda pid: "started")
+    earlier = {"TORQUE_CLIENT": "beta", "TORQUE_WORKSPACE": str(tmp_path / "beta"), hosts.HOOK_HOST_ENV: "claude"}
+    for key, value in earlier.items():
+        monkeypatch.setenv(key, value)
+
+    def fail(*args):
+        raise FileNotFoundError("no program")
+    with pytest.raises((OSError, ws.WorkspaceError)):
+        cli_approval.launch(ready, "Acme", [], presence=YES, execvp=fail)
+    assert all(os.environ.get(k) == v for k, v in earlier.items())
+    assert "TORQUE_LAUNCH" not in os.environ and os.path.samefile(os.getcwd(), tmp_path)
+
+
+def test_launch_binding_prints_a_portable_command_with_spaces(tmp_path, monkeypatch, capsys):
+    root = ws.init_workspace(tmp_path / "Acme space", "Acme")
+    monkeypatch.chdir(root)
+    record = {"id": "lnk-0123456789ab", "client": "acme-group", "expires_at": "2026-12-16T12:00:00+00:00"}
+    monkeypatch.setattr("torque.launch.create_binding", lambda *a, **k: record)
+    assert cli.main(["approval", "launch-binding", "--workspace", ".", "--client", "Acme Group"]) == 0
+    command = ["torque", "launch", "--workspace", str(root), "--client", "Acme Group", "--delegated",
+               "--binding", record["id"]]
+    assert ws.command_text(command) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code", [0, 5])
+def test_launch_restores_the_parent_after_a_windows_child_exits(ready, tmp_path, monkeypatch, code):
+    from types import SimpleNamespace
+
+    def no_exec(*args):
+        pytest.fail("the Windows parent should wait for its child")
+
+    def agent(argv):
+        assert os.environ["TORQUE_CLIENT"] == "acme" and os.environ["TORQUE_LAUNCH"]
+        assert os.path.samefile(os.getcwd(), ready)
+        return code
+
+    windows = SimpleNamespace(name="nt", execvp=no_exec, environ=os.environ, getcwd=os.getcwd, chdir=os.chdir)
+    monkeypatch.setattr(cli_approval, "os", windows)
+    monkeypatch.setattr(cli_approval, "run_agent", agent)
+    monkeypatch.setattr("torque.launch.process_start", lambda pid: "started")
+    monkeypatch.setenv("TORQUE_CLIENT", "beta")
+    assert cli_approval.launch(ready, "Acme", [], presence=YES, execvp=no_exec) == code
+    assert os.environ["TORQUE_CLIENT"] == "beta" and os.path.samefile(os.getcwd(), tmp_path)
+    assert "TORQUE_LAUNCH" not in os.environ and "TORQUE_WORKSPACE" not in os.environ

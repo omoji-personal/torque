@@ -55,9 +55,14 @@ def main():
         if "torque/data/floor/AGENTS-floor.md" not in names:
             raise SystemExit("Wheel holds no floor block (torque/data/floor/AGENTS-floor.md): "
                              "workspace init could not write AGENTS.md")
-        home_prefix = (Path.home().as_posix().rstrip("/") + "/").encode()
-        home_paths = [n for n in names if n.endswith((".py", ".md", ".json", ".yaml"))
-                      and home_prefix in archive.read(n)]
+        home = Path.home().as_posix().rstrip("/") + "/"
+        prefixes = [home.replace("/", sep).encode() for sep in ("/", "\\", "\\\\")]
+        home_paths = []
+        for name in names:
+            if name.endswith((".py", ".md", ".json", ".yaml")):
+                content = archive.read(name)
+                if any(prefix in content for prefix in prefixes):
+                    home_paths.append(name)
         if home_paths:
             raise SystemExit(f"Developer-local absolute paths in wheel: {home_paths}")
         print(f"Wheel surface verified: {len(names)} entries, {len(rows)} recipes, "

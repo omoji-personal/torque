@@ -11,24 +11,23 @@ Build the deployment packet for one change: the exact components, their order, t
 2. List the components from the task's own diff, session records, the user's scope and exact
    earlier deploy results; not every recent commit belongs to the task. For each: type and API
    name, new, changed or deleted, dependencies, source path and destination.
-3. Ship access with the change: every new field goes out with the permission set that grants it,
-   in the same deploy, and no profile file is in the packet. A permission set deploy replaces the
+3. Include the permission set grant for each new field that takes field permissions. Only include a
+   profile for settings that require it. A permission set deploy replaces the
    set: for a permission set the target already has, the packet holds its full retrieved file with
    the new entries added, never only the new entries (what the file leaves out is removed). Skill
    `salesforce-build` (`salesforce-build/references/access-and-sharing.md`) says what the grant holds.
 4. Order by real dependencies: objects and fields, what references them, code and its tests,
    permission sets, automation, pages. Activation and assignment follow the target's release
    process, not a fixed order.
-5. Before the packet is final, check it:
+5. Use the dry-run result from `/validate-change`, or select components with `--only` before validation.
 
    ```sh
-   torque check metadata <project-folder> --changed-from <dry-run.json>
+   torque check metadata <project-folder> --changed-from <dry-run.json> --json
    ```
 
-   (or `--only Type:Name` for each component) and resolve `access.field-without-grant` and
-   `access.grant-only-in-profile`: every new field ships with the permission set that grants it, in
-   the same deploy. Keep the `--json` report beside the manifest. The dry-run comes from
-   `/validate-change`. To remove a grant, set its flags to false in the full retrieved file. Any entry
+   For explicit selection, replace `--changed-from <dry-run.json>` with `--only Type:Name` per
+   component. Resolve `access.field-without-grant` and `access.grant-only-in-profile`. Save the
+   JSON output beside the manifest. To remove a grant, set its flags to false in the full retrieved file. Any entry
    you leave out is removed too.
 6. Write the packet: the exact manifest or selectors, manual steps, validation, targeted tests,
    recovery references, deployment order and post-deploy checks. Keep the submitted manifest with

@@ -86,3 +86,57 @@ def test_conflicting_exports_cannot_share_a_normalized_file(change, tmp_path):
     with pytest.raises(ws.WorkspaceError, match="same file"):
         bs.import_before_state(root, "acme", cid, source, sobject="Account")
     assert not changes.get_change(root, "acme", cid)["events"]
+
+
+@pytest.mark.parametrize("tool,response,expected", [
+    ("Bash", {"interrupted": False, "exitCode": 0, "exit_code": 1}, ("unknown", None)),
+    ("Bash", {"interrupted": False, "exitCode": 0, "exit_code": False}, ("unknown", None)),
+    ("mcp__acme__update", {"isError": True}, ("failed", None)),
+    ("mcp__acme__update", {"isError": "false"}, ("unknown", None)),
+    ("mcp__acme__update", {"exitCode": "1"}, ("unknown", None)),
+])
+def test_an_error_or_ambiguous_exit_status_never_records_success(tool, response, expected):
+    event = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_response": response}
+    assert execution.outcome(event) == expected
+
+
+def test_a_malformed_long_failure_code_cannot_prevent_recording_failure():
+    event = {"hook_event_name": "PostToolUseFailure", "error": "Exit code " + "1" * 5000}
+    assert execution.outcome(event) == ("failed", None)
+
+
+def test_concurrent_reports_of_one_completed_call_record_its_outcome_once(change, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from torque import approval
+
+    root, cid = change
+    ident = "apr-0123456789ab"
+    approval._dirs(root, "Acme")
+    fields = dict.fromkeys(changes.APPROVAL_EVENT_FIELDS["approval_consume"])
+    fields.update(approval_id=ident, tool_use_id="acme-call", session_id="acme-session")
+    changes.append_approval_event(root, "Acme", cid, "approval_consume", fields)
+    monkeypatch.setattr(execution, "_marker_approval", lambda *a: ident)
+    monkeypatch.setattr(approval, "_read", lambda path: {"id": ident, "change": cid})
+    posted = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_response": {"interrupted": False},
+              "session_id": "acme-session", "tool_use_id": "acme-call"}
+    appending, finish = Event(), Event()
+    append = changes.append_approval_event
+
+    def delayed(*a, **kw):
+        if not appending.is_set():
+            appending.set()
+            finish.wait(1)
+        return append(*a, **kw)
+
+    monkeypatch.setattr(changes, "append_approval_event", delayed)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(execution._record, root, "acme", posted)
+        assert appending.wait(5)
+        second = pool.submit(execution._record, root, "acme", posted)
+        second.add_done_callback(lambda _: finish.set())
+        first.result(timeout=10)
+        second.result(timeout=10)
+    events = changes.get_change(root, "acme", cid)["events"]
+    assert [e["kind"] for e in events] == ["approval_consume", "approval_executed"]
+    assert events[-1]["outcome"] == "succeeded"

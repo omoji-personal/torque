@@ -33,8 +33,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote
 
-from . import tool_launch
+from . import bundle, evidence_json, tool_launch
 
 
 # Codex-R5-P1-4 fix: extract (type, fullName) as exact tuple, not substring match
@@ -79,14 +80,67 @@ def _extract_problem_tuple(problem: str) -> tuple[str, str] | None:
 
     Codex-R5-P1-4 fix: exact regex tuple extraction; never substring match.
     """
-    m = _NOT_FOUND_PROBLEM_RE.search(problem)
+    if not isinstance(problem, str):
+        return None
+    problem = problem.strip().removesuffix(".")
+    m = _NOT_FOUND_PROBLEM_RE.fullmatch(problem)
     if m:
         return (m.group(1), m.group(2))
     for pat in _NOT_FOUND_FALLBACK_PATTERNS:
-        m = pat.search(problem)
+        m = pat.fullmatch(problem)
         if m:
             return (m.group(1), m.group(2))
     return None
+
+
+def component_key(kind: str, name: str) -> tuple[str, str]:
+    """Compare CLI spellings without changing the original evidence or command."""
+    folded = kind.casefold()
+    return _TYPE_NAMES.get(folded, folded), unquote(name)
+
+
+def _problem_key(problem: str) -> tuple[str, str] | None:
+    pair = _extract_problem_tuple(problem)
+    return component_key(*pair) if pair else None
+
+
+def confirmed_retrieve(data: dict) -> dict:
+    """Check the CLI reply independently of the location of its staged files."""
+    result = data.get("result") if isinstance(data, dict) else None
+    if (not isinstance(result, dict) or type(data.get("status", 0)) is not int
+            or data.get("status", 0) != 0 or result.get("status") != "Succeeded" or data.get("messages")
+            or any(part.get("done", True) is not True or part.get("success", True) is not True
+                   or part.get("errors") or part.get("error") for part in (data, result))):
+        raise ValueError("Retrieve did not confirm success. The prior state is unknown.")
+    files = result.get("files")
+    if not isinstance(files, list) or not files or any(not isinstance(row, dict) for row in files):
+        raise ValueError("Retrieve returned no usable component list.")
+    # The CLI also uses Failed for a genuinely new component. Only a matching
+    # not-found message can explain that state, never an unrelated error.
+    failed = set()
+    present = set()
+    absent = set()
+    for row in files:
+        if not all(isinstance(row.get(k), str) and row[k].strip() for k in ("type", "fullName")):
+            raise ValueError("Retrieve returned an unidentified component.")
+        key = component_key(row["type"], row["fullName"])
+        if (row.get("state") not in ("Failed", "Created", "Changed", "Unchanged")
+                or row.get("errors") or row.get("messages") or row.get("done", True) is not True
+                or (row["state"] != "Failed" and row.get("success", True) is not True)):
+            raise ValueError("Retrieve reported a component problem. Check the private .retrieve-result.json.")
+        missing = row["state"] == "Failed"
+        (failed if missing else present).add(key)
+        if row.get("error"):
+            if not missing or _problem_key(row["error"]) != key:
+                raise ValueError("Retrieve reported a component error. Check the private .retrieve-result.json.")
+            absent.add(key)
+    messages = result.get("messages", [])
+    if not isinstance(messages, list) or not all(isinstance(msg, dict) for msg in messages):
+        raise ValueError("Retrieve messages are unreadable.")
+    absent.update(_problem_key(msg.get("problem")) for msg in messages)
+    if failed & present or failed != absent:
+        raise ValueError("Retrieve reported a problem. Check the private .retrieve-result.json.")
+    return result
 
 
 def classify_retrieve_result(
@@ -103,15 +157,14 @@ def classify_retrieve_result(
     Raises:
         ValueError: if `result` key is missing (likely API change or auth error)
     """
-    if "result" not in json_data:
-        raise ValueError(
-            "sf CLI JSON missing 'result' key — possible API shape change "
-            "or auth error. Raw JSON top-level keys: " + str(list(json_data.keys())[:10])
-        )
+    if not isinstance(json_data, dict) or not isinstance(json_data.get("result"), dict):
+        raise ValueError("Retrieve response missing a usable result.")
 
     result = json_data["result"]
     files = result.get("files")
     messages = result.get("messages", [])
+    if not isinstance(messages, list) or any(not isinstance(m, dict) for m in messages):
+        raise ValueError("Retrieve messages are unreadable.")
 
     # Codex-R6-P1-4 fix: fail closed if 'files' key is missing entirely AND
     # we have not-found problems in messages. Returning [] silently was
@@ -129,8 +182,7 @@ def classify_retrieve_result(
             raise ValueError(
                 f"sf CLI JSON has 'result.messages' with not-found problems "
                 f"but missing 'result.files' key — refusing to assume state. "
-                f"Possible API shape change. Sample problems: "
-                f"{suspicious_problems[:2]}"
+                "Possible API shape change."
             )
         # No files key + no suspicious messages = empty retrieve OR empty selector.
         # This is acceptable; return empty list.
@@ -144,7 +196,7 @@ def classify_retrieve_result(
         problem = msg.get("problem", "")
         if not problem:
             continue
-        extracted = _extract_problem_tuple(problem)
+        extracted = _problem_key(problem)
         if extracted is not None:
             not_found_index[extracted] = problem
         else:
@@ -152,13 +204,22 @@ def classify_retrieve_result(
 
     classifications: list[FileClassification] = []
     for file_entry in files:
+        if not isinstance(file_entry, dict):
+            raise ValueError("Retrieve file list is unreadable.")
         ftype = file_entry.get("type", "")
         full_name = file_entry.get("fullName", "")
         state = file_entry.get("state", "")
+        if (not all(isinstance(v, str) and v.strip() for v in (ftype, full_name))
+                or state not in ("Failed", "Created", "Changed", "Unchanged")):
+            classifications.append(FileClassification(
+                ftype if isinstance(ftype, str) else "", full_name if isinstance(full_name, str) else "",
+                "retrieve_failed", None, None, "Unknown component identity or retrieve state"))
+            continue
 
         if state == "Failed":
             # Look up in the not-found index by EXACT (type, fullName) tuple
-            problem = not_found_index.get((ftype, full_name))
+            key = component_key(ftype, full_name)
+            problem = not_found_index.get(key)
             if problem is not None:
                 classifications.append(FileClassification(
                     type=ftype, fullName=full_name,
@@ -171,7 +232,7 @@ def classify_retrieve_result(
             file_error = file_entry.get("error", "")
             if file_error:
                 # Try to parse it as a not-found
-                if _extract_problem_tuple(file_error) == (ftype, full_name):
+                if _problem_key(file_error) == key:
                     classifications.append(FileClassification(
                         type=ftype, fullName=full_name,
                         state="absent", checksum=None, file_path=None,
@@ -193,7 +254,7 @@ def classify_retrieve_result(
         file_path_str = file_entry.get("filePath")
         if file_path_str:
             file_path = output_dir / file_path_str
-            if file_path.exists():
+            if file_path.is_file() and file_path.resolve().is_relative_to(output_dir.resolve()):
                 classifications.append(FileClassification(
                     type=ftype, fullName=full_name,
                     state="present",
@@ -210,7 +271,7 @@ def classify_retrieve_result(
         else:
             # No filePath — derive from conventions or fail closed
             derived = _derive_metadata_path(ftype, full_name, output_dir)
-            if derived and derived.exists():
+            if derived and derived.is_file() and derived.resolve().is_relative_to(output_dir.resolve()):
                 classifications.append(FileClassification(
                     type=ftype, fullName=full_name,
                     state="present",
@@ -263,14 +324,26 @@ _PATH_CONVENTIONS: dict[str, tuple[str, str]] = {
     "QuickAction": ("quickActions", "{name}.quickAction-meta.xml"),
     "CustomTab": ("tabs", "{name}.tab-meta.xml"),
     "CustomApplication": ("applications", "{name}.app-meta.xml"),
+    "ListView": ("objects/{parent}/listViews", "{name}.listView-meta.xml"),
+    "CompactLayout": ("objects/{parent}/compactLayouts", "{name}.compactLayout-meta.xml"),
+    "WebLink": ("objects/{parent}/webLinks", "{name}.webLink-meta.xml"),
+    "CustomPermission": ("customPermissions", "{name}.customPermission-meta.xml"),
 }
+
+OBJECT_CHILDREN = {"BusinessProcess", "CompactLayout", "CustomField", "FieldSet", "Index",
+                   "ListView", "RecordType", "SharingReason", "ValidationRule", "WebLink"}
+# Keep the canonical spelling for path conventions and XML tags.
+_TYPE_NAMES = {kind.casefold(): kind for kind in (
+    *_PATH_CONVENTIONS, *OBJECT_CHILDREN, "ApexPage", "ApexComponent", "AuraDefinitionBundle",
+    "LightningComponentBundle", "StaticResource", "CustomLabels")}
 
 
 def _derive_metadata_path(ftype: str, full_name: str, output_dir: Path) -> Path | None:
     """Derive expected file path for a metadata component. Returns None if
     convention not known for this type.
     """
-    convention = _PATH_CONVENTIONS.get(ftype)
+    kind, decoded = component_key(ftype, full_name)
+    convention = _PATH_CONVENTIONS.get(kind)
     if convention is None:
         return None
     subdir_pattern, filename_pattern = convention
@@ -286,25 +359,19 @@ def _derive_metadata_path(ftype: str, full_name: str, output_dir: Path) -> Path 
     #                         CustomMetadata lands HERE despite containing a
     #                         dot: `Type.Record` is one flat filename, so
     #                         splitting it would look up the wrong path.
-    if "{parent}" in subdir_pattern:
-        if "." not in full_name:
-            return None
-        parent, name = full_name.split(".", 1)
-        subdir = subdir_pattern.format(parent=parent)
-        filename = filename_pattern.format(name=name)
-    elif "{name}" in subdir_pattern:
-        subdir = subdir_pattern.format(name=full_name)
-        filename = filename_pattern.format(name=full_name)
-    else:
-        subdir = subdir_pattern
-        filename = filename_pattern.format(name=full_name)
-    candidate = output_dir / "force-app" / "main" / "default" / subdir / filename
-    if candidate.exists():
-        return candidate
-    # Try without force-app prefix (raw retrieve to flat dir)
-    candidate = output_dir / subdir / filename
-    if candidate.exists():
-        return candidate
+    for spelling in dict.fromkeys((full_name, decoded)):
+        # Never turn encoded separators or traversal into a source path.
+        if spelling != full_name and (spelling in (".", "..") or any(c in spelling for c in "/\\:\0")):
+            continue
+        values = {"name": spelling}
+        if "{parent}" in subdir_pattern:
+            if "." not in spelling:
+                continue
+            values["parent"], values["name"] = spelling.split(".", 1)
+        for base in (output_dir / "force-app" / "main" / "default", output_dir):
+            candidate = base / subdir_pattern.format(**values) / filename_pattern.format(**values)
+            if candidate.exists():
+                return candidate
     return None
 
 
@@ -377,15 +444,14 @@ def run_pre_snapshot_retrieve(
             proc = tool_launch.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="strict",
                                    timeout=timeout_seconds, cwd=str(stage))
         except UnicodeDecodeError as exc:
-            from . import bundle
             bundle.atomic_write_bytes(output_dir / ".retrieve-invalid-utf8.bin", exc.object)
             raise ValueError("Retrieve output was not valid UTF-8; state is unknown") from None
         except subprocess.TimeoutExpired as e:
-            raw_json_path.write_text(json.dumps({
+            bundle.atomic_write_json(raw_json_path, {
                 "error": "subprocess.TimeoutExpired",
                 "stdout": e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else e.stdout,
                 "stderr": e.stderr.decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else e.stderr,
-            }, indent=2), encoding="utf-8")
+            })
             raise
 
         # Move the retrieved tree into the snapshot store BEFORE classification,
@@ -401,18 +467,15 @@ def run_pre_snapshot_retrieve(
         shutil.rmtree(stage, ignore_errors=True)
 
     # Persist raw output regardless of exit
-    raw_json_path.write_text(proc.stdout or "", encoding="utf-8")
+    bundle.atomic_write_text(raw_json_path, proc.stdout or "")
     if proc.returncode != 0:
         raise ValueError("Retrieve command failed; state is unknown")
 
     try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as e:
-        raise ValueError(
-            f"sf CLI returned non-JSON (exit {proc.returncode}). "
-            f"Refusing to assume state. Raw stdout (first 200 chars): "
-            f"{(proc.stdout or '')[:200]!r}, stderr: {(proc.stderr or '')[:200]!r}"
-        ) from e
+        data = evidence_json.loads(proc.stdout)
+    except ValueError:
+        raise ValueError("Retrieve returned non-JSON. See the private .retrieve-result.json.") from None
+    result = confirmed_retrieve(data)
 
     # Re-point sf's ABSOLUTE filePath values from the (now-deleted) staging dir
     # to the snapshot store. Without this the files are captured correctly on
@@ -424,11 +487,12 @@ def run_pre_snapshot_retrieve(
     #
     # The raw .retrieve-result.json keeps sf's original paths on purpose — it is
     # the forensic record of what the CLI actually said, not a working index.
-    staged_prefix = str(staged_out)
-    for entry in (data.get("result", {}) or {}).get("files") or []:
+    for entry in result["files"]:
         fp = entry.get("filePath")
-        if fp and fp.startswith(staged_prefix):
-            entry["filePath"] = str(output_dir / Path(fp).relative_to(staged_prefix))
+        if isinstance(fp, str) and fp:
+            reported = Path(fp)
+            if reported.is_relative_to(staged_out) and ".." not in reported.parts:
+                entry["filePath"] = str(output_dir / reported.relative_to(staged_out))
 
     classifications = classify_retrieve_result(data, output_dir)
     # Preserve a capture-time inventory for compound metadata whose companion

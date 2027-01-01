@@ -64,7 +64,7 @@ def test_interactive_profile_asks_on_org_open():
 
 @pytest.mark.parametrize("cmd,expected", [
     ("env sf org open -o acme-dev", [("org_write", "acme-dev")]),
-    ("env HOME=/tmp/x sf org open -o acme-dev", [("unverifiable", "acme-dev")]),
+    ("env HOME=/tmp/x sf org open -o acme-dev", [("org_write", "acme-dev"), ("unverifiable", "acme-dev")]),
     ("xargs sf org open -o acme-dev", [("unverifiable", None), ("org_write", "acme-dev")]),
     ("bash -c 'sf org open -o acme-dev'", [("unverifiable", None), ("org_write", "acme-dev")]),
     ("python3 -c 'import os; os.system(\"sf org open -o acme-dev\")'", [("unverifiable", None)]),

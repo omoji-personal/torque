@@ -461,7 +461,7 @@
   {
     "name": "probes",
     "group": "QA",
-    "description": "Generate editable Apex test drafts (null and empty inputs for each public method) from class files, then turn them into real tests. Use it when Apex needs edge-case tests written quickly.",
+    "description": "Generate editable Apex test drafts from class files, then turn them into real tests. Torque drafts calls for supported public and global methods and tries empty collections where they apply. Use it when Apex needs edge-case tests written quickly.",
     "use_when": "Apex needs edge-case test drafts written quickly",
     "kind": "native",
     "implementation": "torque probes",

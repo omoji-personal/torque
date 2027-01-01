@@ -7,6 +7,7 @@ subprocess.run(['sf', ...]) directly.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -26,10 +27,39 @@ except ImportError:  # the same escapes, for a bare package checkout
         return ''.join(escapes.get(char, char) for char in value)
 
 
+def read_evidence(text: str | bytes):
+    """Ignore no part of a browser result or a saved ownership record."""
+    def unique(pairs):
+        record = dict(pairs)
+        if len(record) != len(pairs):
+            raise ValueError("Duplicate evidence field")
+        return record
+
+    def finite(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("Invalid evidence number")
+        return number
+
+    try:
+        value = json.loads(text, object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
+    except (RecursionError, TypeError) as exc:
+        raise ValueError("Unreadable browser evidence") from exc
+    # Python 3.14 reads deeper JSON than older versions. Refuse it on all of them.
+    level, depth = [value], 0
+    while level := [child for item in level if isinstance(item, (dict, list))
+                    for child in (item.values() if isinstance(item, dict) else item)]:
+        depth += 1
+        if depth > 512:
+            raise ValueError("Unreadable browser evidence")
+    return value
+
+
 class SfError(Exception):
     """Raised when an sf CLI invocation fails. `kind` says why, so a caller can tell the
     user what to do next: "cli_missing", "not_authorized" (the alias has no authorization
-    or it expired), "api_only" (the user cannot have a browser session) or "other".
+    or it expired), "api_only" (the user cannot have a browser session), "not_there" (the
+    org does not have the object or field, or does not show it to this user) or "other".
     The message is always redacted."""
 
     def __init__(self, message, kind: str = "other"):
@@ -46,6 +76,9 @@ _NOT_AUTHORIZED = re.compile(
 _API_ONLY = re.compile(r"Bad_OAuth_Token|API[ _]?Only", re.IGNORECASE)
 
 
+_NOT_THERE = re.compile(r"\bINVALID_(?:TYPE|FIELD)\b|sObject type '\w+' is not supported|No such column", re.IGNORECASE)
+
+
 def _failure(label: str, returncode: int, stdout: str, stderr: str) -> SfError:
     """The error for a failed call, classified from the CLI's own JSON error when it
     printed one. Only the error's name and a short redacted message are kept."""
@@ -57,10 +90,11 @@ def _failure(label: str, returncode: int, stdout: str, stderr: str) -> SfError:
         extra = json.dumps(data.get("data"), default=str) if data.get("data") is not None else ""
     except SfError:
         extra = ""
-    seen = " ".join((name, message, extra, stderr or ""))
-    kind = "api_only" if _API_ONLY.search(seen) else "not_authorized" if _NOT_AUTHORIZED.search(seen) else "other"
-    detail = redact(message or stderr or "")[:300]
-    return SfError(f"sf {label} exit {returncode}{' (' + name + ')' if name else ''}: {detail}", kind)
+    answer = " ".join((name, message, extra))
+    seen = " ".join((answer, stderr or ""))
+    kind = "api_only" if _API_ONLY.search(seen) else "not_authorized" if _NOT_AUTHORIZED.search(seen) else \
+        "not_there" if _NOT_THERE.search(answer) else "other"
+    return SfError(f"sf {label} failed (exit {returncode}). CLI response withheld.", kind)
 
 
 # Suppress the sf CLI "update available" notice so it doesn't pollute --json stdout.
@@ -81,19 +115,13 @@ class SfClient:
     def _decode(stdout: str, label: str) -> dict:
         """Parse sf --json output, tolerating a leading CLI banner (some sf
         versions print an 'update available' notice to stdout before the JSON)."""
-        data = None
         try:
-            data = json.loads(stdout)
-        except json.JSONDecodeError:
-            for i, ch in enumerate(stdout):
-                if ch in "{[":
-                    try:
-                        data = json.loads(stdout[i:])
-                        break
-                    except json.JSONDecodeError:
-                        break
+            start = next((i for i, ch in enumerate(stdout) if ch in "{["), 0)
+            data = read_evidence(stdout[start:])
+        except (ValueError, TypeError):
+            data = None
         if not isinstance(data, dict):
-            raise SfError(f"sf {label} returned invalid structured output: {redact(stdout)[:200]}")
+            raise SfError(f"sf {label} returned invalid structured output")
         return data
 
     def _run(self, args: list[str], timeout_s: int | None = None) -> dict:
@@ -120,13 +148,23 @@ class SfClient:
             raise SfError(f"sf {label} could not be started ({type(exc).__name__})") from None
         if proc.returncode != 0:
             raise _failure(label, proc.returncode, getattr(proc, "stdout", "") or "", getattr(proc, "stderr", "") or "")
-        return self._decode(proc.stdout, label)
+        data = self._decode(proc.stdout, label)
+        if "status" in data and (type(data["status"]) is not int or data["status"] != 0):
+            raise _failure(label, proc.returncode, proc.stdout, getattr(proc, "stderr", ""))
+        return data
 
     def query(self, soql: str, all_rows: bool = False) -> list[dict]:
         args = ["data", "query", "--query", soql]
         if all_rows:
             args.append("--all-rows")  # surfaces recycle-bin rows for leak checks
-        return self._run(args).get("result", {}).get("records", [])
+        result = self._run(args).get("result")
+        rows = result.get("records") if isinstance(result, dict) else None
+        if (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
+                or result.get("done", True) is not True or result.get("nextRecordsUrl")
+                or ("totalSize" in result and (
+                    type(result["totalSize"]) is not int or result["totalSize"] != len(rows)))):
+            raise SfError("The browser query returned incomplete or invalid records")
+        return rows
 
     def apex_run(self, apex: str) -> dict:
         # sf apex run reads from --file; write to a temp file
@@ -189,11 +227,17 @@ class SfClient:
         field = "Id" if re.fullmatch(r"005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?", username_or_id) else "Username"
         rows = self.query(f"SELECT Id, Username, IsActive, UserType FROM User "
                           f"WHERE {field} = '{soql_literal(username_or_id)}'")
-        row = rows[0] if rows and isinstance(rows[0], dict) else None
-        if not row or not isinstance(row.get("Id"), str):
+        if not rows:
             return None
+        row = rows[0]
+        if (len(rows) != 1 or not isinstance(row, dict)
+                or not isinstance(row.get("Id"), str) or not re.fullmatch(r"005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?", row["Id"])
+                or not isinstance(row.get("Username"), str) or not isinstance(row.get("IsActive"), bool)
+                or (field == "Id" and row["Id"][:15] != username_or_id[:15])
+                or (field == "Username" and row["Username"].casefold() != username_or_id.casefold())):
+            raise SfError("User lookup returned incomplete or mismatched information")
         return {"user_id": row["Id"], "username": row.get("Username") if isinstance(row.get("Username"), str) else "",
-                "is_active": row.get("IsActive") is not False,
+                "is_active": row["IsActive"],
                 "user_type": row.get("UserType") if isinstance(row.get("UserType"), str) else ""}
 
     def login_as_facts(self, user_id: str) -> dict:
@@ -229,7 +273,11 @@ class SfClient:
         """
         org = target_org or self.target_org
         data = self._run_raw(["package", "installed", "list", "--target-org", org, "--json"])
-        rows = data.get("result", []) or []
+        rows = data.get("result")
+        if not isinstance(rows, list) or any(
+                not isinstance(r, dict) or "SubscriberPackageNamespace" not in r
+                or not isinstance(r["SubscriberPackageNamespace"], (str, type(None))) for r in rows):
+            raise SfError("Installed package namespaces were not reported")
         return [r.get("SubscriberPackageNamespace") for r in rows
                 if r.get("SubscriberPackageNamespace")]
 

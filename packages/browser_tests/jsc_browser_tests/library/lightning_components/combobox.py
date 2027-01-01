@@ -81,11 +81,11 @@ class LightningCombobox:
     ) -> StepResult:
         """Open dropdown, click option matching `option_text`, return StepResult."""
         t0 = time.monotonic()
-        step = f"combobox.select_option:{self.label or '?'}={option_text}"
+        step = f"combobox.select_option:{self.label or '?'}"
         try:
             await self.open_dropdown(timeout=timeout)
             # Listbox renders as role=listbox with role=option children
-            opt = self.page.get_by_role("option", name=option_text).first
+            opt = self.page.get_by_role("option", name=option_text, exact=True)
             await opt.click(timeout=timeout)
             return StepResult(
                 step_name=step, status="PASS", fidelity="USER_FIDELITY",
@@ -96,5 +96,5 @@ class LightningCombobox:
             return StepResult(
                 step_name=step, status="FAIL", fidelity="USER_FIDELITY",
                 duration_seconds=time.monotonic() - t0,
-                detail=f"{type(e).__name__}: {str(e)[:200]}",
+                detail=f"Option could not be selected ({type(e).__name__})",
             )

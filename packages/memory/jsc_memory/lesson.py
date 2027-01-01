@@ -58,7 +58,9 @@ class Lesson:
     promoted_to: list = field(default_factory=list)
     body: str = ""
     extra: dict = field(default_factory=dict)       # front matter keys Torque does not know; kept on rewrite
+    applies_extra: dict = field(default_factory=dict, kw_only=True)  # local metadata, never used for matching
     # Not stored in the file:
+    saved_bytes: bytes | None = field(default=None, kw_only=True, repr=False, compare=False)
     path: Path | None = None
     origin: str = "file"                            # "file", or "advisory" for a catalogue note read as a lesson
     command_patterns: tuple = ()                    # regular expressions over a command (catalogue notes)
@@ -80,6 +82,7 @@ class Lesson:
                 "evidence": [dict(entry) for entry in self.evidence], "source": self.source,
                 "created": self.created, "last_verified": self.last_verified, "review_by": self.review_by,
                 "supersedes": list(self.supersedes), "promoted_to": list(self.promoted_to)}
+        data["applies"].update({key: value for key, value in self.applies_extra.items() if key not in APPLIES})
         return {**data, **{key: value for key, value in self.extra.items() if key not in data}}
 
 
@@ -153,8 +156,11 @@ def words(text: str) -> set[str]:
 def content_key(lesson: Lesson) -> str:
     """The lesson's text, normalized, to recognise the same lesson saved again."""
     text = " ".join((lesson.when, lesson.do, lesson.because, lesson.body)).strip() or lesson.title
-    # Keep unary negation in formulas without treating a final "!" as an operator.
-    return " ".join(re.findall(r"\w+|!=|(?<!\w)!(?=\s*[\w(])|[<>=+\-*/%&|≤≥≠]+", text.casefold()))
+    # Keep grouping, argument boundaries, operators and case-sensitive literals.
+    # A sentence-ending period or exclamation mark is still just punctuation.
+    parts = re.findall(r'''"(?:[^"\\]|\\.)*"|(?<!\w)'(?:[^'\\]|\\.)*'|\w+|[(),]|(?<=\w)\.(?=\w)'''
+                       r"|!=|(?<!\w)!(?=\s*[\w(])|[<>=+\-*/%&|^≤≥≠]+", text)
+    return " ".join(part if part[0] in "\"'" else part.casefold() for part in parts)
 
 
 def overlap(one: Lesson, other: Lesson) -> float:
@@ -220,6 +226,8 @@ def from_front_matter(data: object, body: str = "", *, path: Path | None = None)
     identifier = data.get("id")
     if not isinstance(identifier, str) or not ID.match(identifier):
         raise LessonError("id is missing or malformed (expected something like L-20261114-a3f2)")
+    if any(isinstance(data.get(key), (dict, list, set)) for key in ("title", "when", "do", "because")):
+        raise LessonError("the lesson title and instructions must be text")
     title = one_line(data.get("title"))
     if not title:
         raise LessonError("title is missing")
@@ -235,6 +243,7 @@ def from_front_matter(data: object, body: str = "", *, path: Path | None = None)
         item.pop("date")
         if _day(entry.get("date"), "evidence date"):
             item["date"] = _day(entry.get("date"), "evidence date")
+        item.update({k: v for k, v in entry.items() if k not in ("type", "ref", "date")})
         evidence.append(item)
     return Lesson(
         id=identifier, title=title,
@@ -242,6 +251,7 @@ def from_front_matter(data: object, body: str = "", *, path: Path | None = None)
         state=_choice(data, "state", STATES, "candidate"),
         when=one_line(data.get("when")), do=one_line(data.get("do")), because=one_line(data.get("because")),
         applies={key: _strings(applies.get(key), f"applies.{key}") for key in APPLIES},
+        applies_extra={key: value for key, value in applies.items() if key not in APPLIES},
         evidence=evidence, source=_choice(data, "source", SOURCES, "agent"),
         created=_day(data.get("created"), "created"), last_verified=_day(data.get("last_verified"), "last_verified"),
         review_by=_day(data.get("review_by"), "review_by"),
@@ -254,6 +264,20 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
     """Safe YAML in which a date stays the text it was written as, so a mistyped one is
     reported as a field to fix and not as a loader error."""
 
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key, _ in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                continue
+            value = self.construct_object(key, deep=deep)
+            try:
+                if value in seen:
+                    raise LessonError("the front matter is not valid YAML (duplicate key)")
+                seen.add(value)
+            except TypeError:
+                raise LessonError("the front matter is not valid YAML (invalid key)") from None
+        return super().construct_mapping(node, deep=deep)
+
 
 _Loader.yaml_implicit_resolvers = {
     first: [(tag, pattern) for tag, pattern in resolvers if tag != "tag:yaml.org,2002:timestamp"]
@@ -264,7 +288,7 @@ def load_yaml(text: str):
     """The value of a YAML text. Raises LessonError naming the line when it is not valid."""
     try:
         return yaml.load(text, Loader=_Loader)
-    except (yaml.YAMLError, ValueError) as exc:
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" (line {mark.line + 2})" if mark is not None else ""
         raise LessonError(f"the front matter is not valid YAML{where}") from None
@@ -297,7 +321,7 @@ def render(lesson: Lesson) -> str:
     for key, value in data.items():
         if key == "applies":
             lines.append("applies:")
-            lines += [f"  {name}: {_yaml(value[name])}" for name in APPLIES]
+            lines += [f"  {_yaml(name)}: {_yaml(part)}" for name, part in value.items()]
         elif key == "evidence":
             entries = [{**entry, **({"date": _dated(entry["date"])} if entry.get("date") else {})} for entry in value]
             lines.append("evidence:" if entries else "evidence: []")

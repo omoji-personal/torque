@@ -70,6 +70,37 @@ def test_a_record_from_before_the_field_is_claude_codes(root):
     assert slug is None and "written for Claude Code" in why
 
 
+@pytest.mark.parametrize("via", [["presence"], {"source": "presence"}])
+def test_a_damaged_launch_method_is_reported(root, via):
+    record = launch.write_launch_record(root, "Acme", "human", starts=lambda _: "Sat Dec 26 12:00:00 2026")
+    stored(root, record).write_text(json.dumps({**record, "via": via}), encoding="utf-8")
+    slug, why = launch.verify_launch(root, env_for(record))
+    assert slug is None and "launch record" in why
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX pipes")
+@pytest.mark.parametrize("binding", [False, True])
+def test_a_launch_file_that_is_a_pipe_never_waits_for_a_writer(tmp_path, binding):
+    import signal
+    from torque import delegation
+
+    path = tmp_path / ("lnk-0123456789ab.json" if binding else "launch-0123456789ab.launch")
+    tmp_path.chmod(0o700)
+    os.mkfifo(path)
+    previous = signal.signal(signal.SIGALRM, lambda *_: pytest.fail("waited for a pipe writer"))
+    try:
+        signal.alarm(2)
+        if binding:
+            with pytest.raises(delegation.Refusal) as error:
+                launch._read_binding(path, os.getuid())
+            assert error.value.reason_class == "binding-invalid"
+        else:
+            assert launch._read_record(path) is None
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 @pytest.mark.parametrize("host", ["agy", "gemini", "Antigravity", "cursor", "", None, 5, ["claude"]])
 def test_a_record_with_a_host_this_version_does_not_know_never_binds(root, host):
     record = launch.write_launch_record(root, "Acme", "human")

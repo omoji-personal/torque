@@ -48,14 +48,16 @@ def write(path, cells, score, audit_entries, audit_log=None, extra=None) -> dict
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     manifest = redact(manifest)
-    p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    p.chmod(0o600)
+    from .login import write_private
+    write_private(p, json.dumps(manifest, indent=2))
     _append_audit(audit_entries, Path(audit_log) if audit_log else state_dir("audit-logs") / "browser-suite.log")
     return manifest
 
 
 def _test_ids(cell) -> list:
     rows = (cell.side_effects or {}).get("rows", [])
+    if not isinstance(rows, (list, tuple)):
+        return []
     return [r.get("Id") for r in rows if isinstance(r, dict) and r.get("Id")]
 
 
@@ -65,10 +67,19 @@ def _bounded(entry: dict) -> dict:
 
 def _append_audit(audit_entries, log_path: Path) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(log_path), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-    try:
-        for e in audit_entries or []:
-            os.write(fd, (json.dumps(_bounded(e)) + "\n").encode())
-    finally:
-        os.close(fd)
-    os.chmod(log_path, 0o600)
+    if not audit_entries:
+        return
+    from torque.workspace import _file_lock
+    if log_path.is_symlink() or (log_path.exists() and not log_path.is_file()):
+        raise ValueError("The browser audit log must be a regular file")
+    with _file_lock(log_path.with_name(log_path.name + ".lock")):
+        flags = os.O_CREAT | os.O_APPEND | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(log_path, flags | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "a+b") as log:
+            os.chmod(log_path, 0o600)
+            if log.seek(0, os.SEEK_END):
+                log.seek(-1, os.SEEK_END)
+                if log.read(1) != b"\n":
+                    log.write(b"\n")
+            for e in audit_entries:
+                log.write((json.dumps(_bounded(e)) + "\n").encode())

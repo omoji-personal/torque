@@ -50,23 +50,11 @@ class SmokeLoginFlow(BaseFlow):
             return steps
 
         # Step 2: take a screenshot of the home page
-        t1 = time.monotonic()
-        screenshot_path = run_dir / f"smoke_{variation.profile}_home.png"
-        try:
-            await page.screenshot(path=str(screenshot_path), full_page=False)
-            steps.append(StepResult(
-                step_name="screenshot_home",
-                status="PASS", fidelity="USER_FIDELITY",
-                duration_seconds=time.monotonic() - t1,
-                screenshot_path=str(screenshot_path),
-            ))
-        except Exception as e:
-            steps.append(StepResult(
-                step_name="screenshot_home",
-                status="FAIL", fidelity="USER_FIDELITY",
-                duration_seconds=time.monotonic() - t1,
-                detail=str(e),
-            ))
+        from .lightning_page import LightningPage
+        capture = LightningPage(page, getattr(ctx, "instance_url", ""), run_dir)
+        shot = await capture.screenshot(f"smoke_{variation.profile}_home.png")
+        shot.step_name = "screenshot_home"
+        steps.append(shot)
 
         return steps
 

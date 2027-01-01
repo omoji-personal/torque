@@ -218,6 +218,20 @@ def test_a_component_no_rule_looked_into_is_not_counted_as_checked(tmp_path, no_
     assert [item["name"] for item in seen["not_checked"]] == ["LightningComponentBundle:tile"]
 
 
+def test_file_open_denied_is_also_reported_on_windows(tmp_path, monkeypatch):
+    path = metadata_file(tmp_path / "reports/Sales/Monthly.report-meta.xml", "Report")
+    original = open
+
+    def denied(name, *args, **kwargs):
+        if not isinstance(name, int) and Path(name) == path:
+            raise PermissionError("Access denied")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", denied)
+    seen, _ = coverage(tmp_path, "--analyzer", "off")
+    assert seen["not_checked"] == [{"name": "Monthly.report-meta.xml", "why": "the file could not be read"}]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs file permissions")
 def test_an_unreadable_file_of_a_type_without_rules_is_named(tmp_path):
     path = metadata_file(tmp_path / "reports/Sales/Monthly.report-meta.xml", "Report")
@@ -265,3 +279,102 @@ def test_an_unchanged_component_without_a_file_is_not_part_of_the_change(tmp_pat
         {"type": "CustomPermission", "fullName": "Elsewhere", "state": "Unchanged"}]}}), encoding="utf-8")
     seen = coverage(tmp_path, "--changed-from", result, "--analyzer", "off")[0]
     assert seen["line"] == "Coverage: 1 component in this change, checked."
+
+
+@pytest.mark.parametrize("entry", [
+    "rule: doc.description-missing\n    path: []",
+    "rule: [doc.description-missing]",
+    "rule: false\n    path: '*'",
+    "rule: doc.description-missing\n    path:",
+])
+def test_invalid_ignore_never_widens_the_scope(tmp_path, entry):
+    tree = Tree(tmp_path)
+    tree.permset("Acme", desc=None)
+    tree.add("torque-check.yml", f"ignore:\n  - {entry}\n    reason: checked separately\n")
+    code, out, err = run("check", "metadata", str(tmp_path), "--analyzer", "off", "--fail-on", "warning")
+    assert code == 2 and "torque-check.yml" in err and not out
+
+
+@pytest.mark.parametrize("content", [b"", b"false", b"[]", b"null", b"\xff", b"ignore: [acme private note"])
+def test_unusable_check_config_is_reported_without_copying_its_contents(tmp_path, content):
+    tree = Tree(tmp_path)
+    tree.permset("Acme")
+    (tmp_path / "torque-check.yml").write_bytes(content)
+    code, out, err = run("check", "metadata", str(tmp_path), "--analyzer", "off")
+    assert code == 2 and "torque-check.yml" in err and not out
+    assert "acme private note" not in err
+
+
+def test_a_new_layout_has_no_baseline_to_check(tmp_path):
+    before = Tree(tmp_path / "before")
+    after = Tree(tmp_path / "after")
+    metadata_file(after.root / "layouts/Account-Acme.layout-meta.xml", "Layout")
+    seen, _ = coverage(after.root, "--baseline", before.root, "--analyzer", "off")
+    assert seen["checked"] == 0
+    assert seen["not_checked"][0]["name"] == "Layout:Account-Acme"
+    assert "baseline" in seen["not_checked"][0]["why"]
+
+
+@pytest.mark.parametrize("content", [
+    "ignore:\n  - path: 'acme/*'\n    path: '*'\n    reason: acme-note",
+    "ignore: []\nignore:\n  - path: '*'\n    reason: acme-note",
+    "ignore:\n  - path: '*'\n    reason: !!timestamp acme-note",
+    "ignore:\n  - path: '*'\n    reason: !!bool acme-note",
+    'ignore:\n  - path: "*"\n    reason: !!int ""',
+    'ignore:\n  - path: "*"\n    reason: !!float ""',
+])
+def test_check_settings_reject_duplicate_fields_and_bad_yaml_types(tmp_path, content):
+    tree = Tree(tmp_path)
+    tree.permset("Beta", desc=None)
+    tree.add("torque-check.yml", content)
+    code, out, err = run("check", "metadata", str(tmp_path), "--analyzer", "off", "--fail-on", "warning")
+    assert code == 2 and "torque-check.yml" in err and not out
+    assert "acme-note" not in err
+
+
+def test_check_settings_can_share_defaults_and_override_one_path(tmp_path):
+    tree = Tree(tmp_path)
+    tree.permset("Beta", desc=None)
+    tree.add("torque-check.yml", "ignore:\n  - &base\n    path: 'acme/*'\n    reason: checked separately\n"
+                                "  - <<: *base\n    path: 'beta/*'\n")
+    code, _, err = run("check", "metadata", str(tmp_path), "--analyzer", "off", "--fail-on", "warning")
+    assert code == 1 and not err
+
+
+@pytest.mark.parametrize("option", ["--changed-from", "--baseline"])
+def test_empty_scope_path_does_not_turn_into_an_unscoped_check(tmp_path, option):
+    tree = Tree(tmp_path)
+    tree.field("Account", "Acme__c")
+    code, out, err = run("check", "metadata", str(tmp_path), option, "", "--analyzer", "off", "--fail-on", "error")
+    assert code == 2 and option in err and not out
+
+
+def test_conflicting_baselines_cannot_choose_the_one_matching_the_source(tmp_path):
+    source, before, other = (Tree(tmp_path / name) for name in ("source", "before", "other"))
+    source.field("Account", "Acme__c")
+    other.field("Account", "Acme__c")
+    code, out, err = run("check", "metadata", str(source.root), "--baseline", str(before.root),
+                         "--baseline=" + str(other.root), "--analyzer", "off")
+    assert code == 2 and "--baseline" in err and not out
+
+
+@pytest.mark.parametrize("bad", ["", "[]", '{"namespace":[]}', '{"sourceApiVersion": {"acme-note":1}}',
+                                 '{"namespace":"acme","namespace":""}', "[" * 1500 + "]" * 1500])
+def test_a_damaged_project_file_cannot_silently_drop_checks(tmp_path, bad):
+    tree = Tree(tmp_path)
+    tree.permset("Acme")
+    tree.add("sfdx-project.json", bad)
+    code, out, err = run("check", "metadata", str(tmp_path), "--analyzer", "off")
+    assert code == 2 and not out and "sfdx-project.json" in err
+    assert "acme-note" not in err
+
+
+@pytest.mark.parametrize("broken", ["torque-check.yml", "sfdx-project.json"])
+def test_invalid_local_configuration_does_not_inherit_a_parent_ignore(tmp_path, broken):
+    parent = Tree(tmp_path)
+    parent.add("torque-check.yml", "ignore:\n  - path: '*'\n    reason: handled elsewhere\n")
+    folder = tmp_path / "acme"
+    (folder / broken).mkdir(parents=True)
+    metadata_file(folder / "Acme.permissionset-meta.xml", "PermissionSet")
+    code, out, err = run("check", "metadata", str(folder), "--analyzer", "off", "--fail-on", "warning")
+    assert code == 2 and not out and broken in err

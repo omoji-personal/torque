@@ -266,7 +266,7 @@ def main() -> int:
             "users": {
                 "admin": {
                     "username": "admin@example.org",
-                    "user_id": "0050a000001ABC123",
+                    "user_id": "0050a000001ABC1",
                     "expected_profile": "System Administrator",
                     "license": "Salesforce",
                     "expected_permission_sets": ["Admin_Tools"],

@@ -14,9 +14,12 @@ import sys
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jsc_qa.seed_validator import (  # noqa: E402
+    FORBIDDEN_NON_ADMIN_PERMS,
     _assert_valid_sf_id,
     _scan_forbidden,
     validate_user_via_soql,
@@ -110,6 +113,7 @@ class TestSoqlIdValidation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not a valid", detail)
 
+    @pytest.mark.usefixtures("windows_sf_cmd")
     def test_user_query_reads_license_via_profile_relationship(self):
         # Regression for the 2026-08-18 sample-prod finding: User has NO direct
         # UserLicense relationship — the query must traverse Profile.UserLicense
@@ -118,75 +122,53 @@ class TestSoqlIdValidation(unittest.TestCase):
         from unittest import mock
         import json as _json
 
-        captured = {"queries": []}
+        user_id = "005000000000001AAA"
+        permissions = {f"Permissions{p}": False for p in FORBIDDEN_NON_ADMIN_PERMS}
+        queries = [
+            "SELECT Id, Username, IsActive, Profile.Name, UserType, Profile.UserLicense.Name "
+            f"FROM User WHERE Id='{user_id}'",
+            f"SELECT PermissionSet.Name FROM PermissionSetAssignment WHERE AssigneeId='{user_id}'",
+            f"SELECT {', '.join(permissions)} FROM PermissionSet WHERE Id IN ("
+            f"SELECT PermissionSetId FROM PermissionSetAssignment WHERE AssigneeId='{user_id}')",
+        ]
 
-        def fake_run(cmd, capture_output=True, text=True, timeout=30, encoding=None):
-            q = cmd[cmd.index("--query") + 1]
-            captured["queries"].append(q)
-            if "PermissionSetAssignment" in q or "PermissionSet" in q:
-                payload = {"result": {"records": []}}
-            else:
-                payload = {"result": {"records": [{
-                    "Id": "005000000000001AAA",
-                    "IsActive": True,
-                    "UserType": "Standard",
-                    "Profile": {"Name": "Example_Standard_User",
-                                "UserLicense": {"Name": "Salesforce"}},
-                }]}}
-            m = mock.Mock()
-            m.returncode = 0
-            m.stdout = _json.dumps(payload)
-            m.stderr = ""
-            return m
+        def check(license_name, expected_queries):
+            captured = []
+            rows = [
+                {"Id": user_id, "Username": "standard@example.org", "IsActive": True, "UserType": "Standard",
+                 "Profile": {"Name": "Example_Standard_User", "UserLicense": {"Name": license_name}}},
+                {"PermissionSet": {"Name": "X00e000000000001AAA"}},
+                permissions,
+            ]
 
-        with mock.patch("jsc_qa.seed_validator.subprocess.run", side_effect=fake_run):
-            ok, detail = validate_user_via_soql(
-                target_org="sf-sandbox",
-                user_id="005000000000001AAA",
-                user_role="standard",
-                expected_profile="Example_Standard_User",
-                expected_license="Salesforce",
-                expected_permission_sets=[],
-                is_production=False,
-                allowed_in_prod=False,
-            )
-        user_query = captured["queries"][0]
+            def fake_run(cmd, *, capture_output, text, timeout):
+                index = len(captured)
+                self.assertEqual((capture_output, text, timeout), (True, True, 30))
+                self.assertEqual(cmd, ["sf", "data", "query", "--target-org", "sf-sandbox",
+                                       "--query", expected_queries[index], "--json"])
+                captured.append(cmd[cmd.index("--query") + 1])
+                result = {"records": [rows[index]], "done": True, "totalSize": 1}
+                return mock.Mock(returncode=0, stdout=_json.dumps({"status": 0, "result": result}), stderr="")
+
+            with mock.patch("jsc_qa.seed_validator.run_tool", side_effect=fake_run):
+                ok, detail = validate_user_via_soql(
+                    target_org="sf-sandbox", user_id=user_id, user_role="standard",
+                    expected_profile="Example_Standard_User", expected_license="Salesforce",
+                    expected_permission_sets=[], is_production=False, allowed_in_prod=False,
+                )
+            self.assertEqual(captured, expected_queries)
+            return ok, detail, captured[0]
+
+        ok, detail, user_query = check("Salesforce", queries)
         self.assertIn("Profile.UserLicense.Name", user_query)
         self.assertNotIn(" UserLicense.Name", user_query.replace("Profile.UserLicense.Name", ""))
         self.assertTrue(ok, detail)
 
         # and a license MISMATCH must fail with the actual value named
-        def fake_run_mismatch(cmd, capture_output=True, text=True, timeout=30, encoding=None):
-            q = cmd[cmd.index("--query") + 1]
-            if "PermissionSetAssignment" in q or "PermissionSet" in q:
-                payload = {"result": {"records": []}}
-            else:
-                payload = {"result": {"records": [{
-                    "Id": "005000000000001AAA",
-                    "IsActive": True,
-                    "UserType": "Standard",
-                    "Profile": {"Name": "Example_Standard_User",
-                                "UserLicense": {"Name": "Salesforce Platform"}},
-                }]}}
-            m = mock.Mock()
-            m.returncode = 0
-            m.stdout = _json.dumps(payload)
-            m.stderr = ""
-            return m
-
-        with mock.patch("jsc_qa.seed_validator.subprocess.run", side_effect=fake_run_mismatch):
-            ok, detail = validate_user_via_soql(
-                target_org="sf-sandbox",
-                user_id="005000000000001AAA",
-                user_role="standard",
-                expected_profile="Example_Standard_User",
-                expected_license="Salesforce",
-                expected_permission_sets=[],
-                is_production=False,
-                allowed_in_prod=False,
-            )
+        ok, detail, _ = check("Salesforce Platform", queries[:1])
         self.assertFalse(ok)
         self.assertIn("Salesforce Platform", detail)
+        self.assertIn("license is 'Salesforce Platform', expected 'Salesforce'", detail)
 
 
 if __name__ == "__main__":

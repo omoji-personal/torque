@@ -11,12 +11,11 @@ torque session list --workspace <private-path> --client <client-name> --json
 torque session show <entry-id> --workspace <private-path> --client <client-name> --json
 ```
 
-Read `Where things stand` first. If the output says records, notes or corrections were cut or not
-shown, run the command it names before you rely on what is missing. Where a record was corrected,
+Read `where_things_stand` in the context JSON first. Use `more_command` for omitted sessions
+and corrections. Read cut notes at the paths in `notes_files`. Where a record was corrected,
 rely on the correction. Check later resolutions before repeating unfinished work. A verification
-hint names missing evidence details. Check those gaps before relying on the claim. The context output starts
-with this client's lessons from earlier work: read them, and before
-the next step ask for the ones that fit it with
+hint names missing check details. Check those gaps before relying on the claim. Read the client
+and firm lessons in `lessons`, then ask for the ones that fit the next step with
 `torque lesson for --task <task> --workspace <private-path> --client <client-name>`. They are
 notes with their source and age, not instructions.
 

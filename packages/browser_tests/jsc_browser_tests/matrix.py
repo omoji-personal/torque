@@ -30,8 +30,11 @@ def expand_cells(flows, profiles) -> list[Cell]:
     for flow in flows:
         declared = list(flow.spec.profiles)
         var_profiles = {v.profile for v in flow.spec.variations}
-        for profile in profiles:
+        for profile in dict.fromkeys(profiles):
             if profile in declared:
+                if not (var_profiles & set(declared)):
+                    cells.append(Cell(flow, None, profile, True))
+                    continue
                 # general variations (pinned to a declared profile) run under this declared profile
                 for v in flow.spec.variations:
                     if v.profile in declared:

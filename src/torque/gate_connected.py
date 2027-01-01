@@ -167,7 +167,6 @@ def _protected_roots(env) -> tuple[list[Path], list[Path]]:
 
 def _protected_reason(tool_name: str, tool_input: dict, cwd: Path, env) -> str:
     named, writable = _protected_roots(env)
-    targets: list[Path] = []
     if tool_name in FILE_WRITE_TOOLS or tool_name in gate.READ_TOOLS:
         key = gate.PATH_TOOLS.get(tool_name, "file_path")
         raw = tool_input.get(key) or tool_input.get("notebook_path")
@@ -180,13 +179,7 @@ def _protected_reason(tool_name: str, tool_input: dict, cwd: Path, env) -> str:
                 return ("writing into a folder on PATH could replace a program an approved command runs; "
                         "the consultant installs programs")
         return ""
-    for text in [tool_input["command"]] if isinstance(tool_input.get("command"), str) else \
-            list(gate._command_strings(tool_input)):
-        for toks, _ in gate._segments_with_separators(gate._expand_home_in_command(text)):
-            programs = {gate._basename(tok) for tok in toks} & gate.WEB_READERS.keys()
-            for tok in toks:
-                for part in (tok, *(file for program in programs for file in gate.sent_file(program, tok))):
-                    targets += gate._token_paths(part, cwd)[0]
+    targets = gate._command_targets(tool_name, tool_input, cwd)
     if any(gate._is_within(t, root) for t in targets for root in named):
         return "the Salesforce CLI's credentials, aliases, configuration and installation stay out of it"
     return ""
@@ -437,8 +430,11 @@ def decide_connected(tool_name, tool_input, workspace, cwd, *, env, permission_m
         # A yes at the prompt must not stand in for the write's approval: one reading of
         # the line found the write, another found something the gate cannot check
         # (`$result = sf project deploy start ...` in PowerShell, `env -C DIR sf ...`).
-        return _deny("this command holds an org write and something the gate cannot check. Run the one "
-                     "approved write command on its own, with nothing before it.")
+        unchecked = next((r.detail for r in routes if r.kind == "unverifiable"), "")
+        return _deny("this command holds an org write and something the gate cannot check"
+                     + (f" (`{unchecked}`)" if unchecked else "") + ". Run the one approved write command on its "
+                     "own, with nothing before it and with the program called by its name (Torque also by the full "
+                     "path of the installed one).")
     if worst.action != "allow":
         return worst
     if pending_write is not None:

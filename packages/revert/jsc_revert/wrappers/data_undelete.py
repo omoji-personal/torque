@@ -99,7 +99,7 @@ def run(args: argparse.Namespace) -> int:
         # ── Pre-snapshot ──────────────────────────────────────────────────
         # Build the (validated) undelete Apex now; persist it for forensics.
         apex_code = build_undelete_apex(args.sobject, args.record_id)
-        (ctx.snap_dir / "undelete_input.apex").write_text(apex_code, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "undelete_input.apex", apex_code)
 
         ctx.manifest["payload"] = {
             "object_api_name": args.sobject,
@@ -123,21 +123,29 @@ def run(args: argparse.Namespace) -> int:
                "--json"]
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=120)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
 
         sf_json = c.parse_sf_json_safely(stdout)
-        compiled_ok = True
-        if sf_json:
-            r = sf_json.get("result", {})
-            # apex run reports compile/exec success under result.success / .compiled
-            compiled_ok = bool(r.get("success", True)) and bool(r.get("compiled", True))
-
-        snapshot_status = "complete" if (exit_code == 0 and compiled_ok) else "failed"
-        ctx.manifest["snapshot_status"] = snapshot_status
+        result = c.success_result(sf_json) or {}
+        if c._interrupted(exit_code, stderr):
+            snapshot_status = "partial"
+        elif exit_code != 0 or result.get("success") is False or result.get("compiled") is False:
+            snapshot_status = "failed"
+        elif (result.get("success") is True and result.get("compiled", True) is True
+              and not result.get("exceptionMessage") and not result.get("compileProblem")):
+            snapshot_status = "complete"
+        else:
+            snapshot_status = "partial"
+        ctx.manifest["snapshot_status"] = "failed" if snapshot_status == "failed" else "partial"
         ctx.update_phase("underlying_command",
             status=snapshot_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")],
         )
+
+        if snapshot_status == "partial":
+            ctx.update_phase("post_finalize", status="partial")
+            return c.finish_record_capture(ctx, snapshot_status, before_ok=True, after_ok=False)
+        ctx.save()
 
         # ── Post-finalize: capture the now-undeleted row ──────────────────
         t0 = time.monotonic()
@@ -153,6 +161,7 @@ def run(args: argparse.Namespace) -> int:
                 print("Could not verify the restored record. Check the org before retrying.", file=sys.stderr)
                 return c.EXIT_POST_FINALIZE_FAILED
             ctx.manifest["payload"]["after_row"] = after_row
+            ctx.manifest["snapshot_status"] = "complete"
         ctx.update_phase("post_finalize",
             status="complete", duration_seconds=round(time.monotonic() - t0, 2),
         )

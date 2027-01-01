@@ -11,7 +11,8 @@ Test a page or a journey in a browser as a named user, sent in through the Sales
 First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task browser-test --task sign-in --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
-and what is wrong with `torque lesson stale <id> --reason <why>`.
+and what is wrong with `torque lesson stale <id> --reason <why>`. Append the same workspace and client
+options to both commands.
 
 ## Sign the host's browser tab in
 
@@ -21,9 +22,9 @@ it in yourself. Do not ask the consultant to sign in to an org the CLI is author
 1. Run `torque browser login --target-org <org-alias> --workspace <private-path> --client <client-name>`
    in the background. It prints one local address and waits.
 2. Navigate the tab to that address with the host's browser tool, as printed. Never fetch it with
-   curl or a web fetch tool. The command then says the tab was sent (event `sent`,
-   `session_verified: false`), names the org, its edition and the user, and exits. It cannot see
-   the tab, so nothing is signed in until you have looked.
+   curl or a web fetch tool. On success the command says it sent the tab and names the org.
+   It gives the edition and username when known. With `--json` the event is `sent` with
+   `session_verified: false`. The command cannot see the tab.
 3. Wait until the tab shows the org's page (an action sent while it still redirects can fail),
    then check which user it shows before testing: the User Id or the user menu for a sign-in as
    the alias's own user; the "Logged in as" banner after Log in as.
@@ -39,13 +40,15 @@ session, leave unrelated tabs alone, and treat browser journeys as able to write
 establish side effects and cleanup within task scope.
 
 To test as another user, see `/qa-multiprofile` (`--as-alias`, `--as-user`). For a scripted
-Playwright browser, `torque browser login --target-org <org-alias> --storage-state <path>` writes a
-session file (keep it out of repositories; `torque browser logout --storage-state <path>` deletes
-it). In a connected or build-only workspace neither is available (`torque browser login` exits 6):
-in a connected workspace use `torque browser browser <flow-name>` under a granted browser window;
-in a build-only workspace the consultant runs the browser test and you prepare the steps and the
-expected results. `torque doctor --for browser-login` says whether this machine can send a tab in.
-`DEBUG`, `DEBUG_FILE` and `PWDEBUG` stop every Torque browser run that signs in: unset them, or
+Playwright browser, install the browser extra and Chromium. Run
+`torque browser login --target-org <org-alias> --workspace <private-path> --client <client-name> --storage-state <path>`.
+Choose an unused path outside repositories or reuse an unchanged Torque session file
+with its marker. `torque browser logout --storage-state <path>` removes a recognised file.
+Both forms of login exit 6 in connected or build-only mode. In a connected workspace use the
+packaged command below under a granted browser window. In a build-only workspace the consultant
+runs the browser test and you prepare the steps and expected results.
+`torque doctor --for browser-login` checks the CLI dependency. Verify sign-in in the tab.
+`DEBUG`, `DEBUG_FILE` and `PWDEBUG` stop Playwright sign-in. Unset them first, or
 debug a script that loads a `--storage-state` file.
 
 ## Torque's packaged journeys
@@ -54,10 +57,11 @@ debug a script that loads a `--storage-state` file.
 torque browser browser <flow-name> --target-org <org-alias> --workspace <private-path> --client <client-name>
 ```
 
-Run only a journey the installed help lists; client journeys live in the client's private
-configuration. Add `--headed` when helpful, except under a browser window a delegated approver
-granted: there Torque's browser runs headless only and `--headed` is refused. This route signs in
-as the CLI's admin user: label its results admin-only.
+Torque ships `smoke_login`. A selected client can also have trusted Python journeys in
+`config/browser-flows/`. Add `--headed` when helpful, except under a browser window a
+delegated approver granted. There Torque's browser runs headless only. The command labels the
+CLI user `admin`. A page username that differs from the alias's username stops the test.
+Report the observed user. The label alone proves no permissions.
 
 ## Evidence and cleanup
 

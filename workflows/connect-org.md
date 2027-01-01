@@ -24,10 +24,12 @@ application or request full scopes as the automatic fallback.
 Verify the connection and identity with
 `sf data query --query "SELECT Id, Name, IsSandbox, OrganizationType FROM Organization" --target-org <org-alias> --json`,
 which prints no credential. Save the alias and verified identity in the private client context.
+If this is the client's new configured alias, use `torque client set-org --workspace <private-path> --client <client-name> --target-org <org-alias>`.
+This records the alias locally and leaves consent unchanged.
 Never print access tokens, frontdoor URLs or keys: not with `sf org display` (older Salesforce
 CLIs print the token), `sf org open --url-only` or `sf org auth show-*`. To open the org in a
-browser tab, use `torque browser login` (see `/qa-browser`). A test user's alias is authorized by
-the consultant, once, by hand.
+browser tab, use `torque browser login` (see `/qa-browser`). The consultant authorizes a test
+user's alias by hand and renews the authorization when needed.
 An authenticated org can be used for work the user already authorized. In a connected workspace
 it also needs the client's recorded consent, and each write an approval.
 

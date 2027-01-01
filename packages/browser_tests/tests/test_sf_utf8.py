@@ -9,12 +9,14 @@ from jsc_browser_tests.sf_client import SfClient, SfError
 
 
 @pytest.mark.parametrize("method,args", [("_run", ["data", "query"]), ("_run_raw", ["org", "open"])])
-def test_browser_sf_uses_utf8_with_legacy_locale(monkeypatch, method, args):
+def test_browser_sf_uses_utf8_with_legacy_locale(monkeypatch, method, args, windows_sf_cmd):
     monkeypatch.setattr(locale, "getencoding", lambda: "cp1252", raising=False)
     monkeypatch.setattr(locale, "getpreferredencoding", lambda *a: "cp1252")
     monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252", raising=False)
     original = subprocess.run
     def run(command, **kwargs):
+        # We substitute Python for the entire sf command, including cmd.exe.
+        kwargs.pop("executable", None)
         return original([sys.executable, "-c", "import os; os.write(1, bytes.fromhex('7b2276616c7565223a22c3a9227d'))"], **kwargs)
     monkeypatch.setattr(subprocess, "run", run)
     assert getattr(SfClient("synthetic"), method)(args)["value"] == "\u00e9"

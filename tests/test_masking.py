@@ -1,6 +1,7 @@
 """The optional masking part, with stand-in models. Every value here is made up."""
 import json
 import re
+import unicodedata
 
 import pytest
 
@@ -125,6 +126,22 @@ def test_a_first_name_alone_is_masked_when_the_full_name_was_found():
     text = "Mai Sample called. Mai will write; may need help. MAI, Mail and Sample too. The samples are in."
     found = find(text, [("one", lambda t: [hit(t, "Mai Sample")])])
     assert [text[s.start:s.end] for s in found] == ["Mai Sample", "Mai", "MAI", "Sample"]
+
+
+@pytest.mark.parametrize("source", ["NFC", "NFD"])
+@pytest.mark.parametrize("repeat", ["NFC", "NFD"])
+@pytest.mark.parametrize("name", ["José Muñoz", "Noë\u0301l Díaz-León", "André-Marie D'Ávila", "Zoë O’Néill"])
+def test_repeated_name_parts_keep_their_accents_and_original_offsets(source, repeat, name):
+    full = unicodedata.normalize(source, name)
+    first, last = unicodedata.normalize(repeat, name).split()
+    texts = [f"🌼 {last}!", f"Ask {full}.", f"({first}) Jose, Munoz, Joséphine."]
+    spans = finder.find_many(texts, [stand_in((full, "PERSON"))])
+    for text, found, part in zip(texts, spans, (last, full, first)):
+        assert values(text, found) == [("PERSON", part)]
+        assert (found[0].start, found[0].end) == (text.index(part), text.index(part) + len(part))
+    copies, replacements, _ = tokens.mask(texts, spans)
+    assert copies == ["🌼 PERSON_001!", "Ask PERSON_002.", "(PERSON_003) Jose, Munoz, Joséphine."]
+    assert [tokens.restore(copy, replacements) for copy in copies] == [(text, 0) for text in texts]
 
 
 def test_small_words_and_initials_of_a_name_are_not_masked_alone():

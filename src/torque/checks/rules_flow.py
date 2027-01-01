@@ -1,6 +1,7 @@
 """Flow rules. Each reads the flow file only; activation in the org is `torque check deployed`'s job."""
 from __future__ import annotations
 
+import ast
 from collections import defaultdict
 import re
 
@@ -168,6 +169,35 @@ def _has_entry(start) -> bool:
     return bool(start.all("filters") or start.value("filterFormula"))
 
 
+def _change_required(logic, checks):
+    """For OR every way through must require a change. For AND one such term is enough."""
+    logic = logic.casefold()
+    if logic in ("", "and"):
+        return any(checks)
+    if logic == "or":
+        return bool(checks) and all(checks)
+
+    # Custom Flow logic numbers the conditions from 1. Read only the grouping
+    # of those numbers with AND and OR. Unknown logic gives no assurance.
+    def required(node):
+        if isinstance(node, ast.BoolOp):
+            combine = all if isinstance(node.op, ast.Or) else any
+            return combine(required(child) for child in node.values)
+        return (isinstance(node, ast.Constant) and type(node.value) is int
+                and 1 <= node.value <= len(checks) and checks[node.value - 1])
+
+    if not re.fullmatch(r"(?:[0-9()\s]|and|or)+", logic):
+        return False
+    try:
+        return required(ast.parse(logic, mode="eval").body)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
+def _changed(test, value):
+    return test.value("operator") == "IsChanged" and value is not None and value.flag("booleanValue")
+
+
 def entry_conditions(comp, flow, ctx):
     trigger, when = _trigger(flow)
     if trigger not in RECORD_TRIGGERS:
@@ -182,8 +212,8 @@ def entry_conditions(comp, flow, ctx):
                         line=start.line, subject="entry", match_lines={start.line, flow.line})]
     if when not in ("Update", "CreateAndUpdate") or start.flag("doesRequireRecordChangedToMeetCriteria"):
         return []
-    if (CHANGE_AWARE.search(start.value("filterFormula")) or
-            any(f.value("operator") == "IsChanged" for f in start.all("filters"))):
+    checks = [_changed(f, f.child("value")) for f in start.all("filters")]
+    if CHANGE_AWARE.search(start.value("filterFormula")) or _change_required(start.value("filterLogic"), checks):
         return []
     reachable = _without_change_check(flow, start)
     effects = [e for e in flow_elements(flow) if e.value("name") in reachable
@@ -212,12 +242,12 @@ def _without_change_check(flow, start) -> set[str]:
     formulas = {f.value("name"): f.value("expression") for f in flow.all("formulas")}
 
     def guarded(rule):
+        checks = []
         for cond in rule.all("conditions"):
             right = cond.child("rightValue")
             refs = [cond.value("leftValueReference"), right.value("elementReference") if right is not None else ""]
-            if cond.value("operator") == "IsChanged" or any(_reads_prior(r, formulas) for r in refs if r):
-                return True
-        return False
+            checks.append(_changed(cond, right) or any(_reads_prior(r, formulas) for r in refs if r))
+        return _change_required(rule.value("conditionLogic"), checks)
 
     elements = {e.value("name"): e for e in flow_elements(flow)}
     todo = [t for tag, t in targets(start) if tag != "faultConnector"]

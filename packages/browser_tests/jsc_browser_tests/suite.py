@@ -7,7 +7,19 @@ import hashlib
 import importlib
 import pkgutil
 from pathlib import Path
+from torque.workspace import is_link
 from .diagnostics import exception_detail, redact, artifact_child
+
+
+def _flow_files(root: Path):
+    def unreadable(exc):
+        raise exc
+
+    for folder, dirs, files in os.walk(root, onerror=unreadable):
+        dirs[:] = [d for d in dirs if not is_link(Path(folder, d))]
+        for name in files:
+            if name.endswith(".py"):
+                yield Path(folder, name)
 
 
 def discover_flows() -> list:
@@ -21,7 +33,7 @@ def discover_flows() -> list:
     found = [FLOW]
     for item in filter(None, os.environ.get("TORQUE_BROWSER_FLOWS", "").split(os.pathsep)):
         root = Path(item).expanduser().resolve()
-        paths = sorted(root.rglob("*.py")) if root.is_dir() else [root]
+        paths = sorted(_flow_files(root), key=lambda p: p.relative_to(root).as_posix()) if root.is_dir() else [root]
         for path in paths:
             if path.name.startswith("_"):
                 continue
@@ -82,6 +94,7 @@ async def _live_cell_executor(cell, config):
         cell.flow, var, config["target_org"], Path(config["run_dir"]),
         test_user=test_user, headed=config.get("headed", False),
         sf_client=config["sf"], values=config.get("values") or {}, runid=config.get("runid"),
+        expected_org_id=config.get("expected_org_id"),
     )
 
 
@@ -103,6 +116,9 @@ async def _live_preflight(config):
     async with async_playwright() as pw:
         # Asked for once Playwright runs, just before the browser is sent to it.
         admin_auth = auth.get_admin_auth(sf, config["target_org"])
+        expected = config.get("expected_org_id") or seed.get("org_id_18")
+        if expected and admin_auth.org_id_18[:15] != expected[:15]:
+            raise auth.AuthError("The org changed before preflight. No flow was executed.")
         sess = await auth.open_session(pw, admin_auth,
                                        cdp_endpoint=auth.cdp_endpoint_from_env(),
                                        headed=config.get("headed", False))
@@ -144,6 +160,13 @@ async def run_suite(config) -> int:
     if isinstance(sf, SfClient) and sf.target_org != target_org:
         raise ValueError("Suite target org differs from the Salesforce client target")
 
+    outputs = [Path(config[key]) for key in ("manifest_path", "report_md_path", "audit_log") if config.get(key)]
+    if (any(p.is_symlink() or (p.exists() and not p.is_file()) for p in outputs)
+            or len({os.path.normcase(str(p.resolve())).casefold() for p in outputs}) != len(outputs)):
+        import sys
+        print("Choose separate regular files for the manifest, report and audit log.", file=sys.stderr)
+        return 2
+
     flows = config.get("flows")
     if flows is None:
         flows = discover_flows()
@@ -172,8 +195,20 @@ async def run_suite(config) -> int:
         from .provisioning.teardown import MissingCount, carrier_scope, verify_zero_leak
         base = Path(config.get("run_dir") or ".")
         run_dir = artifact_child(base, runid)
-        run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
+        except FileExistsError:
+            import sys
+            print("This browser run folder already exists. Use a new run ID.", file=sys.stderr)
+            return 2
         cell_config = {**config, "target_org": target_org, "run_dir": str(run_dir), "runid": runid}
+        expected = getattr(org_info, "org_id_18", None)
+        seeded = (config.get("seed") or {}).get("org_id_18")
+        if expected and seeded and expected[:15] != seeded[:15]:
+            import sys
+            print("The selected org differs from the browser seed. No flow was executed.", file=sys.stderr)
+            return 2
+        cell_config["expected_org_id"] = expected or seeded
         # Preserve the record-name prefix independently of the encoded artifact path.
         cells = expand_cells(flows, profiles)
         cell_config["profiles"] = list(dict.fromkeys(c.profile for c in cells if c.applicable))
@@ -204,7 +239,11 @@ async def run_suite(config) -> int:
             variation = str(getattr(cell.variation, "name", "") or "")
             cell_id = f"{cell.flow.spec.name}/{variation}/{cell.profile}"
             artifact_dir = ""
-            if stopped:
+            if cell.variation is None:
+                fr = FlowResult(flow_name=cell.flow.spec.name, profile=cell.profile,
+                                target_org=target_org, overall_status="INCOMPLETE",
+                                error="No variation is configured for this declared profile")
+            elif stopped:
                 fr = FlowResult(flow_name=cell.flow.spec.name, profile=cell.profile,
                                 target_org=target_org, overall_status="INCOMPLETE",
                                 error=_not_executed(preflight_results) if preflight_failed else
@@ -218,9 +257,13 @@ async def run_suite(config) -> int:
                 executed += 1
                 cell_dir = run_dir / artifact_dir
                 try:
-                    cell_dir.mkdir(exist_ok=True, mode=0o700)
+                    cell_dir.mkdir(exist_ok=False, mode=0o700)
                     ran_writer = ran_writer or getattr(cell.flow.spec, "writes", True)
                     fr = await executor(cell, {**cell_config, "run_dir": str(cell_dir), "cell_id": cell_id})
+                    if (not isinstance(fr, FlowResult) or fr.profile != cell.profile or fr.target_org != target_org
+                            or fr.flow_name not in (cell.flow.spec.name, getattr(cell.flow, "name", None))
+                            or not isinstance(fr.side_effects, dict)):
+                        raise ValueError("Browser result missing or for a different test, profile or org")
                 except Exception as exc:
                     fr = FlowResult(flow_name=cell.flow.spec.name, profile=cell.profile,
                                     target_org=target_org, overall_status="FAIL",
@@ -240,12 +283,16 @@ async def run_suite(config) -> int:
             if carriers and not preflight_failed:
                 if not ran_writer:
                     gap = ""  # A read-only run leaves no child records.
+                unknown = False
                 try:
                     survivors = verify_zero_leak(sf, runid, carriers)
                 except MissingCount as exc:
                     survivors = exc.survivors
+                    unknown = exc.query_failed
                     gap = f"{gap} {exc}".strip()
                 cleanup_status = "LEAK_OBSERVED" if survivors else ("NOT_CHECKED" if gap else "OBSERVED_CLEAR")
+                if unknown and not survivors:
+                    cleanup_status = "UNKNOWN"
                 cleanup_detail = gap or (f"Queried {len(carriers)} configured objects by this run's name prefix; "
                                          "no claim about objects outside that scope.")
             elif requires_writes and not preflight_failed:
@@ -269,6 +316,7 @@ async def run_suite(config) -> int:
                               "cleanup_status": cleanup_status, "cleanup_detail": cleanup_detail})
     md_path = config.get("report_md_path")
     if md_path:
-        Path(md_path).write_text(redact(report.render_md(results, score) + f"\nCleanup: {cleanup_status}. {cleanup_detail}\n"), encoding="utf-8")
+        from .login import write_private
+        write_private(Path(md_path), redact(report.render_md(results, score) + f"\nCleanup: {cleanup_status}. {cleanup_detail}\n"))
 
     return report.exit_code(score, write_gate_ok=write_gate_ok, teardown_leak=teardown_leak)

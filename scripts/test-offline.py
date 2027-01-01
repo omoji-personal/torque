@@ -72,7 +72,10 @@ def offline_environment(root: Path, scratch: Path) -> dict[str, str]:
     (support / "tools.json").write_text(json.dumps(local), encoding="utf-8")
     names = (*LIVE_TOOLS, *local, "python", "python3", "jsc", "torque")
     if os.name == "nt":
-        shim = f'@"{sys.executable}" "{support / "offline_support.py"}" '
+        # cmd expands percent signs even in quotes. Let it supply the shim's own directory
+        # so a non-ASCII temp path never has to round-trip through the batch code page.
+        python = sys.executable.replace("%", "%%")
+        shim = fr'@"{python}" "%~dp0..\bootstrap\offline_support.py" '
         for name in names:
             (bins / f"{name}.cmd").write_text(f"{shim}{name} %*\r\n", encoding="utf-8", newline="")
             # Git Bash finds a tool by its bare name only without an extension.
@@ -128,6 +131,16 @@ def source_paths(root: Path) -> list[Path]:
     return [root / "src", *packages]
 
 
+def collected_by_pytest(path: Path) -> bool:
+    """Whether pytest finds a test in this file. Such a file is not also run as an executable self-test."""
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    return any((isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_"))
+               or (isinstance(n, ast.ClassDef) and (n.name.startswith("Test") or any(
+                   (isinstance(base, ast.Attribute) and base.attr == "TestCase")
+                   or (isinstance(base, ast.Name) and base.id == "TestCase")
+                   for base in n.bases))) for n in tree.body)
+
+
 def standalone_summary(stdout: str) -> tuple[bool, str]:
     """Require measured completion from the inherited executable harnesses.
 
@@ -169,15 +182,19 @@ def windows_path_limit_applies() -> bool:
 def path_limit_note(scratch: Path, limited: bool) -> str:
     """Advice when a deep temporary folder meets Windows' path limit: some tests build
     evidence paths of about 190 characters inside it."""
-    if not limited or len(str(scratch)) <= 50:
+    units = len(str(scratch).encode("utf-16-le", errors="surrogatepass")) // 2
+    if not limited or units <= 50:
         return ""
-    return (f"Note: Windows long paths are off and the temporary folder {scratch} is {len(str(scratch))} "
-            "characters long, so tests that build deep evidence paths can fail with FileNotFoundError or a "
+    return (f"Note: Windows long paths are off and the temporary folder {scratch} is {units} "
+            "UTF-16 units long, so tests that build deep evidence paths can fail with FileNotFoundError or a "
             "path-limit refusal. Set TMP and TEMP to a short folder, such as C:\\tq, or enable long paths "
             "(LongPathsEnabled).")
 
 
 def main():
+    # The children write UTF-8. A redirected Windows console otherwise re-encodes their summaries as ANSI.
+    if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty() and not os.environ.get("PYTHONIOENCODING"):
+        sys.stdout.reconfigure(encoding="utf-8")
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--pytest-only", action="store_true")
@@ -203,13 +220,7 @@ def main():
         # The latter report failures by process exit and must not be silently just imported.
         standalone = []
         for path in sorted((root / "packages").glob("*/tests/test*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            collected = any((isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_"))
-                            or (isinstance(n, ast.ClassDef) and (n.name.startswith("Test") or any(
-                                (isinstance(base, ast.Attribute) and base.attr == "TestCase")
-                                or (isinstance(base, ast.Name) and base.id == "TestCase")
-                                for base in n.bases))) for n in tree.body)
-            if not collected:
+            if not collected_by_pytest(path):
                 standalone.append(path)
         ignores = [f"--ignore={p.relative_to(root).as_posix()}" for p in standalone]
         # A short tmp_path base inside the scratch folder: some tests build evidence
@@ -231,7 +242,7 @@ def main():
                 label = path.relative_to(root).as_posix()
                 try:
                     run = subprocess.run([sys.executable, str(path)], cwd=root, env=env,
-                                         capture_output=True, text=True, timeout=180)
+                                         capture_output=True, text=True, encoding=env["PYTHONIOENCODING"], timeout=180)
                 except subprocess.TimeoutExpired:
                     print(f"INCOMPLETE {label}: executable fixture suite exceeded 180 seconds", file=sys.stderr)
                     code = 1

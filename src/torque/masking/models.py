@@ -18,6 +18,7 @@ import shutil
 from urllib.request import urlopen
 import warnings
 
+from ..workspace import exclusive_temporary, replace_file
 from .finder import Detector, FinderProblem
 from .spans import Span, merge_spans
 
@@ -281,20 +282,22 @@ def download(say: Callable[[str], None]) -> None:
     for model, name, path, size, digest in wanted:
         say(f"Loading {model.name}: {name} ({size / 1e6:,.1f} MB)")
         path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_name(path.name + ".part")
+        part = None
         try:
             found = hashlib.sha256()
-            with _open(f"{SITE}/{model.repo}/resolve/{model.revision}/{name}", timeout=60) as source, \
-                    open(part, "wb") as target:
+            fd, part = exclusive_temporary(path.parent, ".torque-", ".part", short=True)
+            with os.fdopen(fd, "wb") as target, \
+                    _open(f"{SITE}/{model.repo}/resolve/{model.revision}/{name}", timeout=60) as source:
                 while block := source.read(1 << 20):
                     found.update(block)
                     target.write(block)
             if found.hexdigest() != digest:
                 raise FinderProblem(f"{name} of {model.name} is not the file Torque was tested with; "
                                     "it was thrown away")
-            os.replace(part, path)
+            replace_file(part, path)
         except OSError as exc:
             raise FinderProblem(f"{name} of {model.name} could not be loaded ({type(exc).__name__}); "
                                 "run the command again to go on") from None
         finally:
-            part.unlink(missing_ok=True)
+            if part is not None:
+                Path(part).unlink(missing_ok=True)

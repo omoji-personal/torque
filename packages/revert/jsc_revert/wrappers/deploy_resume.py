@@ -9,10 +9,10 @@ path as the original deploy. The wrapper just captures the resumed status.
 from __future__ import annotations
 
 import argparse
-import json
 import time
 
 from . import _common as c
+from ..job_outcomes import deployed_components
 
 
 def run(args: argparse.Namespace) -> int:
@@ -32,14 +32,16 @@ def run(args: argparse.Namespace) -> int:
     try:
         ctx.init_snapshot_dir()
         t0 = time.monotonic()
+        report = c.deployment_report(args.target_org, job_id)
         ctx.manifest["payload"] = {
             "deploy_id": job_id,
             "deploy_mode": "resume",
-            "before_status": _query_status(args.target_org, job_id),
+            "before_status": report.get("status", "unknown"),
             "after_status": None,
         }
         ctx.set_revert_capabilities()
-        ctx.update_phase("pre_snapshot", status="complete",
+        ctx.update_phase("pre_snapshot",
+            status="partial" if ctx.manifest["payload"]["before_status"] == "unknown" else "complete",
             duration_seconds=round(time.monotonic() - t0, 2))
         ctx.save()
 
@@ -54,32 +56,22 @@ def run(args: argparse.Namespace) -> int:
                "--wait", str(wait_min), "--json"]
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=timeout_s)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
         sf_json = c.parse_sf_json_safely(stdout)
-        snap_status, wrapper_exit = c.classify_deploy_status(sf_json, exit_code)
+        snap_status, wrapper_exit = c.classify_deploy_status(sf_json, exit_code, expected_job_id=job_id)
         ctx.manifest["snapshot_status"] = snap_status
         ctx.manifest["payload"]["after_status"] = snap_status
+        if snap_status == "complete":
+            ctx.manifest["payload"]["deployed_components"] = deployed_components(sf_json, earlier=report)
         ctx.update_phase("underlying_command",
             status=snap_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")])
         # Codex-R1-P1-02: auto-enqueue if still pending
         if snap_status == "pending_finalize_required":
+            ctx.save()
             c.auto_enqueue_if_pending(ctx, snap_status, job_id)
         ctx.update_phase("post_finalize", status="complete", duration_seconds=0.0)
         ctx.save()
         return wrapper_exit
     finally:
         ctx.release_lock()
-
-
-def _query_status(target_org: str, deploy_id: str) -> str:
-    cmd = ["sf", "project", "deploy", "report",
-           "--target-org", target_org,
-           "--job-id", deploy_id, "--json"]
-    code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=30)
-    if code != 0:
-        return "unknown"
-    try:
-        return json.loads(stdout).get("result", {}).get("status", "unknown")
-    except json.JSONDecodeError:
-        return "unknown"

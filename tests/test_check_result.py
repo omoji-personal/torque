@@ -53,6 +53,40 @@ def test_succeeded_validate(tmp_path):
     assert f"torque check metadata --changed-from {path}" in out.splitlines()[-1]
 
 
+@pytest.mark.parametrize("details", [{"runTestResult": None}])
+@pytest.mark.parametrize("counts,expected", [
+    ({"numberTestsTotal": 0, "numberTestsCompleted": 0}, "reported_success"),
+    ({"numberTestsTotal": "0", "numberTestsCompleted": "0"}, "reported_success"),
+    ({"numberTestsTotal": 2, "numberTestsCompleted": 2}, "incomplete"),
+    ({"numberTestsTotal": 0}, "incomplete"),
+    ({"numberTestsCompleted": 0}, "incomplete"),
+    ({}, "incomplete"),
+])
+def test_null_test_results_need_counts_that_say_none_ran(tmp_path, details, counts, expected):
+    path = tmp_path / "result.json"
+    body = {**VALIDATE_OK["result"], "details": details, **counts}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    report = json.loads(run("check", "result", str(path), "--json")[1])
+    assert report["assessment"] == expected
+    assert ("deploy report --job-id" in report["next_step"]) is (expected == "incomplete")
+
+
+def test_missing_test_results_do_not_hide_conflicting_totals(tmp_path):
+    path = tmp_path / "result.json"
+    body = {**VALIDATE_OK["result"], "details": {}, "numberTestsTotal": 2, "numberTestsCompleted": 0}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "conflicting_counts"
+
+
+def test_completed_tests_with_results_still_confirm_the_totals(tmp_path):
+    path = tmp_path / "result.json"
+    tests = {"numTestsRun": 2, "numFailures": 0, "failures": []}
+    body = {**VALIDATE_OK["result"], "details": {"runTestResult": tests},
+            "numberTestsTotal": 2, "numberTestsCompleted": 2}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "reported_success"
+
+
 @pytest.mark.parametrize("result", [
     {"checkOnly": True, "numberComponentsTotal": 1},
     {"checkOnly": True, "numberComponentErrors": 1},
@@ -421,3 +455,132 @@ def test_a_canceled_deploy_says_to_start_again(tmp_path):
 def test_a_failed_deploy_with_nothing_listed_still_asks_for_the_report(tmp_path):
     out = run("check", "result", _stopped(tmp_path, "Failed"))[1]
     assert "does not list what failed" in out.splitlines()[-1] and "deploy report" in out.splitlines()[-1]
+
+
+@pytest.mark.parametrize("code", [1, False, "failed", None])
+def test_a_saved_cli_failure_cannot_recommend_deployment(tmp_path, code):
+    path = tmp_path / "deploy-report.json"
+    path.write_text(json.dumps({"command": ["sf", "project", "deploy", "report"], "exit_code": code,
+                                "stdout": json.dumps(VALIDATE_OK)}), encoding="utf-8")
+    data = json.loads(run("check", "result", str(path), "--json")[1])
+    assert data["assessment"] != "reported_success"
+    assert "then deploy" not in data["next_step"]
+
+
+@pytest.mark.parametrize("where", ["command", "result", "outer"])
+def test_conflicting_jobs_do_not_supply_a_result_or_scope(tmp_path, where):
+    other = "0Af000000000009AAA"
+    if where == "command":
+        value = {"command": ["sf", "project", "deploy", "report", "--job-id", other], "exit_code": 0,
+                 "stdout": json.dumps(VALIDATE_OK)}
+    elif where == "result":
+        value = {**VALIDATE_OK["result"], "jobId": other}
+    else:
+        value = {**DEPLOY_FAILED["result"], "result": VALIDATE_OK["result"]}
+    path = tmp_path / "acme.json"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    summary = json.loads(run("check", "result", str(path), "--counts-only")[1])
+    assert summary["assessment"] == "ambiguous_json" and "counts" not in summary
+    assert run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")[0] == 2
+
+
+def test_a_saved_deploy_report_accepts_the_short_form_of_the_same_job(tmp_path):
+    path = tmp_path / "deploy-report.json"
+    path.write_text(json.dumps({"command": ["sf", "project", "deploy", "report", "--job-id",
+                                            VALIDATE_OK["result"]["id"][:15]],
+                                "exit_code": 0, "stdout": json.dumps(VALIDATE_OK)}), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "reported_success"
+
+
+def test_a_record_id_is_not_a_deploy_job_id(tmp_path):
+    path = tmp_path / "acme.json"
+    path.write_text(json.dumps({**VALIDATE_OK["result"], "id": "001000000000003AAA"}), encoding="utf-8")
+    data = json.loads(run("check", "result", str(path), "--json")[1])
+    assert data["assessment"] == "incomplete" and "--job-id ID" in data["next_step"]
+
+
+def test_a_damaged_component_name_cannot_be_successfully_decoded(tmp_path):
+    path = tmp_path / "acme.json"
+    path.write_bytes(json.dumps(VALIDATE_OK).encode("utf-8").replace(b"Hours", b"H\xffurs"))
+    code, out, err = run("check", "result", str(path), "--counts-only")
+    assert code == 2 and not err and json.loads(out)["assessment"] == "unreadable"
+
+
+def test_a_deeply_nested_answer_in_a_saved_report_is_unreadable(tmp_path):
+    path = tmp_path / "acme.json"
+    path.write_text(json.dumps({"command": ["acme"], "exit_code": 0,
+                                "stdout": '{"result":' + "[" * 15000 + "]" * 15000 + "}"}), encoding="utf-8")
+    code, out, err = run("check", "result", str(path), "--counts-only")
+    assert code == 2 and not err and json.loads(out)["assessment"] == "unreadable"
+
+
+@pytest.mark.parametrize("missing", ["id", "checkOnly"])
+def test_missing_job_details_do_not_hide_inconsistent_counts(tmp_path, missing):
+    path = tmp_path / "acme.json"
+    body = {k: v for k, v in VALIDATE_OK["result"].items() if k != missing}
+    path.write_text(json.dumps({**body, "numberTestsTotal": 2}), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "conflicting_counts"
+    assert run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")[0] == 2
+
+
+@pytest.mark.parametrize("bad", [None, {}, {"type": "Flow", "fullName": "Acme", "state": "unknown"},
+                                 {"state": "Changed"}, {"state": "Created", "type": "Flow", "fullName": " "},
+                                 {"state": "Changed", "type": "Flow", "fullName": "Beta", "success": False}])
+def test_an_unusable_component_cannot_silently_shrink_the_scope(tmp_path, bad):
+    path = tmp_path / "acme.json"
+    body = {**VALIDATE_OK["result"], "files": [*VALIDATE_OK["result"]["files"], bad]}
+    body.pop("numberComponentsTotal")
+    path.write_text(json.dumps(body), encoding="utf-8")
+    assert run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")[0] == 2
+    assert deploy_result.read(str(path)).counts()["created"] is None
+
+
+@pytest.mark.parametrize("damage", [{"numberComponentErrors": "?"}, {"numberComponentsDeployed": False},
+                                     {"files": [{"state": "Created"}]}])
+def test_a_zero_total_does_not_make_damaged_rows_or_counts_a_known_empty_job(tmp_path, damage):
+    path = tmp_path / "acme.json"
+    body = {**VALIDATE_OK["result"], "numberComponentsTotal": 0, "files": [], **damage}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    assert not deploy_result.read(str(path)).explicit_empty()
+    assert run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")[0] == 2
+
+
+@pytest.mark.parametrize("shape", ["list", "unfinished list", "null status", "joined option", "no option value"])
+def test_a_malformed_wrapper_cannot_establish_reported_success(tmp_path, shape):
+    body = json.dumps(VALIDATE_OK)
+    path = tmp_path / "acme.json"
+    if shape.startswith("list") or shape == "unfinished list":
+        body = "[" + body + ("]" if shape == "list" else "")
+    elif shape == "null status":
+        body = json.dumps({**VALIDATE_OK, "status": None})
+    else:
+        flag = "--job-id=0Af000000000004AAA" if shape == "joined option" else "--job-id"
+        body = json.dumps({"command": ["sf", "project", "deploy", "report", flag], "stdout": body})
+    path.write_text(body, encoding="utf-8")
+    code, out, err = run("check", "result", str(path), "--counts-only")
+    assert code == 0 and not err and json.loads(out)["assessment"] == "ambiguous_json"
+
+
+def test_a_typed_component_that_shares_a_manifest_name_is_not_lost(tmp_path):
+    path = tmp_path / "acme.json"
+    item = {"componentType": "CustomMetadata", "fullName": "Package.Xml", "changed": True}
+    path.write_text(json.dumps(_succeeded([MANIFEST, item])), encoding="utf-8")
+    result = deploy_result.read(str(path))
+    assert result.counts()["changed"] == 1 and result.assessment() == "reported_success"
+
+
+def test_a_failed_row_in_successes_does_not_turn_into_a_change(tmp_path):
+    path = tmp_path / "acme.json"
+    item = {"componentType": "Flow", "fullName": "Acme", "state": "Failed", "changed": True, "success": False}
+    path.write_text(json.dumps(_succeeded([item])), encoding="utf-8")
+    assert deploy_result.read(str(path)).assessment() == "incomplete"
+    assert run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")[0] == 2
+
+
+def test_a_malformed_component_list_is_not_reported_as_absent(tmp_path):
+    path = tmp_path / "acme.json"
+    body = {**VALIDATE_OK["result"], "files": [*VALIDATE_OK["result"]["files"], {}]}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    code, out, err = run("check", "result", str(path))
+    assert code == 0 and not err and "no per-component list" not in out
+    assert "inconsistent or missing" in out

@@ -4,6 +4,8 @@ import subprocess
 import unittest
 from unittest import mock
 
+import pytest
+
 from jsc_qa import dispatcher
 
 
@@ -35,11 +37,12 @@ def dispatch(job):
 
 
 class MetaApiJobIdentityTests(unittest.TestCase):
+    @pytest.mark.usefixtures("windows_sf_cmd")
     def test_valid_representations_match_and_preserve_original_identifiers(self):
         for requested in (JOB15, JOB18):
             for returned in (JOB15, JOB18):
                 with self.subTest(requested=requested, returned=returned):
-                    with mock.patch.object(dispatcher.subprocess, "run",
+                    with mock.patch.object(dispatcher, "run_tool",
                                            return_value=report(returned)) as run:
                         result = dispatch(requested)
                     self.assertEqual(result.status, "PASS")

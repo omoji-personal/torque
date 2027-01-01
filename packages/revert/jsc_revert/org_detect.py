@@ -6,12 +6,11 @@ This module remains importable with only the revert package on sys.path.
 """
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from typing import NamedTuple
 
-from . import tool_launch
+from . import evidence_json, tool_launch
 
 
 class OrgInfo(NamedTuple):
@@ -48,7 +47,7 @@ def _sf_result(command: list[str], timeout_seconds: int) -> dict | None:
                                timeout=timeout_seconds)
         if proc.returncode != 0:
             return None
-        data = json.loads(proc.stdout)
+        data = evidence_json.loads(proc.stdout)
     except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
         return None
     if (not isinstance(data, dict) or type(data.get("status")) is not int

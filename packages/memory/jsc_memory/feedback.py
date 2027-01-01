@@ -53,7 +53,10 @@ def _owned(scopes: Scopes, item: Lesson, action: str) -> Path:
 
 def _fresh(scopes: Scopes, item: Lesson) -> Lesson:
     """The lesson as its file says now, read again under the lock."""
-    return storage.resolve(storage.read_folder(scopes.folder(item.scope), item.scope, scopes), item.id)
+    for current in storage.read_folder(scopes.folder(item.scope), item.scope, scopes):
+        if current.id == item.id and current.path == item.path:
+            return current
+    raise storage.NotFound("The selected lesson moved or changed ID. Read it again before retrying.")
 
 
 def _clean(scopes: Scopes, scope: str, text: str) -> str:
@@ -89,7 +92,8 @@ def helpful(scopes: Scopes, wanted: str, note: str = "", session: str | None = N
     if item.state == "retired":
         raise LessonError(f"{item.id} is retired. If it helped after all, bring it back first: "
                           f"torque lesson restore {item.id}")
-    _event(scopes, item, "helpful", note=_clean(scopes, item.scope, note), session=session)
+    _event(scopes, item, "helpful", note=_clean(scopes, item.scope, note),
+           session=_clean(scopes, item.scope, session or ""))
     return item
 
 
@@ -102,6 +106,8 @@ def stale(scopes: Scopes, wanted: str, reason: str, superseded_by: str | None = 
     newer = find(scopes, superseded_by) if superseded_by else None
     if newer is not None and newer.id == item.id:
         raise LessonError("a lesson cannot supersede itself.")
+    if newer and item.scope in ("firm", "platform") and newer.scope in record.ENGAGEMENT_SCOPES:
+        raise LessonError("A private replacement is unavailable to the other clients of this shared lesson.")
     reason = _clean(scopes, item.scope, reason)
     if newer is not None and newer.scope != "platform" and item.id not in newer.supersedes:
         folder = scopes.folder(newer.scope)
@@ -208,6 +214,7 @@ def edit(scopes: Scopes, wanted: str, assignments) -> tuple[Lesson, list[str]]:
             else:
                 data[key] = words if key in ("supersedes", "promoted_to") else value
         edited = record.from_front_matter(data, item.body, path=item.path)
+        edited.saved_bytes = item.saved_bytes
         if not edited.title:
             raise LessonError("a lesson needs a title.")
         found = scrubber.scrub_lesson(

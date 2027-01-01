@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from . import _common as c
+from . import _bulk_csv
 from .. import bundle
 
 
@@ -44,7 +45,15 @@ def run(args: argparse.Namespace) -> int:
             return c.EXIT_PRESNAP_FAILED_PROD if ctx.org.is_production else c.EXIT_PRESNAP_FAILED_SANDBOX
 
         # Extract record IDs from CSV
-        ids = _ids_from_csv(input_path)
+        try:
+            ids = _ids_from_csv(input_path)
+        except (OSError, ValueError, csv.Error):
+            ctx.manifest["snapshot_status"] = "failed"
+            message = "Could not read one unambiguous ID per CSV row. No delete was submitted."
+            ctx.update_phase("pre_snapshot", status="failed", error=message)
+            ctx.save()
+            print(message, file=sys.stderr)
+            return c.EXIT_PRESNAP_FAILED_PROD
         # Query before-state (always — even on hard delete, we want the forensic CSV)
         before_csv = ctx.snap_dir / "before.csv"
         capture = {}
@@ -96,12 +105,12 @@ def run(args: argparse.Namespace) -> int:
             cmd.append("--hard-delete")
         exit_code, stdout, stderr = c.run_sf_subprocess(cmd, timeout_seconds=timeout_s)
         duration = round(time.monotonic() - t0, 2)
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
         c.bundle.atomic_write_json(ctx.snap_dir / "underlying-command.json",
             {"command": cmd, "exit_code": exit_code, "stdout": stdout, "stderr": stderr})
         sf_json = c.parse_sf_json_safely(stdout)
         # Codex-R1-P1-04: bulk-specific classifier
-        snap_status, wrapper_exit, job_id = c.capture_bulk_outcome(ctx, sf_json, exit_code)
+        snap_status, wrapper_exit, job_id = c.record_bulk_submission(ctx, sf_json, exit_code)
         ctx.manifest["payload"]["bulk_job_id"] = job_id
         ctx.manifest["snapshot_status"] = snap_status
         ctx.update_phase("underlying_command",
@@ -118,14 +127,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _ids_from_csv(path: Path) -> list[str]:
-    text = path.read_text(encoding="utf-8-sig")
-    reader = csv.DictReader(io.StringIO(text))
-    ids: list[str] = []
-    for row in reader:
-        rid = row.get("Id") or row.get("ID") or row.get("id")
-        if rid:
-            ids.append(rid)
-    return ids
+    return _bulk_csv.parse_identifiers(path, "Id")[0]
 
 
 PAGE_SIZE = 200
@@ -159,24 +161,35 @@ def _query_all_fields(target_org: str, sobject: str, ids: list[str],
     if code:
         return failed("Object describe failed; no complete field inventory is available.")
     try:
-        described = json.loads(stdout)["result"]["fields"]
+        result = _bulk_csv.success_result(c.parse_sf_json_safely(stdout))
+        described = result.get("fields") if result else None
         if not isinstance(described, list) or not described:
             raise ValueError("missing fields")
         if any(not isinstance(field, dict) for field in described):
             raise ValueError("malformed field")
-        rows = [field for field in described if not field.get("deprecatedAndHidden")]
+        uncertain = [str(field.get("name", "(unnamed)")) for field in described
+                     if not isinstance(field.get("deprecatedAndHidden"), bool)]
+        binary = [field["name"] for field in described
+                  if field.get("type") == "base64" and field.get("deprecatedAndHidden") is not True]
+        problems = []
+        if uncertain:
+            problems.append("Missing or non-boolean deprecatedAndHidden for: " + ", ".join(uncertain))
+        if binary:
+            problems.append("Binary field content needs a separate export before deletion: " + ", ".join(binary))
+        if problems:
+            return failed(". ".join(problems))
+        rows = [field for field in described if not field["deprecatedAndHidden"]]
         fields = list(dict.fromkeys(field["name"] for field in rows))
         if "Id" not in fields or any(not isinstance(field, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", field) for field in fields):
             raise ValueError("invalid field inventory")
         capture["fields_requested"] = fields
-        binary = [field["name"] for field in rows if field.get("type") == "base64"]
-        if binary:
-            return failed("Binary field content needs a separate export before deletion: " + ", ".join(binary))
     except (ValueError, KeyError, TypeError):
         return failed("Object describe returned an invalid field inventory.")
     merged = {}
     remaining = [field for field in fields if field != "Id"]
-    batches = [remaining[i:i + FIELD_PAGE_SIZE] for i in range(0, len(remaining), FIELD_PAGE_SIZE)] or [[]]
+    if not any(field.lower() not in ("id", "attributes") for field in remaining):
+        return failed("The capture would contain only Id. No record values are available to back up.")
+    batches = [remaining[i:i + FIELD_PAGE_SIZE] for i in range(0, len(remaining), FIELD_PAGE_SIZE)]
     for chunk_start in range(0, len(ids), PAGE_SIZE):
         chunk = ids[chunk_start:chunk_start + PAGE_SIZE]
         expected = {rid[:15] for rid in chunk}
@@ -189,16 +202,16 @@ def _query_all_fields(target_org: str, sobject: str, ids: list[str],
             if code:
                 return failed("A field/record query failed; the capture is incomplete.")
             try:
-                result = json.loads(stdout)["result"]
-                records = result["records"]
-                if not isinstance(records, list) or result.get("done") is False:
+                records = _bulk_csv.query_records(stdout)
+                if records is None:
                     raise ValueError("incomplete response")
                 observed = set()
                 for row in records:
                     if not isinstance(row, dict) or any(column not in row for column in columns):
                         raise ValueError("missing field")
                     rid = row["Id"]
-                    if not isinstance(rid, str) or rid[:15] not in expected or rid[:15] in observed:
+                    if (not isinstance(rid, str) or not re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", rid)
+                            or rid[:15] not in expected or rid[:15] in observed):
                         raise ValueError("unexpected record")
                     observed.add(rid[:15])
                     merged.setdefault(rid[:15], {}).update({column: row[column] for column in columns})

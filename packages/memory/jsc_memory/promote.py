@@ -10,6 +10,7 @@ shared and shipped guidance is changed by a person, or by a pull request.
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 import re
 
@@ -21,7 +22,8 @@ from .storage import Scopes
 
 TARGETS = ("firm", "platform", "rule", "skill", "recipe", "check")
 _FENCE = "~~~~"
-_BLOCK = re.compile(r"^~~~~lesson[ \t]*\n(.*)\n~~~~[ \t]*$", re.S | re.M)
+_BLOCK = re.compile(r"^~~~~lesson[ \t]*\n(.*?)\n~~~~[ \t]*$", re.S | re.M)
+_LONG_BLOCK = re.compile(r"^(~{5,})lesson[ \t]*\n(.*?)\n\1[ \t]*$", re.S | re.M)
 _DESTINATION = {
     "firm": "this workspace's firm lessons (`lessons/`), shown for every client and initiative",
     "platform": "the `lessons/` folder of the Torque repository, through a pull request (it then ships to everyone)",
@@ -89,13 +91,17 @@ def propose(scopes: Scopes, wanted: str, target: str, name: str = "") -> dict:
     # A wider-scope copy carries only the keys Torque knows: a key a person added to the
     # file is theirs to judge, so it is named in the proposal and left out of the text.
     copy = replace(item, applies={key: list(values) for key, values in item.applies.items()},
-                   evidence=[dict(entry) for entry in item.evidence], supersedes=[], promoted_to=[],
-                   extra={}, path=None)
+                   evidence=[{k: v for k, v in entry.items() if k in ("type", "ref", "date")}
+                             for entry in item.evidence], supersedes=[], promoted_to=[],
+                   extra={}, applies_extra={}, path=None)
     terms = scrubber.workspace_terms(scopes.workspace)
     found = scrubber.scrub_lesson(copy, firm_terms=terms, generalize=True)
     if found.refused:
         raise Refused(found.refusal(target).replace("Not saved", "No proposal written"), found)
     left_out = [_key_name(key, terms) for key in item.extra]
+    left_out.extend("applies." + _key_name(key, terms) for key in item.applies_extra)
+    left_out.extend("evidence." + _key_name(k, terms) for entry in item.evidence for k in entry
+                    if k not in ("type", "ref", "date"))
     if target in ("firm", "platform"):
         taken = storage.readable_ids(scopes) | shipped_ids() | {item.id}
         copy.id, copy.scope, copy.created, copy.review_by = record.new_id(day, taken), target, day, record.later(day)
@@ -103,6 +109,7 @@ def propose(scopes: Scopes, wanted: str, target: str, name: str = "") -> dict:
     else:
         text = _text_for(copy, target)
     custom = sorted(set(scrubber.CUSTOM_NAME.findall(text)))
+    name = feedback._clean(scopes, "firm", name)
     label = f" `{name}`" if name else ""
     replaced = ", ".join(f"{kind} ({count})" for kind, count in found.masked.items()) or "nothing"
     path = storage._private_dir(folder) / f"promote-{item.id}-to-{target}.md"
@@ -113,7 +120,10 @@ def propose(scopes: Scopes, wanted: str, target: str, name: str = "") -> dict:
                   f"longer shown twice: `torque lesson edit {item.id} --set promoted_to={target}:"
                   f"{name or 'NAME'}`")
     front = {"proposal": "promote", "lesson": item.id, "from": item.scope, "to": target, "name": name,
-             "created": day, "replaced": dict(found.masked), "left_out": left_out}
+             "created": day, "replaced": dict(found.masked), "left_out": left_out,
+             "source_hash": hashlib.sha256(record.render(item).encode()).hexdigest()}
+    # Choose a fence longer than any example in the lesson itself.
+    fence = "~" * max(len(_FENCE), 1 + max(map(len, re.findall(r"^~+", text, re.M)), default=0))
     body = "\n".join([
         "---", *(f"{key}: {record._yaml(value)}" for key, value in front.items()), "---",
         f"# Proposal: promote {item.id} to {target}{label}", "",
@@ -125,10 +135,10 @@ def propose(scopes: Scopes, wanted: str, target: str, name: str = "") -> dict:
         *([f"Custom names in this text: {', '.join(custom)}. A firm lesson may name fields; confirm none of these "
            "identifies the client (a field only that client has)."] if custom else []), "",
         "## Text", "", "Edit it here if it needs rewording; the text between the fences is what is applied.", "",
-        f"{_FENCE}lesson", text, _FENCE, "",
+        f"{fence}lesson", text, fence, "",
         "## To confirm", "", *(f"- [ ] {line}" for line in _CONFIRM[target]), "",
         "## Apply", "", apply_line, ""])
-    storage._atomic_write(path, body)
+    path = review.write_draft(path, body)
     return {"proposal": str(path), "lesson": item.id, "from": item.scope, "to": target, "name": name,
             "replaced": dict(found.masked), "left_out": left_out, "custom_names": custom, "text": text,
             "applies_itself": target == "firm"}
@@ -152,8 +162,8 @@ def _read(scopes: Scopes, proposal: str) -> tuple[Path, dict, str]:
     name in the selected scope's proposals folder."""
     path = Path(proposal).expanduser()
     folder = review.proposals_dir(scopes)
-    if not path.is_file() and folder is not None and (folder / path.name).is_file():
-        path = folder / path.name
+    if proposal == path.name and folder is not None and (folder / path.name).is_file():
+        path = storage._checked(folder / path.name)
     if scopes.foreign(path):
         raise LessonError(f"{proposal} lies in the folder of another client or initiative; select the one the "
                           "lesson comes from: --workspace PATH --client NAME.")
@@ -163,10 +173,24 @@ def _read(scopes: Scopes, proposal: str) -> tuple[Path, dict, str]:
         raise LessonError(f"cannot read the proposal {proposal}. Write one with: torque lesson promote ID --to firm"
                           ) from None
     meta = record.load_yaml(front)
-    block = _BLOCK.search(rest)
+    opening = re.search(r"^(~{4,})lesson[ \t]*$", rest, re.M)
+    pattern = _LONG_BLOCK if opening and opening[1] != _FENCE else _BLOCK
+    block = pattern.match(rest, opening.start()) if opening else None
     if not isinstance(meta, dict) or meta.get("proposal") != "promote" or block is None:
         raise LessonError(f"{path.name} is not a promotion proposal written by `torque lesson promote`.")
-    return path, meta, block.group(1)
+    if pattern is _LONG_BLOCK:
+        return path, meta, block.group(2)
+    text = block.group(1)
+    # Older proposals always used four tildes, even inside an example. Accept a
+    # later closing fence only when the original lesson accounts for that text.
+    end = re.search(r"^~~~~[ \t]*\n\s*## To confirm[ \t]*$", rest[block.end():], re.M)
+    if end and scopes.engagement and meta.get("to") == "firm":
+        source = storage.resolve(storage.load(scopes, only=scopes.kind), str(meta.get("lesson") or ""))
+        candidate = rest[block.start(1):block.end() + end.start()].rstrip("\n")
+        body, _ = scrubber.scrub(source.body, firm_terms=scrubber.workspace_terms(scopes.workspace), generalize=True)
+        if record.split_front_matter(candidate)[1] == body:
+            text = candidate
+    return path, meta, text
 
 
 def apply(scopes: Scopes, proposal: str) -> dict:
@@ -184,9 +208,36 @@ def apply(scopes: Scopes, proposal: str) -> dict:
     copy = record.parse(text)
     if copy.scope != "firm":
         raise LessonError("the proposed text must say `scope: firm`.")
+    with storage.transaction(scopes.workspace), storage.transaction(scopes.engagement):
+        return _apply_locked(scopes, path, meta, source_id, copy)
+
+
+def _record_promotion(scopes, source, copy):
+    row = {"event": "promoted", "id": source.id, "to": f"firm:{copy.id}"}
+    try:
+        if any(all(event.get(k) == value for k, value in row.items())
+               for event in storage.read_events(scopes.engagement)):
+            return
+        if storage.log(scopes.engagement, [row], must=True):
+            return
+    except OSError:
+        pass
+    raise LessonError("Both lessons saved but the promotion event is missing. Retry the same proposal.")
+
+
+def _apply_locked(scopes, path, meta, source_id, copy):
     source = storage.resolve(storage.load(scopes, only=scopes.kind), source_id)
+    if source.id != source_id or meta.get("from", source.scope) != source.scope:
+        raise LessonError("The proposal must identify the exact source lesson and scope.")
+    if copy.state != "active" or record.unbacked_active(copy) or copy.promoted_to:
+        raise LessonError("The proposed firm copy must be active, backed by evidence and visible.")
+    folder = scopes.folder("firm")
+    existing = next((item for item in storage.read_folder(folder, "firm", scopes) if item.id == copy.id), None)
     if f"firm:{copy.id}" in source.promoted_to:
-        return {"firm": copy.id, "source": source.id, "status": "already applied", "path": None}
+        if existing is None:
+            raise LessonError("The source was marked promoted but the firm copy is missing. Check both files.")
+        _record_promotion(scopes, source, copy)
+        return {"firm": copy.id, "source": source.id, "status": "already applied", "path": str(existing.path)}
     if feedback.tally_of(scopes, source).stale_mark:
         raise LessonError(f"{source.id} is marked stale. Verify or restore it before promotion.")
     if source.state != "active" or record.unbacked_active(source):
@@ -196,19 +247,21 @@ def apply(scopes: Scopes, proposal: str) -> dict:
     found = scrubber.scrub_lesson(copy, firm_terms=scrubber.workspace_terms(scopes.workspace))
     if found.refused:
         raise Refused(found.refusal("firm").replace("Not saved", "Not applied"), found)
-    copy.state, copy.path = "active", None
-    folder = scopes.folder("firm")
-    with storage.transaction(scopes.workspace):
-        existing = next((item for item in storage.read_folder(folder, "firm", scopes) if item.id == copy.id), None)
-        # The same lesson already there: an earlier apply wrote it and stopped before marking the source.
-        written = existing is not None and record.content_key(existing) == record.content_key(copy)
-        if not written and (existing is not None or copy.id in storage.readable_ids(scopes)):
-            raise LessonError(f"a firm lesson {copy.id} already exists; write a fresh proposal.")
-        firm_path = existing.path if written else storage.save(copy, folder)
-    with storage.transaction(scopes.engagement):
-        source = storage.resolve(storage.read_folder(scopes.folder(source.scope), source.scope, scopes), source.id)
-        source.promoted_to.append(f"firm:{copy.id}")
+    if "source_hash" in meta and meta["source_hash"] != hashlib.sha256(record.render(source).encode()).hexdigest():
+        raise LessonError("The source lesson changed. Review it and write a new proposal.")
+    if existing is not None:
+        if record.render(existing) != record.render(copy) or feedback.tally_of(scopes, existing).stale_mark:
+            raise LessonError("A different or stale firm lesson uses this ID. Write a fresh proposal.")
+        firm_path = existing.path
+    else:
+        if copy.id in storage.readable_ids(scopes) or copy.id in shipped_ids():
+            raise LessonError(f"a lesson {copy.id} already exists. Write a fresh proposal.")
+        firm_path = storage.save(copy, folder)
+    source.promoted_to.append(f"firm:{copy.id}")
+    try:
         storage.save(source, scopes.folder(source.scope))
-    storage.log(scopes.engagement, [{"event": "promoted", "id": source.id, "to": f"firm:{copy.id}"}])
+    except (OSError, LessonError) as exc:
+        raise LessonError(f"Firm copy {copy.id} saved. Source not marked. Check both files before retrying.") from exc
+    _record_promotion(scopes, source, copy)
     return {"firm": copy.id, "source": source.id, "status": "applied", "path": str(firm_path),
             "proposal": str(path), "masked": found.masked}

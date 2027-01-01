@@ -49,7 +49,8 @@ def needs_grant(comp: Component, ctx: Context) -> bool:
 
 def _who_grants(field_name: str, sets: list[Component]) -> list[Component]:
     keys = _keys(field_name)
-    return [s for s in sets if any(k in grants(s) and (grants(s)[k][0] or grants(s)[k][1]) for k in keys)]
+    return [s for s in sets if s.status != "failed"
+            and any(k in keys and (read or edit) for k, (read, edit, _) in grants(s).items())]
 
 
 def field_without_grant(comp: Component, ctx: Context) -> list[Finding]:

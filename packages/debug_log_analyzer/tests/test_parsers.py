@@ -75,6 +75,13 @@ class TestParseMissingCalloutResponse(unittest.TestCase):
         findings = parse_missing_callout_response(log, _lines(log))
         self.assertEqual(len(findings), 0)
 
+    def test_callout_window_includes_line_50(self):
+        for distance, missing in [(50, 0), (51, 1)]:
+            with self.subTest(distance=distance):
+                waiting = "|USER_DEBUG|wait\n" * (distance - 1)
+                log = "|CALLOUT_REQUEST|GET /api\n" + waiting + "|CALLOUT_RESPONSE|200 OK"
+                self.assertEqual(len(parse_missing_callout_response(log, _lines(log))), missing)
+
 
 class TestParseTriggerRecursion(unittest.TestCase):
     # The documented trigger unit; test_documented_log_format.py covers nesting.

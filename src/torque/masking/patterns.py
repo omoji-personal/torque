@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 import ipaddress
 import re
+import unicodedata
 
 from .spans import Span
 
@@ -203,6 +204,12 @@ def _numbers(text: str) -> Iterator[Span]:
             yield _span(match, "ROUTING_NUMBER", 1.0)
         elif not _ROUTING_CUE.search(before):
             yield _span(match, "SSN", 0.75)
+    yield from record_ids(text)
+    for match in _ID.finditer(text):
+        yield _span(match, "ID_NUMBER", 0.91)
+
+
+def record_ids(text: str) -> Iterator[Span]:
     for match in _SF.finditer(text):
         value = match[0]
         # A 15-character ID lacks a checksum. Avoid classifying ordinary words.
@@ -210,8 +217,6 @@ def _numbers(text: str) -> Iterator[Span]:
         cue = _SF_CUE.search(text[max(0, match.start() - 48):match.start()])
         if salesforce(value) and (len(value) == 18 or mixed or cue):
             yield _span(match, "SALESFORCE_ID", 1.0)
-    for match in _ID.finditer(text):
-        yield _span(match, "ID_NUMBER", 0.91)
 
 
 def _network(text: str) -> Iterator[Span]:
@@ -254,9 +259,15 @@ def shapes(text: str) -> Iterator[Span]:
                 yield span
 
 
-_TERM_PART = re.compile(r"\w+|\W")
-_TERM_START = re.compile(r"(?<!\w)(?=.)", re.S)
-_TERM_END = re.compile(r"(?!\w)")
+# Keep combining accents with their word. Normalize comparisons only, so the
+# returned offsets still point into the original, possibly decomposed, text.
+_TERM_PART = re.compile(r"[\w\u0300-\u036f]+|\W")
+_TERM_START = re.compile(r"(?<![\w\u0300-\u036f])(?=.)", re.S)
+_TERM_END = re.compile(r"(?![\w\u0300-\u036f])")
+
+
+def term_key(value: str) -> str:
+    return unicodedata.normalize("NFC", value.casefold())
 
 
 def own_words(text: str, terms: Iterable[str]) -> Iterator[Span]:
@@ -266,13 +277,13 @@ def own_words(text: str, terms: Iterable[str]) -> Iterator[Span]:
     for term in terms:
         node = root
         for piece in _TERM_PART.finditer(term):
-            node = node.setdefault(piece[0].casefold(), {})
+            node = node.setdefault(term_key(piece[0]), {})
         node[None] = True
     for match in _TERM_START.finditer(text):
         start = end = match.start()
         node = root
         while piece := _TERM_PART.match(text, end):
-            node = node.get(piece[0].casefold())
+            node = node.get(term_key(piece[0]))
             if node is None:
                 break
             end = piece.end()

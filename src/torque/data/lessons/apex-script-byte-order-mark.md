@@ -22,4 +22,4 @@ review_by: 2027-02-08
 supersedes: []
 promoted_to: []
 ---
-Check: the file's first three bytes are not EF BB BF.
+Check: the file decodes as UTF-8 and its first three bytes are not EF BB BF.

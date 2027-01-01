@@ -57,7 +57,10 @@ class LightningRecordForm:
             # A spinner that never appears is fine: the form was ready already.
             try:
                 await spinner.wait_for(state="visible", timeout=2000)
-            except Exception:
+            except Exception as exc:
+                # Playwright defines its own TimeoutError and is an optional dependency.
+                if type(exc).__name__ != "TimeoutError":
+                    raise
                 appeared = False
             else:
                 appeared = True

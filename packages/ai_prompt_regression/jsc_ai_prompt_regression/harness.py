@@ -22,7 +22,7 @@ catches schema drift offline).
 """
 
 from __future__ import annotations
-from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
+from jsc_common.workspace import direct_entry, external_ai_disabled, workspace_root, state_dir
 from jsc_common.models import DEFAULT_GEMINI_MODELS, GEMINI_TRUST_MESSAGE, after_others, gemini_models
 
 import hashlib
@@ -37,9 +37,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 try:  # the shared launcher finds gemini where Windows installs it as a batch file
-    from jsc_common.tools import run as run_tool
+    from jsc_common.tools import run as run_tool, which as which_tool
 except ImportError:
     run_tool = subprocess.run
+    which_tool = shutil.which
 
 from .contracts import (
     TargetSpec,
@@ -112,27 +113,32 @@ class ReplayResult:
 
 
 def gemini_available() -> bool:
-    return not external_ai_disabled() and shutil.which("gemini") is not None
+    return not external_ai_disabled() and which_tool("gemini") is not None
+
+
+def _linked(path: Path) -> bool:
+    # A name that ends in `..` has no entry of its own to compare.
+    return path.is_symlink() if path.name == ".." else not direct_entry(path)
 
 
 def load_fixture(fixture_dir: str | Path) -> Fixture:
     """Load a fixture from disk. Raises ValueError on schema problems."""
-    fd = Path(fixture_dir).resolve()
-    if not fd.exists() or not fd.is_dir():
-        raise ValueError(f"fixture dir not found: {fd}")
-
-    spec_path = fd / "spec.json"
-    prompt_path = fd / "prompt.txt"
-    input_path = fd / "input.txt"
-    for p in (spec_path, prompt_path, input_path):
-        if not p.exists():
-            raise ValueError(f"fixture missing required file: {p}")
-
     try:
+        fd = Path(fixture_dir)
+        if _linked(fd) or not fd.is_dir():
+            raise ValueError("Missing or linked fixture directory")
+        fd = fd.resolve()
+        spec_path = fd / "spec.json"
+        prompt_path = fd / "prompt.txt"
+        input_path = fd / "input.txt"
+        if any(_linked(p) or not p.is_file() for p in (spec_path, prompt_path, input_path)):
+            raise ValueError("Missing or linked fixture file")
         specs = parse_targets(strict_json(spec_path.read_text(encoding="utf-8-sig")))
-        prompt_template = prompt_path.read_text(encoding="utf-8")
-        input_text = input_path.read_text(encoding="utf-8")
-    except (OSError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
+        prompt_template = prompt_path.read_text(encoding="utf-8-sig")
+        input_text = input_path.read_text(encoding="utf-8-sig")
+        if not prompt_template.strip() or "\0" in prompt_template or "\0" in input_text:
+            raise ValueError("Empty prompt or invalid fixture text")
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, OverflowError) as exc:
         raise ValueError(f"invalid or unreadable fixture ({type(exc).__name__})") from exc
 
     return Fixture(
@@ -192,17 +198,16 @@ def _invoke_gemini(
     """
     if external_ai_disabled():
         return 1, "", "", "DISABLED"
-    threshold = _argv_safe_threshold()
     staged_path: Path | None = None
-    if len(prompt) > threshold:
-        # Stage to workspace tempfile + invoke via @file
-        staged_path = _stage_prompt_to_workspace(prompt)
-        rel = staged_path.relative_to(workspace_root()).as_posix()
-        cmd = ["gemini", "-m", model, "-p", f"@{rel}"]
-    else:
-        cmd = ["gemini", "-m", model, "-p", prompt]
-
     try:
+        threshold = _argv_safe_threshold()
+        if os.name == "nt":
+            threshold = min(threshold, 7000)
+        argument = prompt
+        if len(prompt.encode("utf-8")) > threshold:
+            staged_path = _stage_prompt_to_workspace(prompt)
+            argument = "@" + staged_path.relative_to(workspace_root()).as_posix()
+        cmd = ["gemini", "-m", model, "-p", argument]
         try:
             p = run_tool(
                 cmd,
@@ -233,6 +238,8 @@ def _invoke_gemini(
         return p.returncode, p.stdout, p.stderr, err_class
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout after {timeout_s}s", "TIMEOUT"
+    except (OSError, ValueError, RuntimeError, OverflowError):
+        return 1, "", "", "OS_ERROR"
     finally:
         if staged_path:
             try:
@@ -330,7 +337,7 @@ def replay_fixture(
             )
         # R1 codex-R1-P2-01: deterministic non-capacity failures should NOT
         # be treated as exhaustion — fail fast on the first model
-        if err_class in ("PROMPT_TOO_LARGE", "AUTH_FAILED", "ARGV_TOO_LONG"):
+        if err_class in ("PROMPT_TOO_LARGE", "AUTH_FAILED", "ARGV_TOO_LONG", "OS_ERROR"):
             return ReplayResult(
                 fixture_name=fixture.name,
                 status=err_class,
@@ -363,10 +370,17 @@ def replay_directory(
 ) -> list[ReplayResult]:
     """Walk a directory of fixtures (one per subdir) + replay each."""
     root = Path(fixtures_root)
-    if not root.exists() or not root.is_dir():
-        return []
+    try:
+        if _linked(root):
+            raise ValueError("Linked fixture root")
+        if not root.exists():
+            return []
+        folders = sorted((p for p in root.iterdir() if not p.name.startswith(".") and (_linked(p) or p.is_dir())),
+                         key=lambda p: p.name)
+    except (OSError, ValueError, RuntimeError):
+        return [ReplayResult(root.name, "FIXTURE_INVALID", detail="Cannot read the fixture folder directly.")]
     out: list[ReplayResult] = []
-    for fd in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+    for fd in folders:
         try:
             fixture = load_fixture(fd)
         except ValueError as e:

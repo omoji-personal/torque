@@ -6,32 +6,35 @@ Verify that a deployed or configured change is in the org as intended and works 
 
 {{lessons --task deploy --path <source-folder-or-package.xml>}}
 
-1. Name the org, the change, its deploy job (query that job, never "the latest deployment"), the
+1. Name the org, the change, its deploy job if any (query that exact job), the
    business criteria and the intended users. Existing test or pipeline evidence counts when its
    target, source, scope and date fit this change.
-2. Read the deploy back:
+2. For a deployment, save the final job result as JSON. Confirm the job, target, scope and a successful
+   real deploy with `torque check result <deploy.json>` and the job records. Run the comparison in
+   the submitted project or add `--source-dir <folder>`. For a manual setting, go to step 3.
 
    ```sh
-   torque check deployed --target-org <org-alias> --changed-from <deploy.json> --as-permission-set <permission-set>
+   torque check deployed --target-org <org-alias> --changed-from <deploy.json> [--as-permission-set <permission-set>]
    ```
 
-   Read-only, it compares each component in the org with the submitted source, says whether each
-   flow's latest version is the active one, which permission sets grant each new field, and whether
-   each validation rule is active. Read the status words exactly:
+   It reads the org and compares supported components with matching local files. It checks whether
+   the latest flow version is active, looks up grants for eligible new and changed fields, and checks
+   validation rule status. Name a permission set to check its field grants. Read each result.
    - `same`: everything the file specifies is in the org, and the org copy adds only defaults,
-     properties Salesforce adds on save, or entries the file does not name. Containment, not byte
-     equality, and not proof that it works.
+     properties Salesforce adds on save, or, for profiles, access entries the file does not name.
+     This shows containment. Test the behaviour separately.
    - `unexplained-additions`: the file's content is there, but the org copy has properties Torque
      cannot explain. Open the listed properties before calling the deploy verified.
    - `partly-compared`: some access entries could not be compared (the count is shown). Check those
      entries before calling the deploy verified.
-   - `different`: something submitted is missing or changed, or the org still grants what the file
-     revokes. Find which side is right; redeploy or record why.
-   - `could-not-compare` or `not-in-org`: no verdict. For a flow whose latest version is not active,
-     activate it first, then run the check again.
+   - `different` can mean missing or changed content, extra content in a replaced definition,
+     or access still granted after revocation. Check which side is right before acting.
+   - `could-not-compare` or `not-in-org` gives no comparison. If the latest flow is inactive,
+     check which version should run. Activate it only if intended and authorized, then recheck.
 
-   Exit 2 with "No comparable components were selected" means nothing was read back: the result lists only
-   unchanged, deleted, failed or unsupported items. Confirm each deletion in the org itself.
+   Exit 2 with "No comparable components were selected" means no org read was attempted. Check for
+   missing local files, an empty result or only unchanged, deleted, failed or unsupported items.
+   Confirm each deletion in the org itself.
 
    A grant row or a permission set entry is a grant, not a user's access. The report does not show
    assignment, what a user sees or whether the change does what was asked; the checks below and a
@@ -40,13 +43,15 @@ Verify that a deployed or configured change is in the org as intended and works 
    - Fields: the permission set is assigned to the intended users; other permission sources
      (groups, muting), record access, and the field on the page those users open.
    - Flows: entry, negative, fault and bulk paths as the change requires;
-     `torque advisory flow --target-org <org-alias> --api-name <FlowApiName>` names the active version.
+     `torque advisory flow --target-org <org-alias> --api-name <FlowApiName> --json` reports activation.
+     Check `sources.tooling_flow_definition.active_version_id` when available. Check for missing
+     or conflicting evidence before relying on it.
    - Pages: activation and assignment, then the page as the user sees it.
    - Settings and data: read back the exact keys and rows and their side effects; counts alone do
      not prove a migration.
 4. Test as the intended user, not as the admin who deployed:
-   `torque browser login --target-org <org-alias> --as-alias <user-alias>` sends a tab to the org
-   as that user; it cannot see the tab, so wait for the org's page and check which user it shows
+   `torque browser login --target-org <org-alias> --workspace <private-path> --client <client-name> --as-alias <user-alias>`.
+   Open the local address in the tab. Wait for the org's page and check which user it shows
    (`/qa-browser`, `/qa-multiprofile`). Label each result with the user and the route. Test
    records, including records automation creates: {{test-records}}
 5. When a change record exists, record each criterion with `torque change check` and the exact

@@ -32,7 +32,8 @@ Callback Window field or modifies the starter. The files are separate examples
 outside the project. Do not deploy them.
 
 Use the training commands in the new workspace to record a local observation
-and resume the work. The handoff under `artifacts/` is the initial snapshot.
+and resume the work. The initial handoff stays at
+`clients/synthetic-community-center/artifacts/handoff.md`.
 Run `torque handoff` with the workspace and client to see subsequent notes.
 
 ## Original service request
@@ -59,8 +60,8 @@ prepared source, not a deployed application. The sample API version and schema
 must be reviewed for a future real org; the demo creates no record page or user
 assignments.
 
-`artifacts/evidence.json` records two actual local observations: the generated
-XML parses, and the synthetic values occur in the prepared picklist. Every live
+`clients/synthetic-community-center/artifacts/evidence.json` records two local observations.
+The project XML parses, and the synthetic values occur in the prepared picklist. Every live
 acceptance criterion and deployment is labelled `NOT_RUN`. There are no fake
 Salesforce records, job IDs, screenshots or verified-session entries. The native
 journal contains only `prepared` and `incomplete` entries, and the handoff is
@@ -69,8 +70,8 @@ rendered from that journal.
 The client also gets four scripted examples under
 `clients/synthetic-community-center/examples/`. Each folder holds an invented
 `input.md` (marked `SYNTHETIC EXAMPLE`) and a `walkthrough.md` that applies one
-workflow recipe to it. The walkthroughs are prepared text, not live agent output,
-and every conclusion in them is labelled as proposed until checked in a real org.
+workflow recipe to it. Torque writes prepared text. Treat the conclusions as
+proposals until you check them in a real org.
 
 | Folder | Workflow | Input |
 | --- | --- | --- |

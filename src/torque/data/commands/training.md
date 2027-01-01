@@ -11,7 +11,8 @@ Write a practical guide for end users or administrators of a configured process,
 First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task documentation --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
-and what is wrong with `torque lesson stale <id> --reason <why>`.
+and what is wrong with `torque lesson stale <id> --reason <why>`. Append the same workspace and client
+options to both commands.
 
 Skill `salesforce-delivery` (`salesforce-delivery/references/handover-and-support.md`, section A)
 holds what an admin guide and a hand-over contain.
@@ -30,8 +31,10 @@ Include relevant permissions, data-handling expectations and the real support co
 only when supplied. Exclude implementation internals that do not help the audience.
 For administrator guides include maintenance/configuration decisions and known limits.
 
-Verify steps as the intended user (`torque browser login --target-org <org-alias> --as-alias <user-alias>`,
-then check which user the page shows; see `/qa-multiprofile`) or name what still needs a walkthrough. Save the requested format using available document tools; if producing
+Verify steps as the intended user. Run
+`torque browser login --target-org <org-alias> --workspace <private-path> --client <client-name> --as-alias <user-alias>`.
+Open the printed address in the browser and check which user the page shows (see `/qa-multiprofile`).
+Name any steps that still need a walkthrough. Save the requested format using available document tools. If producing
 a rendered document, inspect its output. Do not send or publish it implicitly.
 
 **Conversation input:** $ARGUMENTS

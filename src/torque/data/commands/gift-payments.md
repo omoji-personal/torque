@@ -11,7 +11,8 @@ Design automation that keeps an NPSP payment's date in step with its gift batch,
 First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task flow-build --type Flow --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
-and what is wrong with `torque lesson stale <id> --reason <why>`.
+and what is wrong with `torque lesson stale <id> --reason <why>`. Append the same workspace and client
+options to both commands.
 
 Read skill `salesforce-npsp` and skill `salesforce-flow` first. Confirm the actual request before
 designing: which payment field should be set, what "batch closes" means in the client's org (the

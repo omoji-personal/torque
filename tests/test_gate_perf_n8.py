@@ -102,3 +102,26 @@ def test_connected_many_clients_does_not_exhaust_the_budget(home, tmp_path, monk
                             env={"TORQUE_CLIENT": "acme"}, permission_mode="default", session_id="s", tool_use_id="t")
     # One workspace, so one index query pair, not one per client folder (~64 on the base).
     assert len(calls) <= 4, len(calls)
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_a_long_here_document_is_not_searched_for_an_org_address_once_per_line(monkeypatch, tool):
+    """A search of the whole text for each of its lines grows with the square of the length."""
+    from torque import connected_routes as routes
+
+    class Counted:
+        def __init__(self, pattern):
+            self.pattern, self.long = pattern, 0
+
+        def search(self, text, *place):
+            self.long += len(text) > 4000
+            return self.pattern.search(text, *place)
+
+        def __getattr__(self, name):
+            return getattr(self.pattern, name)
+
+    counted = Counted(routes.SF_HOSTS)
+    monkeypatch.setattr(routes, "SF_HOSTS", counted)
+    lines = [f"- Point {i}: the reader looks at line {i} (see `file_{i}.py`), then decides." for i in range(120)]
+    routes.classify(tool, {"command": "cat > docs/plan.md <<'E'\n" + "\n".join(lines) + "\nE"})
+    assert counted.long < 20

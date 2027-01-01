@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import errno
+from fnmatch import fnmatchcase
 import hashlib
 from importlib import resources
 from importlib.resources import files as _ENGINE_FILES   # the engine's own data (floor_block), bound once
@@ -10,10 +11,12 @@ import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import secrets
 import shlex
 import stat
 import shutil
-import tempfile
+import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -76,6 +79,22 @@ def _record_time(after: str | None) -> datetime:
         raise WorkspaceError(f"invalid predecessor time: {after}") from exc
 
 
+def _unused_record_time(directory: Path, at: datetime) -> datetime:
+    """Session and event IDs sort by time, then by a random suffix. Skip occupied
+    microseconds on a coarse clock without following unrelated future dates."""
+    stamp = at.strftime("%Y%m%dT%H%M%S%fZ")
+    try:
+        used = {name.partition("-")[0] for name in os.listdir(directory)
+                if name >= stamp and name.endswith(".json") and _SESSION_ID.fullmatch(name[:-5])}
+    except OSError:
+        # A writer need not have listing rights. Leave the write and its errors unchanged.
+        return at
+    while stamp in used and at < datetime.max.replace(tzinfo=timezone.utc):
+        at += timedelta(microseconds=1)
+        stamp = at.strftime("%Y%m%dT%H%M%S%fZ")
+    return at
+
+
 def slug_for(name: str) -> str:
     name = name.strip()
     if not name or "/" in name or "\\" in name or ".." in name:
@@ -84,6 +103,44 @@ def slug_for(name: str) -> str:
     if not slug or len(slug) > 80:
         raise WorkspaceError("client name must produce a slug of 1–80 letters, digits or hyphens")
     return slug
+
+
+def new_slug(name: str) -> str:
+    """Keep old registrations readable, but make new folder names portable."""
+    slug = slug_for(name)
+    if re.fullmatch(r"con|prn|aux|nul|(?:com|lpt)[1-9]", slug):
+        raise WorkspaceError(f"the folder name {slug!r} is reserved on Windows. Choose a longer name")
+    return slug
+
+
+def windows_length(path: str | Path) -> int:
+    """Win32 path limits count UTF-16 code units, excluding the terminating NUL here."""
+    return len(str(path).encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def copy_suffix(path: Path) -> str:
+    """Keep a short extension on a private copy, never a Windows trailing dot."""
+    return re.sub(r"[^A-Za-z0-9.]", "", path.suffix)[:16].rstrip(".")
+
+
+def is_link(path: Path) -> bool:
+    """Include Windows junctions even before Python 3.12 added Path.is_junction.
+
+    Other reparse points, such as ordinary cloud files, need not redirect a path.
+    """
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _check_spelling(name: str, registered: str) -> None:
+    # Keep the slugs already on disk. Stripping non-ASCII characters can map
+    # two spellings of the same accented name to different registrations.
+    if not name.isascii() and (unicodedata.normalize("NFC", name.strip().casefold())
+                               != unicodedata.normalize("NFC", registered.strip().casefold())):
+        raise WorkspaceError("this spelling selects a different name. Use the registered name or its slug")
 
 
 def _inside(root: Path, path: Path) -> Path:
@@ -96,8 +153,8 @@ def _inside(root: Path, path: Path) -> Path:
     current = root
     for part in parts:
         current = current / part
-        if current.is_symlink():
-            raise BoundaryError(f"workspace path must not be a symlink: {current}")
+        if is_link(current):
+            raise BoundaryError(f"workspace path must not be a symlink or junction: {current}")
     return path
 
 
@@ -118,32 +175,62 @@ def _case_insensitive(root: Path) -> bool:
     return False
 
 
+def _other_workspace(path: Path, below: int) -> bool:
+    """Another workspace's clients/ or initiatives/ folder, including in a local copy."""
+    for folder in path.parents:
+        if len(folder.parts) <= below:
+            break
+        if folder.name.casefold() in ENGAGEMENT_FOLDERS and (folder.parent / CONFIG).is_file():
+            return True
+    return False
+
+
 def foreign_engagement(own: Path, path: Path) -> bool:
-    """path lies inside another client or initiative of own's workspace. On a
+    """path lies inside another client or initiative of a Torque workspace. On a
     case-insensitive filesystem, names are compared without case."""
     root = own.parent.parent
+    if path.is_relative_to(own):
+        return _other_workspace(path, len(own.parts))
     fold = _case_insensitive(root)
 
     def key(p: Path) -> tuple[str, ...]:
         return tuple(os.path.normcase(part).casefold() for part in p.parts) if fold else p.parts
 
     own_key, path_key, root_key = key(own), key(path), key(root)
+    # An explicit external file can also live in a second workspace. Ordinary
+    # external folders called clients/ or initiatives/ are still valid.
+    if path_key[:len(root_key)] != root_key:
+        return _other_workspace(path, 0)
+    if _other_workspace(path, len(root_key) + 1):
+        return True
     if path_key[:len(own_key)] == own_key:
         return False
     return any(len(path_key) > len(root_key) + 1 and path_key[:len(root_key) + 1] == root_key + key(Path(folder))
                for folder in ENGAGEMENT_FOLDERS)
 
 
+def _unique_json_object(pairs: list) -> dict:
+    """Do not silently select the last of two conflicting record entries."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
 def _read_json(path: Path, missing: str | WorkspaceError | None = None) -> dict:
     """The JSON object in `path`. With `missing`, a file that does not exist raises
     that message (or that error), so a typo or a wrong folder does not read as damaged data."""
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise WorkspaceError(f"expected a regular file: {path}")
+        value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_json_object)
     except FileNotFoundError as exc:
         if isinstance(missing, WorkspaceError):
             raise missing from exc
         raise WorkspaceError(missing or f"cannot read valid local configuration: {path}") from exc
-    except (OSError, ValueError) as exc:
+    except WorkspaceError:
+        raise
+    except (OSError, ValueError, RecursionError) as exc:
         raise WorkspaceError(f"cannot read valid local configuration: {path}") from exc
     if not isinstance(value, dict):
         raise WorkspaceError(f"expected a JSON object: {path}")
@@ -195,17 +282,26 @@ def publish_new(temporary, path, *, dir_fd: int | None = None) -> None:
     if os.name == "nt":
         os.rename(temporary, path)
         return
-    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, **at))
+    claim = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, **at)
+
+    def still_ours() -> bool:
+        current = os.stat(path, follow_symlinks=False, **at)
+        return current.st_size == 0 and os.path.samestat(os.fstat(claim), current)
+
     try:
+        if not still_ours():
+            raise FileExistsError(errno.EEXIST, "file changed during publication", path)
         os.replace(temporary, path, **both)
     except OSError:
         # Withdraw this call's own empty claim; anything else there is not ours.
         try:
-            if os.stat(path, follow_symlinks=False, **at).st_size == 0:
+            if still_ours():
                 os.unlink(path, **at)
         except OSError:
             pass
         raise
+    finally:
+        os.close(claim)
 
 
 # A word PowerShell, cmd.exe and a POSIX shell (Git Bash on Windows too) all read as itself.
@@ -259,7 +355,13 @@ def copy_private(source, target, *, follow_symlinks: bool = True) -> str:
     return str(target)
 
 
-def exclusive_temporary(parent: Path, prefix: str, suffix: str = "") -> tuple[int, str]:
+def temporary_name(parent: Path, prefix: str, token: str, suffix: str = "") -> str:
+    """A 247-unit Windows folder leaves eleven units for a filename and one for the slash."""
+    name = f"{prefix}{token}{suffix}"
+    return name if windows_length(parent / name) < 260 else ".tq" + token[:8]
+
+
+def exclusive_temporary(parent: Path, prefix: str, suffix: str = "", *, short: bool = False) -> tuple[int, str]:
     """What tempfile.mkstemp does (a new 0600 file, opened exclusively, not inherited by child
     processes, no symlink followed) without its Windows retry loop: older Python versions on
     Windows (seen with 3.10) take a permission error for a name clash and retry it up to TMP_MAX
@@ -268,7 +370,8 @@ def exclusive_temporary(parent: Path, prefix: str, suffix: str = "") -> tuple[in
     flags = (os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_BINARY", 0)
              | getattr(os, "O_NOFOLLOW", 0))
     for _ in range(100):
-        name = str(parent / f"{prefix}{uuid4().hex}{suffix}")
+        token = secrets.token_urlsafe(6) if short else uuid4().hex
+        name = str(parent / temporary_name(parent, prefix, token, suffix))
         try:
             return os.open(name, flags, 0o600), name
         except FileExistsError:
@@ -276,14 +379,56 @@ def exclusive_temporary(parent: Path, prefix: str, suffix: str = "") -> tuple[in
     raise FileExistsError(errno.EEXIST, "no free temporary file name", str(parent))
 
 
+def private_folder(path: Path) -> None:
+    """Create `path` for its owner only, and each missing folder above it without
+    write access for anyone else. `mkdir(mode=0o700, parents=True)` gives its mode
+    to the last folder alone; the ones above get the account's default, which a
+    umask of 002 leaves writable for the whole group. Those stay readable, as they
+    are under the usual umask: another account may have to read a file in them. A
+    folder that exists keeps its mode."""
+    missing = []
+    for folder in path.parents:
+        if folder.exists():
+            break
+        missing.append(folder)
+    for folder in reversed(missing):
+        folder.mkdir(mode=0o755, exist_ok=True)
+    path.mkdir(mode=0o700, exist_ok=True)
+
+
+def exclusive_directory(parent: Path, prefix: str) -> Path:
+    """As for exclusive_temporary, avoid the Windows permission retry in mkdtemp."""
+    for _ in range(100):
+        path = parent / (prefix + secrets.token_urlsafe(6))
+        try:
+            os.mkdir(path, 0o700)
+            return path
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no free temporary folder name", str(parent))
+
+
+@contextmanager
+def temporary_directory(parent: Path, prefix: str):
+    """A short-lived staging folder, which the caller may rename into place."""
+    path = exclusive_directory(parent, prefix)
+    try:
+        yield path
+    finally:
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            pass  # published by rename
+
+
 def _temporary_file(parent: Path, private: bool) -> tuple[int, str]:
     """A fresh temporary file in `parent`; with `private`, one made by create_private on
     Windows (elsewhere the 0600 of exclusive_temporary already is). Otherwise the folder's
     access applies."""
     if private and os.name == "nt":
-        name = str(parent / (".torque-" + uuid4().hex))
+        name = str(parent / temporary_name(parent, ".torque-", secrets.token_urlsafe(6)))
         return create_private(name), name
-    return exclusive_temporary(parent, ".torque-")
+    return exclusive_temporary(parent, ".torque-", short=True)
 
 
 def atomic_write_new(path: Path, text: str, *, private: bool = False) -> None:
@@ -358,7 +503,37 @@ def share_with_approver(workspace, *paths) -> None:
         open_acl_mask(path)
 
 
-def _atomic_replace_text(path: Path, text: str, *, keep_mode: bool = False, private: bool = False) -> None:
+class _OutputChanged(Exception):
+    """The version about to be replaced is no longer the one we backed up."""
+
+
+def replace_file(temporary, path: Path, *, check=None) -> None:
+    """A Windows reader may briefly prevent replacement. Recheck each attempt."""
+    for attempt in range(6):
+        if check is not None:
+            check()
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or attempt == 5:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+
+
+def _replace_checked(temporary, path: Path, expected: str | None) -> None:
+    def unchanged():
+        try:
+            if _file_hash(path) != expected:
+                raise _OutputChanged(path)
+        except OSError as exc:
+            raise _OutputChanged(path) from exc
+
+    replace_file(temporary, path, check=unchanged if expected is not None else None)
+
+
+def _atomic_replace_text(path: Path, text: str, *, keep_mode: bool = False, private: bool = False,
+                         expected: str | None = None) -> None:
     """Replace an explicitly managed file without exposing a partial write.
 
     By default the replacement is a fresh, private file (mkstemp's 0600), the
@@ -386,7 +561,7 @@ def _atomic_replace_text(path: Path, text: str, *, keep_mode: bool = False, priv
                 os.chown(temporary, -1, existing.st_gid)
             except OSError:
                 pass
-        os.replace(temporary, path)
+        _replace_checked(temporary, path, expected)
         _fsync_dir(path.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -464,7 +639,7 @@ def _materialize_workflows(root: Path) -> None:
     def copy_tree(source, destination: Path, group: str, claude: bool) -> None:
         if not source.is_dir():
             return
-        _inside(root, destination).mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_folder(_inside(root, destination))
         for item in source.iterdir():
             if item.is_dir():
                 copy_tree(item, _inside(root, destination / item.name), group, claude)
@@ -483,7 +658,7 @@ def _materialize_workflows(root: Path) -> None:
     from . import antigravity
     for relative, (text, _source) in antigravity.surface(data).items():
         target = _inside(root, root / relative)
-        _inside(root, target.parent).mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_folder(_inside(root, target.parent))
         if not target.exists():
             atomic_write_new(target, text)
 
@@ -539,8 +714,15 @@ def floor_state(text: str) -> dict:
     "damaged", "version", "span": (start, end) of the block without its last newline,
     "problem": what is wrong when damaged, "own_text": whether the file holds text of
     its own outside the block (beyond the heading init writes)}."""
+    # Recognize the first marker after a UTF-8 signature, but return offsets in
+    # the original text so a splice preserves the signature and every other byte.
+    offset = int(text.startswith("\ufeff"))
+    text = text[offset:]
     begins, ends = list(FLOOR_BEGIN.finditer(text)), list(FLOOR_END.finditer(text))
     found = {"state": "damaged", "version": None, "span": None, "problem": None, "own_text": False}
+    markers = re.findall(r"^[ \t]*<!--[ \t]*torque:floor:(?:begin|end)\b", text, re.M)
+    if len(markers) != len(begins) + len(ends) or any(len(m[1]) > 12 for m in begins):
+        return {**found, "problem": "a malformed Torque block marker"}
     if not begins and not ends:
         return {**found, "state": "absent", "own_text": bool(text.strip())}
     if len(begins) > 1 or len(ends) > 1:
@@ -556,7 +738,7 @@ def floor_state(text: str) -> dict:
         outside = (text[:begins[0].start()] + text[end:]).replace("\r\n", "\n")
         own = bool(outside.strip()) and outside.strip() != AGENT_NOTES_HEAD.strip()
         return {**found, "state": "present", "version": int(begins[0].group(1)),
-                "span": (begins[0].start(), end), "own_text": own}
+                "span": (begins[0].start() + offset, end + offset), "own_text": own}
     return {**found, "problem": problem}
 
 
@@ -634,8 +816,9 @@ def floor_report(root: Path) -> dict:
                                       f"this Torque ships version {packaged}. Replace it with {upgrade}.")
     claude = root / "CLAUDE.md"
     try:
-        imports = claude.is_file() and _imports_agents(claude.read_text(encoding="utf-8", errors="replace"))
-    except OSError:
+        imports = (claude.is_file() and not claude.is_symlink()
+                   and _imports_agents(claude.read_text(encoding="utf-8-sig")))
+    except (OSError, UnicodeError):
         imports = False
     has_agents = text is not None
     report["hosts"]["claude-code"] = {
@@ -657,6 +840,15 @@ def floor_report(root: Path) -> dict:
     return report
 
 
+def _ignore_rules(path: Path) -> list[str]:
+    """A later exception can cancel an earlier rule, including one for a whole folder."""
+    if not path.is_file():
+        raise WorkspaceError("expected a regular file: .gitignore")
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    start = max((i + 1 for i, line in enumerate(lines) if line.startswith("!")), default=0)
+    return lines[start:]
+
+
 def _append_ignore(path: Path, rules: list[str]) -> None:
     """Append whole lines without replacing existing edits, line endings or permissions."""
     with path.open("a", encoding="utf-8", newline="\n") as stream:
@@ -669,8 +861,8 @@ def init_workspace(path: str | Path, name: str, profile: str = "generic") -> Pat
     if profile not in PROFILES:
         raise WorkspaceError(f"unknown profile: {profile}")
     target = Path(path).expanduser()
-    if target.is_symlink():
-        raise WorkspaceError("workspace root must not be a symlink")
+    if is_link(target):
+        raise WorkspaceError("workspace root must not be a symlink or junction")
     root = target.resolve()
     source = _source_checkout()
     if source is not None:
@@ -681,7 +873,7 @@ def init_workspace(path: str | Path, name: str, profile: str = "generic") -> Pat
         raise WorkspaceError(f"workspace already initialized: {root}")
     if root.exists() and not root.is_dir():
         raise WorkspaceError(f"workspace path is not a directory: {root}")
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_folder(root)
     clients = _inside(root, root / "clients")
     clients.mkdir(mode=0o700, exist_ok=True)
     firm = {"schema": SCHEMA, "name": name.strip(),
@@ -708,9 +900,9 @@ def init_workspace(path: str | Path, name: str, profile: str = "generic") -> Pat
     if not ignore.exists():
         atomic_write_new(ignore, "# Private client data and artifacts\n*\n")
     else:
-        original = ignore.read_text(encoding="utf-8")
         private_rules = ["/clients/", "/initiatives/", "/workspace.json", "/profile.md", "/.torque/"]
-        if any(rule not in original.splitlines() for rule in private_rules):
+        lines = _ignore_rules(ignore)
+        if any(rule not in lines for rule in private_rules):
             _append_ignore(ignore, ["# Torque private workspace", *private_rules])
     for filename, content in {
         "AGENTS.md": agent_notes(),
@@ -719,13 +911,16 @@ def init_workspace(path: str | Path, name: str, profile: str = "generic") -> Pat
                       + focus_notes + "Record the firm's actual delivery conventions, approved tools, artifact locations "
                       "and relevant policies here. This starter does not assume they are already agreed.\n",
     }.items():
-        if not (root / filename).exists():
-            atomic_write_new(root / filename, content)
+        target = _inside(root, root / filename)
+        if not target.exists():
+            atomic_write_new(target, content)
+        elif not target.is_file():
+            raise WorkspaceError(f"expected a regular file: {filename}")
     _materialize_workflows(root)
+    from .template_updates import record_initial_templates
+    record_initial_templates(root, creating=firm)
     # Publish the configuration last: an interrupted first-run can resume safely.
     _write_json(root / CONFIG, firm)
-    from .template_updates import record_initial_templates
-    record_initial_templates(root)
     return root
 
 
@@ -761,10 +956,19 @@ def load_workspace(path: str | Path) -> tuple[Path, dict]:
     return root, config
 
 
+def _exists(path: Path) -> bool:
+    """Only absence permits a write. Path.exists hides all OS errors as of 3.14."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def require_writable(root: str | Path) -> None:
     """Refuse record writes while an administrator holds the workspace in maintenance.
     `root` is the workspace directory (a str or Path, as the writers receive it)."""
-    if (Path(root).expanduser() / MAINTENANCE_FLAG).exists():
+    if _exists(Path(root).expanduser() / MAINTENANCE_FLAG):
         raise WorkspaceError(f"workspace is in maintenance ({MAINTENANCE_FLAG} exists); "
                              "writes are paused until it is removed")
 
@@ -1019,7 +1223,7 @@ def _mode_rules(root: Path, mode: str) -> None:
         _inside(root, root / relative).unlink(missing_ok=True)
     for relative, (text, _source) in wanted.items():
         target = _inside(root, root / relative)
-        _inside(root, target.parent).mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_folder(_inside(root, target.parent))
         if target.exists():
             _atomic_replace_text(target, text)
         else:
@@ -1053,7 +1257,7 @@ def _connected_rule(root: Path, present: bool, *, delegated: bool = False) -> No
     claude_dir = target.parent.parent
     claude_existed = claude_dir.exists()
     rules_existed = target.parent.exists()
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_folder(target.parent)
     if target.exists():
         _atomic_replace_text(target, text)
     else:
@@ -1106,25 +1310,54 @@ def _file_lock(path: Path):
         os.close(fd)
 
 
+@contextmanager
+def _folder_lock(folder: Path):
+    """Hold a client's folder across writers. No file is left that belongs to one account: the
+    setup delegate and the consultant both write here. Whoever may not open the folder for
+    reading goes on without the lock, as before 2.0.0a30: a suspension must not wait for it."""
+    if os.name == "nt":
+        with _file_lock(_inside(folder, folder / ".consent.lock")):
+            yield
+        return
+    import fcntl
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    except PermissionError:
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _registration_stage(root: Path, slug: str):
+    staging = _inside(root, root / ".torque" / "client-staging")
+    staging.mkdir(mode=0o700, exist_ok=True)
+    # Reserve eight random characters and room for the longest child folder.
+    # This also leaves room for state/engagement.json at the file limit.
+    room = 247 - windows_length(staging / "xxxxxxxx" / "artifacts")
+    return temporary_directory(staging, (slug + "-")[:max(0, room)])
+
+
 def add_client(workspace: str | Path, name: str, org: str | None = None) -> Path:
     root, _ = load_workspace(workspace)
     require_writable(root)
-    slug = slug_for(name)
+    slug = new_slug(name)
     if org is not None and (not org.strip() or any(c in org for c in "\r\n\0")):
         raise WorkspaceError("org alias must be nonempty and on one line")
     with _client_creation_lock(root):
+        require_writable(root)
         # clients/ is git-ignored, so a fresh clone of a private workspace has none; create it as init does.
         parent = _inside(root, root / "clients")
         parent.mkdir(mode=0o700, exist_ok=True)
         client = _inside(root, parent / slug)
         if client.exists():
             raise WorkspaceError(f"client slug already exists: {slug}; no existing data was replaced")
-        staging = _inside(root, root / ".torque" / "client-staging")
-        staging.mkdir(mode=0o700, exist_ok=True)
         # A killed process can leave private staging behind, but not an occupied
         # client slug. A caught failure removes only this attempt's directory.
-        with tempfile.TemporaryDirectory(prefix=slug + "-", dir=staging) as temporary:
-            pending = Path(temporary)
+        with _registration_stage(root, slug) as pending:
             for directory in ("sessions", "artifacts", "context", "config"):
                 (pending / directory).mkdir(mode=0o700)
             _write_json(pending / "client.json", {"schema": "torque.client/1", "name": name.strip(),
@@ -1162,15 +1395,24 @@ def _set_client_org(workspace: Path, name: str, alias: str) -> dict:
     if old == alias:
         notes.append(f"The alias is unchanged ({alias}). If it now points at another org (a sandbox refresh or a new "
                      "login), the Salesforce CLI decides which org it is; Torque keeps no org Id in client.json.")
-    from .consent import load_consent
+    from .consent import _orgs, consent_problems, load_consent
     try:
         consent = load_consent(workspace, name)
+        if consent:
+            orgs = consent.get("approved_orgs")
+            if (consent.get("client") != config["slug"] or not isinstance(orgs, list)
+                    or len(_orgs(consent)) != len(orgs)):
+                raise WorkspaceError("unreadable consent")
     except WorkspaceError:
         consent = None
         notes.append("The consent record could not be read; check it with torque doctor.")
     if consent:
-        approved = {org.get("alias"): org for org in consent.get("approved_orgs") or [] if isinstance(org, dict)}
-        if alias in approved:
+        approved = {org["alias"]: org for org in orgs}
+        if alias in approved and consent_problems(consent, config["slug"]):
+            status = consent.get("status")
+            label = status if status in ("pending", "suspended") else "not usable"
+            notes.append(f"Consent lists {alias} but is {label}. Check the consent record with torque doctor.")
+        elif alias in approved:
             notes.append(f"Consent approves {alias} as org Id {approved[alias].get('org_id_18')}: if the alias now "
                          "points at another org, connected mode refuses it until the owner records consent again "
                          "(check with torque doctor --live).")
@@ -1181,8 +1423,10 @@ def _set_client_org(workspace: Path, name: str, alias: str) -> dict:
     from .changes import list_changes
     for change in list_changes(workspace, name, problems=[]):
         if old and change.get("planned_org") == old and old != alias:
-            notes.append(f"Change {change['id']} ({change['title']}) plans the old org {old}; note the new one with "
-                         f"torque change note {change['id']} --kind decision --text \"Target org is now {alias}\".")
+            command = command_text(["torque", "change", "note", change["id"], "--workspace", str(workspace),
+                                    "--client", config["slug"], "--kind", "decision", "--text", f"Target org is now {alias}"])
+            notes.append(f"Change {change['id']} ({change['title']}) plans the old org {old}. "
+                         f"Record the new target with {command}")
     history = [*(config.get("org_history") or []), {"from": old, "to": alias, "at": _now()}]
     updated = {**config, "org": alias, "org_history": history}
     _atomic_replace_text(_inside(client, client / "client.json"),
@@ -1197,16 +1441,28 @@ def _set_client_org(workspace: Path, name: str, alias: str) -> dict:
             "org_calls": False}
 
 
+def _registered_slug(folder: Path) -> str:
+    """A directory entry must identify itself even if spelling a slug changes its name."""
+    slug = slug_for(folder.name)
+    if slug != folder.name:
+        canonical = folder.with_name(slug)
+        if not canonical.exists() or not folder.samefile(canonical):
+            raise WorkspaceError(f"unexpected engagement folder name: {folder}")
+    return slug
+
+
 def list_clients(workspace: str | Path) -> list[dict]:
     root, _ = load_workspace(workspace)
     directory = _inside(root, root / "clients")
-    if not directory.is_dir():
+    if not directory.exists():
         return []
+    if not directory.is_dir():
+        raise WorkspaceError("clients is not a directory")
     clients = []
     for child in sorted(directory.iterdir()):
         _inside(root, child)
-        if child.is_dir() and (child / "client.json").exists():
-            clients.append(load_client(root, child.name)[2])
+        if child.is_dir() and _inside(root, child / "client.json").exists():
+            clients.append(load_client(root, _registered_slug(child))[2])
     return clients
 
 
@@ -1235,6 +1491,20 @@ def load_client(workspace: str | Path, name: str) -> tuple[Path, dict, dict]:
         raise WorkspaceError(f"invalid client configuration: {client / 'client.json'}")
     if not isinstance(config.get("name"), str) or not config["name"].strip():
         raise WorkspaceError("client configuration has no name")
+    _check_spelling(name, config["name"])
+    org, history = config.get("org"), config.get("org_history", [])
+
+    def valid_alias(value):
+        return isinstance(value, str) and value.strip() and not any(c in value for c in "\r\n\0")
+
+    if (slug_for(config["name"]) != slug or (org is not None and not valid_alias(org))
+            or not isinstance(history, list)
+            or any(not isinstance(row, dict) or "from" not in row
+                   or (row["from"] is not None and not valid_alias(row["from"]))
+                   or not valid_alias(row.get("to")) or not _session_timestamp(row.get("at"))
+                   or (i and history[i - 1]["to"] != row["from"]) for i, row in enumerate(history))
+            or (history and history[-1]["to"] != org)):
+        raise WorkspaceError(f"invalid client configuration: {path}")
     return client, firm, config
 
 
@@ -1256,7 +1526,7 @@ def require_engagement_writable(folder: Path) -> None:
     archived. The lifecycle lives in state/engagement.json; clients have none."""
     require_writable(folder.parent.parent)
     state = folder / "state" / "engagement.json"
-    if state.exists() and _read_json(_inside(folder, state)).get("state") == "archived":
+    if _exists(state) and _read_json(_inside(folder, state)).get("state") == "archived":
         raise WorkspaceError(ARCHIVED_REFUSAL)
 
 
@@ -1280,14 +1550,14 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
     if not summary.strip():
         raise WorkspaceError("session summary must be nonempty")
     if status not in STATUSES:
-        raise WorkspaceError(f"unknown session status: {status}")
+        raise WorkspaceError(f"unknown session status, choose from {', '.join(STATUSES)}")
     if learned_scope not in ("client", "firm") or learned_from not in ("consultant", "agent"):
         raise WorkspaceError("a learned lesson's scope is client or firm, and it comes from the consultant or the agent")
     basis = {}
     kinds = [check] if isinstance(check, str) else list(check or [])
     for item in kinds:
         if item not in CHECK_KINDS:
-            raise WorkspaceError(f"unknown check kind: {item}; choose from {', '.join(CHECK_KINDS)}")
+            raise WorkspaceError(f"unknown check kind, choose from {', '.join(CHECK_KINDS)}")
     if kinds:
         basis["kinds"] = list(dict.fromkeys(kinds))
     for key, value, option in (("as_user", as_user, "--as-user"), ("org", org, "--in-org"),
@@ -1323,7 +1593,9 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
     # One file is stored as before, an object, so every version reads it; several are an
     # ordered list of the same objects (docs/engagement-records.md, "Session record").
     evidence_ref = None if not references else references[0] if len(references) == 1 else references
+    sessions = _inside(client, client / "sessions")
     at = _record_time(max(filter(None, (corrects, resolves)), default=None))
+    at = _unused_record_time(sessions, at)
     entry_id = at.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex[:12]
     entry = {"schema": "torque.session/1", "id": entry_id, "created_at": at.isoformat(timespec="microseconds"),
              kind: config["slug"], "summary": summary.strip(), "status": status,
@@ -1339,7 +1611,6 @@ def add_session(workspace: str | Path, client_name: str, summary: str,
         entry["resolves"] = resolves
     if change is not None:
         entry["change"] = change
-    sessions = _inside(client, client / "sessions")
     sessions.mkdir(mode=0o700, exist_ok=True)
     _write_json(_inside(client, sessions / f"{entry_id}.json"), entry, private=True)
     if learned:
@@ -1369,14 +1640,25 @@ def known_org_type(engagement: Path, kind: str, alias: str) -> str | None:
     if kind != "client":
         return None
     try:
-        from .consent import load_consent
+        from .consent import _orgs, load_consent
         record = load_consent(engagement.parent.parent, engagement.name) or {}
-        for org in record.get("approved_orgs") or []:
-            if isinstance(org, dict) and org.get("alias") == alias and isinstance(org.get("kind"), str):
+        if record.get("client") != engagement.name:
+            return None
+        for org in _orgs(record):
+            if org["alias"] == alias and org["kind"] in ("sandbox", "developer", "scratch", "production"):
                 return org["kind"]
     except (OSError, WorkspaceError, ValueError):
         return None
     return None
+
+
+def _read_session(path: Path) -> dict:
+    """Normalize the earlier single --check field in memory before validation."""
+    value = _read_json(path)
+    check = value.get("check")
+    if isinstance(check, dict) and "kind" in check and "kinds" not in check:
+        check["kinds"] = [check.pop("kind")]
+    return value
 
 
 def _require_session(client: Path, config: dict, kind: str, identifier: object, option: str) -> dict:
@@ -1389,7 +1671,9 @@ def _require_session(client: Path, config: dict, kind: str, identifier: object, 
                              f"{kind}'s records with {listing}")
     path = _inside(client, client / "sessions" / f"{identifier}.json")
     try:
-        value = _read_json(path)
+        value = _read_session(path)
+        for reference in _evidence_items(value.get("evidence")):
+            _reference_shape(reference)
     except BoundaryError:
         raise
     except WorkspaceError:
@@ -1525,7 +1809,7 @@ def lessons_context(workspace: str | Path, engagement: Path, kind: str = "client
                 "review": command_text(["torque", "lesson", "review", *scope])}
     try:
         from jsc_memory import recall
-        paused = (engagement.parent.parent / MAINTENANCE_FLAG).exists()
+        paused = _exists(engagement.parent.parent / MAINTENANCE_FLAG)
         section = recall.context_section(_lesson_scopes(engagement, kind), via=None if paused else shown_via)
     except Exception as exc:  # Lessons are an aid: context and handoff work without them.
         section = {"shown": [], "lines": [], "problem": f"lessons could not be read ({type(exc).__name__})"}
@@ -1597,19 +1881,32 @@ def _relative_reference(text: object) -> bool:
             and all(part not in ("", ".", "..") for part in text.split("/")))
 
 
+def _reference_path(base: Path, parts: tuple[str, ...]) -> Path | None:
+    """Do not silently change drives or open a Windows alias for a Unix name."""
+    if isinstance(base, PureWindowsPath):
+        for part in parts:
+            stem = part.partition(".")[0].rstrip(" ").upper()
+            if (part.endswith((".", " ")) or re.search(r'[\x00-\x1f\\:"<>?*|]', part)
+                    or re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", stem)):
+                return None
+    return base.joinpath(*parts)
+
+
 def _moved_reference(engagement: Path, stored: str) -> Path | None:
     """Where evidence an earlier version recorded only as an absolute path into this
     engagement's folder (.../clients/SLUG/REST) is now, after the workspace moved or
     was copied, Windows to macOS or back: REST under this engagement. None for a
     path that does not run through this engagement's own folder."""
-    windows = bool(PureWindowsPath(stored).drive) or "\\" in stored
+    # A single leading slash makes backslashes part of a Unix name.
+    unix = stored.startswith("/") and not stored.startswith("//")
+    windows = not unix and (bool(PureWindowsPath(stored).drive) or "\\" in stored)
     parts = (PureWindowsPath if windows else PurePosixPath)(stored).parts
     fold = str.casefold if windows else str
     folder, slug = fold(engagement.parent.name), fold(engagement.name)
     for index in range(len(parts) - 3, -1, -1):
         if fold(parts[index]) == folder and fold(parts[index + 1]) == slug:
             rest = parts[index + 2:]
-            return engagement.joinpath(*rest) if all(part not in ("", ".", "..") for part in rest) else None
+            return _reference_path(engagement, rest) if all(part not in ("", ".", "..") for part in rest) else None
     return None
 
 
@@ -1624,6 +1921,9 @@ def _check_evidence(client: Path, path: Path, sha256: str) -> tuple[str, str]:
     try:
         resolved = path.resolve()
         if foreign_engagement(client, resolved):
+            if not resolved.is_relative_to(root) or _other_workspace(resolved, len(root.parts) + 1):
+                # Keep an older session readable without opening another workspace's file.
+                return "unavailable", location
             raise BoundaryError("session evidence belongs to a different client or initiative")
         if path != resolved:
             return "unavailable", location  # A saved canonical reference now traverses a symlink.
@@ -1676,7 +1976,10 @@ def _session_evidence(client: Path, evidence: object) -> tuple[str, str | None]:
         return "not_supplied", None
     relative = _reference_shape(evidence)
     if relative is not None:
-        return _check_evidence(client, client.parent.parent.joinpath(*relative), evidence["sha256"])
+        path = _reference_path(client.parent.parent, relative)
+        if path is None:
+            return "unavailable", "/".join(relative)
+        return _check_evidence(client, path, evidence["sha256"])
     stored = Path(evidence["path"])
     if stored.is_absolute():
         found = _check_evidence(client, stored, evidence["sha256"])
@@ -1722,9 +2025,22 @@ def _session_evidence_all(client: Path, evidence: object) -> tuple[str, str | No
     return overall, items[0]["location"], items
 
 
+def _record_datetime(value: str) -> datetime:
+    """Read ISO record times across Python versions without changing the saved text."""
+    if not isinstance(value, str):
+        raise TypeError("a record timestamp must be text")
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    # Python 3.10 requires exactly three or six digits. Newer versions
+    # accept any length and keep at most microsecond precision.
+    if value[19:20] == ".":
+        value = re.sub(r"(?<=\.)([0-9]+)", lambda m: m[1][:6].ljust(6, "0"), value, count=1)
+    return datetime.fromisoformat(value)
+
+
 def _session_timestamp(value: object) -> bool:
     try:
-        return isinstance(value, str) and datetime.fromisoformat(value).utcoffset() is not None
+        return isinstance(value, str) and _record_datetime(value).utcoffset() is not None
     except ValueError:
         return False
 
@@ -1737,7 +2053,7 @@ def foreign_owner(value: dict, kind: str, slug: str) -> bool:
 
 def record_problem(engagement: Path, path: Path, reason: str) -> dict:
     """An entry for a reader's `problems` list: the file, relative to its engagement."""
-    return {"path": path.relative_to(engagement).as_posix(), "reason": reason}
+    return {"path": path.relative_to(engagement).as_posix(), "reason": reason.removesuffix(f": {path}")}
 
 
 def _session_problem(path: Path, value: dict, kind: str, slug: str) -> str:
@@ -1759,7 +2075,20 @@ def _session_problem(path: Path, value: dict, kind: str, slug: str) -> str:
             or ("kinds" in check and (not isinstance(check["kinds"], list) or not check["kinds"]
                                       or any(kind not in CHECK_KINDS for kind in check["kinds"])))):
         return "its check basis is not valid"
-    if "accepted_by" in value and (not isinstance(value["accepted_by"], str) or not value["accepted_by"].strip()):
+    if check:
+        try:
+            for key in ("as_user", "org", "not_covered"):
+                if key in check:
+                    _field_text(check[key], key)
+        except WorkspaceError:
+            return "its check basis is not valid"
+        org = check.get("org", "")
+        if any(c.isspace() for c in org) or ("org_type" in check and org.lower() in ("", "n/a")):
+            return "its check basis is not valid"
+    try:
+        if "accepted_by" in value:
+            _field_text(value["accepted_by"], "accepted_by")
+    except WorkspaceError:
         return "its accepted_by is not valid"
     if value["status"] == "accepted" and "accepted_by" not in value:
         return "it is accepted but names no one who accepted it"
@@ -1788,7 +2117,7 @@ def list_sessions(workspace: str | Path, client_name: str, limit: int | None = 2
     after it. A record a later record corrects carries `corrected_by` (their IDs)."""
     client, entries = read_sessions(workspace, client_name, kind=kind, problems=problems)
     if since is not None:
-        entries = [entry for entry in entries if datetime.fromisoformat(entry["created_at"]) >= since]
+        entries = [entry for entry in entries if _record_datetime(entry["created_at"]) >= since]
     return with_evidence(client, entries, limit, problems)
 
 
@@ -1815,6 +2144,16 @@ def with_evidence(client: Path, entries: list[dict], limit: int | None, problems
     return selected
 
 
+def _record_files(directory: Path, pattern: str) -> list[Path]:
+    """An optional folder may be absent. A failed listing is not an empty history."""
+    try:
+        return sorted((p for p in directory.iterdir() if fnmatchcase(p.name, pattern)), key=lambda p: p.name)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise WorkspaceError(f"cannot read {directory.name} folder: {directory}") from exc
+
+
 def read_sessions(workspace: str | Path, client_name: str, *, kind: str = "client",
                   problems: list | None = None) -> tuple[Path, list[dict]]:
     """(engagement folder, every session record of it), newest first, checked as
@@ -1822,12 +2161,10 @@ def read_sessions(workspace: str | Path, client_name: str, *, kind: str = "clien
     corrects carries `corrected_by`, the IDs of the records that correct it."""
     client, _, config = load_engagement(workspace, client_name, kind)
     sessions = _inside(client, client / "sessions")
-    if not sessions.exists():
-        return client, []
     entries = []
-    for path in sorted(sessions.glob("*.json"), reverse=True):
+    for path in reversed(_record_files(sessions, "*.json")):
         try:
-            value = _read_json(_inside(client, path))
+            value = _read_session(_inside(client, path))
         except BoundaryError:
             raise
         except WorkspaceError:
@@ -1878,6 +2215,10 @@ def read_sessions(workspace: str | Path, client_name: str, *, kind: str = "clien
         if earlier and earlier["status"] == "incomplete" and not value.get("corrected_by"):
             earlier.setdefault("resolved_by", []).append(value["id"])
     return client, entries
+
+
+def skipped_sessions(problems: list) -> bool:
+    return any(problem["path"].startswith("sessions/") for problem in problems)
 
 
 def record_problem_lines(problems: list) -> list[str]:
@@ -1950,10 +2291,10 @@ def parse_since(text: str) -> datetime:
     (YYYY-MM-DDTHH:MM[:SS], with an offset or Z, else local)."""
     value = text.strip() if isinstance(text, str) else ""
     try:
-        moment = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value)
-    except ValueError:
+        moment = _record_datetime(value[:-1] + "Z" if value.endswith("z") else value)
+        return moment if moment.utcoffset() is not None else moment.astimezone()
+    except (ValueError, OSError, OverflowError):
         raise WorkspaceError("--since takes a date such as 2026-11-01, or a time such as 2026-11-01T09:00") from None
-    return moment if moment.utcoffset() is not None else moment.astimezone()
 
 
 def _context_notes(client: Path, budget: int | None = NOTES_BUDGET) -> tuple[dict[str, str], list[dict]]:
@@ -1967,9 +2308,8 @@ def _context_notes(client: Path, budget: int | None = NOTES_BUDGET) -> tuple[dic
     candidates = [("Firm notes", root / "profile.md", root),
                   ("Client notes", client / "context.md", client)]
     context_dir = _inside(client, client / "context")
-    if context_dir.is_dir():
-        candidates.extend((f"Client context: {p.name}", p, client)
-                          for p in sorted(context_dir.glob("*.md")))
+    candidates.extend((f"Client context: {p.name}", p, client)
+                      for p in _record_files(context_dir, "*.[mM][dD]"))
     remaining = budget
     for title, path, owner in candidates:
         _inside(owner, path)
@@ -1977,7 +2317,7 @@ def _context_notes(client: Path, budget: int | None = NOTES_BUDGET) -> tuple[dic
             continue
         location = path.relative_to(root).as_posix()
         try:
-            with path.open(encoding="utf-8") as stream:
+            with path.open(encoding="utf-8-sig") as stream:
                 text = stream.read(NOTE_FILE_LIMIT + 1)
         except UnicodeDecodeError:  # one file an older editor saved must not hide every other note
             files.append({"title": title, "path": location, "bytes": path.stat().st_size,
@@ -2042,7 +2382,9 @@ def standing_lines(context: dict) -> list[str]:
     state, sessions = context["where_things_stand"], context["sessions"]
     lines = ["Where things stand:"]
     latest = next((entry for entry in sessions if entry["id"] == state["latest"]), None)
-    if latest is None:
+    if latest is None and skipped_sessions(context.get("record_problems", [])):
+        lines.append("- No readable sessions in this window. The history is incomplete.")
+    elif latest is None:
         lines.append("- No session records in this window." if context.get("sessions_total")
                      else "- No session records yet.")
     else:
@@ -2234,7 +2576,7 @@ def get_context(workspace: str | Path, client_name: str, *, kind: str = "client"
     problems: list[dict] = []
     changes = _change_context(workspace, client_name, client, kind, problems)
     _, records = read_sessions(workspace, client_name, kind=kind, problems=problems)
-    window = records if since is None else [e for e in records if datetime.fromisoformat(e["created_at"]) >= since]
+    window = records if since is None else [e for e in records if _record_datetime(e["created_at"]) >= since]
     sessions = with_evidence(client, window, limit, problems)
     more = command_text(["torque", "context", "--workspace", str(workspace), "--" + kind, config["slug"], "--all"])
     truncated = len(sessions) < len(records)
@@ -2267,7 +2609,7 @@ def _session_view(entry: dict) -> dict:
 
 def handoff_data(workspace: str | Path, client_name: str, *, kind: str = "client",
                  limit: int | None = SESSION_WINDOW, since: datetime | None = None,
-                 change: str | None = None, everything: bool = False) -> dict:
+                 change: str | None = None, everything: bool = False, _markdown: bool = False) -> dict:
     """The handoff for the task in hand: where things stand first, then lessons, notes,
     changes and the history, newest first. By default the 20 newest records and the
     notes within NOTES_BUDGET; `since` and `limit` narrow it, `change` keeps only that
@@ -2278,7 +2620,7 @@ def handoff_data(workspace: str | Path, client_name: str, *, kind: str = "client
         raise WorkspaceError("--limit must be 1 or more; use --all for every record")
     if everything:
         limit, since = None, None
-    from .changes import get_change, list_changes, load_change
+    from .changes import get_change, list_changes, load_change, render_change_text
     problems: list[dict] = []
     if change is not None:
         load_change(workspace, client_name, change, engagement_kind=kind)
@@ -2290,13 +2632,16 @@ def handoff_data(workspace: str | Path, client_name: str, *, kind: str = "client
     for identifier in change_ids:
         item = get_change(workspace, client_name, identifier, engagement_kind=kind, problems=problems)
         changes.append({"id": item["id"], "title": item["title"], "outcome": item["outcome"],
-                        "criteria": [{key: c[key] for key in ("id", "text", "reported_result")} for c in item["criteria"]],
+                        "criteria": [{key: c[key] for key in ("id", "text", "reported_result", "retired")}
+                                     for c in item["criteria"]],
                         "assessment": item["assessment"], "next_steps": item["next_steps"]})
+        if _markdown:
+            changes[-1]["markdown"] = render_change_text(item, kind)
     notes, note_files = _context_notes(client_root, None if everything else NOTES_BUDGET)
     _, records = read_sessions(workspace, client_name, kind=kind, problems=problems)
     if change is not None:
         records = [entry for entry in records if entry.get("change") == change]
-    window = records if since is None else [e for e in records if datetime.fromisoformat(e["created_at"]) >= since]
+    window = records if since is None else [e for e in records if _record_datetime(e["created_at"]) >= since]
     sessions = [_session_view(entry) for entry in with_evidence(client_root, window, limit, problems)]
     # The commands name the workspace as `.`: a handoff does not carry the author's folder names.
     more = command_text(["torque", "handoff", "--workspace", ".", "--" + kind, client["slug"],
@@ -2323,7 +2668,7 @@ def render_handoff_markdown(data: dict, workspace: str | Path, client_name: str,
              else f"Initiative state: {data['initiative_state']}",
              "", data["statement"], ""]
     window = data["window"]
-    scope = ("the full journal" if window["all"] else
+    scope = ("the full journal" if window["all"] and not window["change"] else
              ", ".join(part for part in (f"change {window['change']}" if window["change"] else "",
                                          f"since {window['since']}" if window["since"] else "",
                                          f"the {window['limit']} newest records" if window["limit"] else "") if part) or "the full journal")
@@ -2339,10 +2684,13 @@ def render_handoff_markdown(data: dict, workspace: str | Path, client_name: str,
             lines += [f"### {title}", "", contents.rstrip(), ""]
     from .changes import render_change
     for item in data["changes"]:
-        lines += ["---", "", render_change(workspace, client_name, item["id"], engagement_kind=kind,
-                                           problems=[]).rstrip(), ""]
+        text = item.get("markdown") or render_change(workspace, client_name, item["id"], engagement_kind=kind,
+                                                   problems=[])
+        lines += ["---", "", text.rstrip(), ""]
     lines += ["## History", ""]
-    if not data["sessions"]:
+    if not data["sessions"] and skipped_sessions(data["record_problems"]):
+        lines.append("No readable sessions in this window. The history is incomplete.")
+    elif not data["sessions"]:
         lines.append(f"No session entries have been recorded for this {kind}"
                      + (" in this window." if data["sessions_total"] else "."))
     for entry in data["sessions"]:
@@ -2362,7 +2710,7 @@ def render_handoff_markdown(data: dict, workspace: str | Path, client_name: str,
 
 def render_handoff(workspace: str | Path, client_name: str, *, kind: str = "client", **window) -> str:
     """The engagement's handoff as Markdown (handoff_data takes the window options)."""
-    return render_handoff_markdown(handoff_data(workspace, client_name, kind=kind, **window),
+    return render_handoff_markdown(handoff_data(workspace, client_name, kind=kind, _markdown=True, **window),
                                    workspace, client_name, kind=kind)
 
 
@@ -2381,18 +2729,52 @@ def replace_output(path: Path, text: str, engagement: Path, *, force: bool = Fal
     is kept as PATH.bak. A file someone edited, or one Torque did not write, is left as
     it is and the new render is written to PATH.new. Returns where it was written
     (`written`), the backup (`backup`) and whether an edited file was kept (`kept`)."""
+    record_path = _inside(engagement, engagement / EXPORTS)
+    lock = _inside(engagement, record_path.with_suffix(".lock"))
+    if _export_key(path).casefold() in {_export_key(p).casefold() for p in (record_path, lock)}:
+        raise WorkspaceError(f"{path} tracks handoff exports. Choose another output file.")
+    record_path.parent.mkdir(mode=0o700, exist_ok=True)
+    with _file_lock(lock):
+        return _replace_output_locked(path, text, _inside(engagement, record_path), force)
+
+
+def _free_output(path: Path) -> Path:
+    candidate = path
+    number = 0
+    while candidate.is_symlink() or candidate.exists():
+        number += 1
+        candidate = path.with_name(f"{path.name}.{number}")
+    return candidate
+
+
+@contextmanager
+def _output_copy(path: Path):
+    fd, temporary = _temporary_file(path.parent, False)
+    try:
+        with os.fdopen(fd, "wb") as stream, open(path, "rb") as source:
+            shutil.copyfileobj(source, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        yield Path(temporary)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _replace_output_locked(path: Path, text: str, record_path: Path, force: bool) -> dict:
     for candidate in (path, path.with_name(path.name + ".bak"), path.with_name(path.name + ".new")):
         if candidate.is_symlink() or (candidate.exists() and not candidate.is_file()):
             raise WorkspaceError(f"{candidate} is not a plain file; name another output, or move it away")
     if not path.parent.is_dir():
         raise WorkspaceError(f"output directory does not exist: {path.parent}")
-    record_path = _inside(engagement, engagement / EXPORTS)
-    if _export_key(path).casefold() == _export_key(record_path).casefold():
-        raise WorkspaceError(f"{path} tracks handoff exports. Choose another output file.")
     try:
-        written = _read_json(record_path) if record_path.is_file() else {}
-    except WorkspaceError:
+        record_path.lstat()
+    except FileNotFoundError:
         written = {}
+    else:
+        written = _read_json(record_path)
+        if any(not _absolute_reference(key) or not isinstance(digest, str)
+               or not re.fullmatch(r"[0-9a-f]{64}", digest) for key, digest in written.items()):
+            raise WorkspaceError(f"invalid export tracking file: {record_path}")
     result = {"written": path, "backup": None, "kept": False}
     if path.exists():
         current = _file_hash(path)
@@ -2401,27 +2783,50 @@ def replace_output(path: Path, text: str, engagement: Path, *, force: bool = Fal
             atomic_write_new(target, text)
             return {"written": target, "backup": None, "kept": True}
         backup = path.with_name(path.name + ".bak")
-        fd, temporary = _temporary_file(path.parent, False)
+        # Under its own key: an export named FILE.bak is a main file, not this backup.
+        own_backup = _export_key(backup) + "#backup"
         try:
-            with os.fdopen(fd, "wb") as stream, open(path, "rb") as source:
-                shutil.copyfileobj(source, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, backup)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
-        _atomic_replace_text(path, text)
-        result["backup"] = backup
+            with _output_copy(path) as temporary:
+                if _file_hash(temporary) != current:
+                    raise _OutputChanged(path)
+                if backup.exists():
+                    with _output_copy(backup) as old:
+                        digest = _file_hash(old)
+                        # Only the backup Torque itself left here may go. Keep any other file.
+                        if written.get(own_backup) != digest or _export_key(backup) in written:
+                            previous = _free_output(backup)
+                            publish_new(old, previous)
+                            result["previous_backup"] = previous
+                    _replace_checked(temporary, backup, digest)
+                    written.pop(_export_key(backup), None)
+                else:
+                    publish_new(temporary, backup)
+            written[own_backup] = current
+            result["backup"] = backup
+            _atomic_replace_text(path, text, expected=current)
+        except (_OutputChanged, FileExistsError, FileNotFoundError) as exc:
+            target = _free_output(path.with_name(path.name + ".new"))
+            atomic_write_new(target, text)
+            return {**result, "written": target, "kept": True, "changed": str(exc)}
     else:
         atomic_write_new(path, text)
     written[_export_key(path)] = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    record_path.parent.mkdir(mode=0o700, exist_ok=True)
-    _atomic_replace_text(record_path, json.dumps(written, indent=2) + "\n", private=True)
+    try:
+        _atomic_replace_text(record_path, json.dumps(written, indent=2) + "\n", private=True)
+    except OSError as exc:
+        raise WorkspaceError(f"Wrote {path} but could not confirm the update to {record_path}. "
+                             "Check the saved file before exporting again.") from exc
     return result
 
 
 def output_lines(result: dict) -> list[str]:
     """What an export did, for the terminal."""
+    previous = result.get("previous_backup")
+    extra = [f"Kept the earlier backup in {previous}."] if previous else []
+    if result.get("changed"):
+        return [str(result["written"]),
+                f"{result['changed']} changed during export. Kept the edit and wrote the new render to "
+                f"{result['written']}.", *extra]
     if result["kept"]:
         original = result["written"].with_name(result["written"].name[:-len(".new")])
         return [str(result["written"]),
@@ -2431,9 +2836,11 @@ def output_lines(result: dict) -> list[str]:
     lines = [str(result["written"])]
     if result["backup"]:
         lines.append(f"Replaced the earlier file; its previous content is in {result['backup']}")
-    return lines
+    return lines + extra
 
 
 def output_report(result: dict) -> dict:
-    return {"output": str(result["written"]), "replaced": result["backup"] is not None,
+    return {"output": str(result["written"]), "replaced": result["backup"] is not None and not result["kept"],
+            **({"previous_backup": str(result["previous_backup"])} if result.get("previous_backup") else {}),
+            **({"changed_during_export": result["changed"]} if result.get("changed") else {}),
             "backup": str(result["backup"]) if result["backup"] else None, "kept_edited_file": result["kept"]}

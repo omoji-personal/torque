@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import stat
 from uuid import uuid4
 
 from .. import workspace as ws
@@ -50,10 +51,21 @@ def _problem(text: str) -> ws.WorkspaceError:
     return ws.WorkspaceError(text)
 
 
-def _read(number: int, name: str) -> str:
+def _input(client: Path, name: str, label: str) -> Path:
+    try:
+        path = Path(name).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise _problem(f"{label} could not be located") from None
+    if ws.foreign_engagement(client, path):
+        raise _problem(f"{label} belongs to a different client or initiative")
+    return path
+
+
+def _read(client: Path, number: int, name: str) -> str:
     """One document as text. A refusal names its number, not its name."""
     from .finder import unreadable_parts
-    path, label = Path(name).expanduser(), f"document {number}"
+    label = f"document {number}"
+    path = _input(client, name, label)
     try:
         if not path.is_file():
             raise _problem(f"{label} is not a file")
@@ -92,7 +104,13 @@ def _folder(client: Path, *parts: str) -> Path:
 def _words(client: Path) -> list[str]:
     path = ws._inside(client, client / "masked" / "words.txt")
     try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            return []
+        if not stat.S_ISREG(mode):
+            raise _problem("the client's word list masked/words.txt is not a file")
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise _problem(f"the client's word list masked/words.txt could not be read ({type(exc).__name__})") from None
     return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
@@ -108,7 +126,7 @@ def _copy(args) -> int:
         out = ws.client_output_path(args.workspace, args.client, args.out)
         if not out.is_dir():
             raise _problem("the folder for the copies does not exist")
-    texts = [_read(number, name) for number, name in enumerate(args.files, 1)]
+    texts = [_read(client, number, name) for number, name in enumerate(args.files, 1)]
     words = _words(client)
     try:
         ready = models.detectors()
@@ -122,7 +140,7 @@ def _copy(args) -> int:
     # The list first: a copy without its list could never be put back.
     ws.atomic_write_new(private / "replacements.json", json.dumps(
         {"schema": "torque.mask/1", "run": run, "documents": [str(Path(n).expanduser().absolute()) for n in args.files],
-         "replacements": replacements}, ensure_ascii=False, indent=2) + "\n", private=True)
+         "whole_numbers": True, "replacements": replacements}, ensure_ascii=False, indent=2) + "\n", private=True)
     documents = []
     for number, (text, count) in enumerate(zip(masked, counts), 1):
         name = f"document-{number}.txt"
@@ -149,13 +167,22 @@ def _restore(args) -> int:
     if not _RUN.fullmatch(args.run):
         raise _problem("this is not the name of a run; `torque mask copy` prints it")
     private = ws._inside(client, client / "masked" / args.run / "private")
+    path = ws._inside(client, private / "replacements.json")
+    answer = _input(client, args.file, "the answer")
     try:
-        record = json.loads((private / "replacements.json").read_text(encoding="utf-8"))
-        text = Path(args.file).expanduser().read_bytes().decode("utf-8-sig")
-        restored, unknown = tokens.restore(text, record["replacements"])
+        if not stat.S_ISREG(path.stat().st_mode) or not stat.S_ISREG(answer.stat().st_mode):
+            raise ValueError
+        record = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=ws._unique_json_object)
+        replacements = record["replacements"]
+        if (record["schema"] != "torque.mask/1" or record["run"] != args.run
+                or record.get("whole_numbers", True) is not True or not isinstance(replacements, dict)
+                or any(not isinstance(v, str) or not v for v in replacements.values())):
+            raise ValueError
+        text = answer.read_bytes().decode("utf-8-sig")
+        restored, unknown = tokens.restore(text, replacements, legacy_numbers="whole_numbers" not in record)
     except FileNotFoundError:
         raise _problem("the run or the file does not exist for this client") from None
-    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         raise _problem(f"the file or the run's list could not be read ({type(exc).__name__})") from None
     path = private / f"restored-{datetime.now():%H%M%S}-{uuid4().hex[:6]}.txt"
     ws.atomic_write_new(path, restored, private=True)

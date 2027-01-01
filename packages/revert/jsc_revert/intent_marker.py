@@ -12,7 +12,6 @@ from __future__ import annotations
 from jsc_common.workspace import state_dir
 
 import hashlib
-import json
 import os
 import re
 import time
@@ -21,7 +20,8 @@ from pathlib import Path
 if os.name != "nt":
     import pwd
 
-from . import bundle
+from . import bundle, evidence_json
+from .org_sequence import _lease_edit
 
 
 DEFAULT_TOKEN_PATH = None  # legacy helper, never consulted by normal operations
@@ -175,7 +175,9 @@ def mint(
     if target_path is None:
         target_path = _token_path()
 
-    bundle.atomic_write_json(target_path, token, mode=0o600)
+    with _lease_edit(target_path):
+        show(target_path)  # Only replace a recognizable record.
+        bundle.atomic_write_json(target_path, token, mode=0o600)
     return target_path
 
 
@@ -183,18 +185,32 @@ def revoke(target_path: Path | None = None) -> bool:
     """Delete the token file. Returns True if a file was deleted."""
     if target_path is None:
         target_path = _token_path()
-    try:
+    if not os.path.lexists(target_path):
+        return False
+    with _lease_edit(target_path):
+        if show(target_path) is None:
+            return False
         target_path.unlink()
         return True
-    except FileNotFoundError:
-        return False
 
 
 def show(target_path: Path | None = None) -> dict | None:
-    """Read the token (without consuming). Returns None if missing/invalid."""
+    """Read the record without consuming it. Only an absent path returns None."""
     if target_path is None:
         target_path = _token_path()
     try:
-        return json.loads(target_path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        if target_path.is_symlink() or (target_path.exists() and not target_path.is_file()):
+            raise ValueError("Unexpected legacy record path")
+        token = evidence_json.loads(target_path.read_text(encoding="utf-8"))
+        if (not isinstance(token, dict) or type(token.get("schema_version")) is not int
+                or token["schema_version"] != TOKEN_SCHEMA_VERSION
+                or not all(isinstance(token.get(k), str) for k in (
+                    "operation_type", "org_id_18", "command_fingerprint", "reason",
+                    "expiry_iso", "issued_at_iso", "operator"))
+                or token["operation_type"] not in MAX_TTL_BY_OP_TYPE):
+            raise ValueError("Unrecognized legacy record")
+        return token
+    except FileNotFoundError:
         return None
+    except ValueError as exc:
+        raise ValueError("Cannot recognize the existing recovery record. Check the file before retrying.") from exc

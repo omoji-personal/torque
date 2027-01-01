@@ -382,6 +382,22 @@ def _gate_item(item) -> bool:
 UNGATED_FIELDS = ("async", "asyncRewake", "if")
 
 
+def unchecked_type(item: dict) -> str:
+    """Why a host does not run this entry's command at all, or "": only the type "command" does."""
+    kind = item.get("type")
+    if kind == "command":
+        return ""
+    return ('has no type "command"' if kind is None else f"has the type {json.dumps(kind)} and not \"command\"")
+
+
+def ungated(item: dict) -> str:
+    """Why Claude Code does not wait for this entry's command before every call, or ""."""
+    if kind := unchecked_type(item):
+        return kind + ", so Claude Code does not run its command"
+    return next((f'has "{field}" set, so Claude Code does not wait for it before every call'
+                 for field in UNGATED_FIELDS if item.get(field)), "")
+
+
 def _rewritten(item: dict, wanted: dict) -> dict:
     """Torque's own gate entry as `wanted` writes it; fields Torque does not set stay, but for
     those with which Claude Code would not wait for the check before a call."""
@@ -523,7 +539,7 @@ def _antigravity_rewritten(data: dict, python: str) -> dict:
             calls = hook_calls(entry)
             alone = bool(calls) and all(map(own, calls))
             for item in filter(own, calls):
-                item["command"] = agy.hook_command(python)
+                item.update(type="command", command=agy.hook_command(python))
                 if _short_limit(item.get("timeout")):
                     item["timeout"] = agy.HOOK_TIMEOUT
             if alone:
@@ -537,7 +553,7 @@ def _antigravity_rewritten(data: dict, python: str) -> dict:
 def _store(path: Path, data: dict) -> None:
     """Write a host's hook file: a new one, or the text of an existing one with its mode kept."""
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ws.private_folder(path.parent)
     if path.exists():
         # The file's mode and group stay: a settings file another account reads stays readable.
         ws._atomic_replace_text(path, text, keep_mode=True)
@@ -767,7 +783,7 @@ def write_settings(workspace, presence=None, confirm=None, *, profile="interacti
                                                         "whose approver is a named delegate")
     path = ws._inside(root, root / ".claude" / "settings.json")
     claude_existed = path.parent.exists()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ws.private_folder(path.parent)
     current = ws._read_json(path) if path.exists() else {}
     merged = merge(current, generate(profile, delegated=actor is not None), profile)
     resolved_hook_python = None

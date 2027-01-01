@@ -1,5 +1,6 @@
 """CLI entry point for meeting processor."""
 from __future__ import annotations
+from jsc_common.console import print_text
 from jsc_common.workspace import external_ai_disabled, state_dir
 import argparse
 import json
@@ -10,15 +11,18 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from torque.workspace import exclusive_directory, is_link, private_folder, temporary_directory
+
 from . import __version__
-from .extract_frames import extract_frames, SENSITIVITY_PRESETS
+from .extract_frames import extract_frames, previous_pictures, publish_outputs, SENSITIVITY_PRESETS
 from .parse_transcript import parse_transcript
 from .correlate import correlate
 
 try:  # the shared launcher passes each argument literally to gemini's Windows batch file
-    from jsc_common.tools import run as run_tool
+    from jsc_common.tools import run as run_tool, which as which_tool
 except ImportError:
     run_tool = subprocess.run
+    which_tool = shutil.which
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,8 +63,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.sensitivity:
         args.diff_high, args.diff_low = SENSITIVITY_PRESETS[args.sensitivity]
 
+    if (not 0 <= args.diff_low <= args.diff_high <= 1 or args.sample_interval <= 0
+            or args.min_interval < 0 or args.diff_mid_max_gap < 0):
+        print("Use 0 <= diff-low <= diff-high <= 1, a positive sample interval and nonnegative gaps.", file=sys.stderr)
+        return 2
+    try:
+        return _run(args)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Error: could not save the meeting: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run(args) -> int:
     video_path = Path(args.video).resolve()
-    if not video_path.exists():
+    if not video_path.is_file():
         print(f"Error: video file not found: {video_path}", file=sys.stderr)
         return 1
 
@@ -72,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
         output_dir = Path(args.output)
     else:
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_dir = state_dir("meetings") / f"meeting-{ts}"
+        root = state_dir("meetings")
+        private_folder(root)
+        output_dir = exclusive_directory(root, f"meeting-{ts}-")
 
     timeline_path = output_dir / "timeline.json"
     meta_path = output_dir / "meta.json"
@@ -80,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.transcript and Path(args.transcript).is_file():
         inputs.append(Path(args.transcript))
     frames_dir = output_dir / "frames"
+    if is_link(frames_dir) or (frames_dir.exists() and not frames_dir.is_dir()):
+        raise OSError("Meeting frames must be a direct folder.")
     outputs = [timeline_path, meta_path]
     if frames_dir.is_dir():
         outputs.extend(p for p in frames_dir.iterdir() if p.suffix.lower() == ".jpg")
@@ -87,7 +107,14 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: an output file is also an input. Choose a different --output folder.", file=sys.stderr)
         return 1
 
-    print(f"Processing {video_path.name}...")
+    previous_pictures(output_dir)       # says now, not after the work, that these files cannot be replaced
+    private_folder(output_dir)
+    with temporary_directory(output_dir, ".meeting-") as folder:
+        return _process(args, video_path, folder, output_dir)
+
+
+def _process(args, video_path: Path, output_dir: Path, destination: Path) -> int:
+    print_text(f"Processing {video_path.name}...")
     print(f"  Pass 1: sampling every {args.sample_interval}s")
     print(f"  Pass 2: adaptive diff filter (high={args.diff_high}, low={args.diff_low}, mid-gap={args.diff_mid_max_gap}s, min-interval={args.min_interval}s)")
 
@@ -105,26 +132,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: frame extraction failed: {exc}", file=sys.stderr)
         return 1
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    print(f"  Sampled {result.total_sampled} frames → kept {len(result.frames)} "
-          f"({result.kept_by_diff} by visual change, {result.kept_by_min_interval} by min-interval, "
-          + (f"{result.kept_uncompared} without a comparison, " if result.kept_uncompared else "") +
-          f"{result.dropped_static} dropped as static, {result.scroll_collapsed} scroll-collapsed)")
+    (output_dir / "frames").mkdir(exist_ok=True)
+    print_text(f"  Sampled {result.total_sampled} frames → kept {len(result.frames)} "
+               f"({result.kept_by_diff} by visual change, {result.kept_by_min_interval} by min-interval, "
+               + (f"{result.kept_uncompared} without a comparison, " if result.kept_uncompared else "") +
+               f"{result.dropped_static} dropped as static, {result.scroll_collapsed} scroll-collapsed)")
     print(f"  Processing time: {result.processing_time_seconds:.1f}s")
 
     transcript_segments = []
     transcript_format = None
     transcript_path = None
 
-    if args.transcript:
-        transcript_path = Path(args.transcript).resolve()
-        if not transcript_path.exists():
-            print(f"Warning: transcript file not found: {transcript_path}", file=sys.stderr)
-        else:
-            content = transcript_path.read_text(encoding="utf-8", errors="replace")
+    if args.transcript is not None:
+        try:
+            transcript_path = Path(args.transcript).resolve()
+            content = transcript_path.read_text(encoding="utf-8")
             transcript_format, segments = parse_transcript(content, result.duration_seconds)
-            print(f"  {len(segments)} transcript segments parsed (format: {transcript_format})")
-            transcript_segments = correlate(result.frames, segments)
+            if not segments:
+                raise ValueError("No transcript segments")
+        except (OSError, ValueError, OverflowError, RuntimeError):
+            print("Cannot read the supplied transcript. Check the UTF-8 text, format and times.", file=sys.stderr)
+            return 1
+        print(f"  {len(segments)} transcript segments parsed (format: {transcript_format})")
+        transcript_segments = correlate(result.frames, segments)
 
     ffmpeg_version = ""
     try:
@@ -141,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     frame_descriptions: dict[str, str] = {}  # frame_id → description
 
     if args.analyze:
-        gemini_path = shutil.which("gemini")
+        gemini_path = which_tool("gemini")
         if not gemini_path:
             print("Warning: --analyze requested but 'gemini' CLI not found on PATH. Skipping analysis.",
                   file=sys.stderr)
@@ -226,10 +256,11 @@ def main(argv: list[str] | None = None) -> int:
     if analyzed_frames:
         meta["analyzed_with"] = "gemini"
 
-    timeline_path.write_text(json.dumps(timeline, indent=2, ensure_ascii=False), encoding="utf-8")
-    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    (output_dir / "timeline.json").write_text(json.dumps(timeline, indent=2, ensure_ascii=False), encoding="utf-8")
+    (output_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    publish_outputs(output_dir, destination, reports=True)
 
-    print(f"\nOutput written to {output_dir}/")
+    print_text(f"\nOutput written to {destination}/")
     print(f"  timeline.json  ({len(result.frames)} frames, {len(transcript_segments)} segments)")
     print(f"  meta.json")
     print(f"  frames/        ({len(result.frames)} images)")

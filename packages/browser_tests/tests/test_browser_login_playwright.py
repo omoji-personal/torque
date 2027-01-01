@@ -5,6 +5,7 @@ does around it: the path rules, the owner-only file, the user check, and that ne
 the Salesforce address nor the session's content is ever printed."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -58,7 +59,10 @@ class FakeContext:
 
     async def storage_state(self, **kwargs):
         assert "path" not in kwargs, "the command writes the file itself, owner-only"
-        return {"cookies": [{"name": "sid", "value": COOKIE, "domain": "acme--sbx.sandbox.my.salesforce.com"}],
+        assert not kwargs
+        return {"cookies": [{"name": "sid", "value": self.world.get("cookie", COOKIE),
+                             "domain": "acme.example", "path": "/", "expires": -1,
+                             "httpOnly": True, "secure": True, "sameSite": "Lax"}],
                 "origins": []}
 
     async def close(self):
@@ -138,7 +142,7 @@ def test_writes_an_owner_only_session_file_and_prints_the_path_not_the_content(w
     else:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert sorted(entry.name for entry in path.parent.iterdir()) == \
-        [path.name, login.marker_path(path).name], "no temporary file is left"
+        [".torque-browser.lock", path.name, login.marker_path(path).name], "no temporary file is left"
 
 
 def test_plain_text_names_the_file_and_how_to_delete_it(world, tmp_path):
@@ -150,13 +154,32 @@ def test_plain_text_names_the_file_and_how_to_delete_it(world, tmp_path):
     assert COOKIE not in command.everything()
 
 
-def test_an_existing_session_file_is_replaced_and_stays_private(world, tmp_path):
+@pytest.mark.parametrize("old_marker", [False, True])
+def test_an_existing_session_file_is_replaced_and_stays_private(world, tmp_path, old_marker):
     path = tmp_path / "acme-sbx.json"
     path.write_text("old", encoding="utf-8")
+    code, command = run("--storage-state", str(path))
+    assert code == login.EXIT_USAGE and path.read_text(encoding="utf-8") == "old"
+    assert "unrelated or changed" in command.err.getvalue() and not world["launched"]
+    path.unlink()
     assert run("--storage-state", str(path))[0] == login.EXIT_OK
-    assert json.loads(path.read_text(encoding="utf-8"))["origins"] == []
+    previous = path.read_bytes()
+    assert json.loads(previous)["cookies"][0]["value"] == COOKIE
+    if old_marker:
+        marker = {"written_by": login.MARKER_TEXT, "file": path.name}
+        login.marker_path(path).write_text(json.dumps(marker), encoding="utf-8")
+    world["cookie"] = COOKIE + "-new"
+    code, command = run("--storage-state", str(path))
+    assert code == login.EXIT_OK and COOKIE not in command.everything()
+    current = path.read_bytes()
+    assert json.loads(current)["cookies"][0]["value"] == world["cookie"]
+    assert json.loads(current)["origins"] == []
+    marker = json.loads(login.marker_path(path).read_bytes())
+    assert marker["previous_sha256"] == hashlib.sha256(previous).hexdigest()
+    assert marker["sha256"] == hashlib.sha256(current).hexdigest()
     if os.name != "nt":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(login.marker_path(path).stat().st_mode) == 0o600
 
 
 def test_as_alias_signs_the_scripted_browser_in_as_the_test_user(world, tmp_path):
@@ -270,7 +293,8 @@ def test_login_writes_a_private_marker_beside_the_session_file(world, tmp_path):
     path = tmp_path / "acme-sbx.json"
     assert run("--storage-state", str(path))[0] == login.EXIT_OK
     marker = login.marker_path(path)
-    assert json.loads(marker.read_text(encoding="utf-8")) == {"written_by": login.MARKER_TEXT, "file": path.name}
+    assert json.loads(marker.read_text(encoding="utf-8")) == {
+        "written_by": login.MARKER_TEXT, "file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     assert COOKIE not in marker.read_text(encoding="utf-8")
     assert set(json.loads(path.read_text(encoding="utf-8"))) == {"cookies", "origins"}, "Playwright's format only"
     if os.name != "nt":

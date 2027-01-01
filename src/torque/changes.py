@@ -7,9 +7,9 @@ their exact job and limited technical scope.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
@@ -32,13 +32,6 @@ def _text(value: str, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ws.WorkspaceError(f"{name} must be nonempty")
     return value.strip()
-
-
-def _timestamp(value: object) -> bool:
-    try:
-        return isinstance(value, str) and datetime.fromisoformat(value).utcoffset() is not None
-    except ValueError:
-        return False
 
 
 def _org(value: object) -> bool:
@@ -105,7 +98,7 @@ def load_change(workspace: str | Path, client: str, identifier: str, *,
             or record.get(engagement_kind) != config["slug"] or not isinstance(record.get("title"), str)
             or not isinstance(record.get("outcome"), str) or not isinstance(record.get("criteria"), list)
             or not record["title"].strip() or not record["outcome"].strip()
-            or not _timestamp(record.get("created_at"))
+            or not ws._session_timestamp(record.get("created_at"))
             or (record.get("planned_org") is not None and not _org(record["planned_org"]))):
         raise ws.WorkspaceError(f"invalid change record: {identifier}")
     for i, criterion in enumerate(record["criteria"]):
@@ -136,7 +129,7 @@ def list_changes(workspace: str | Path, client: str, *, engagement_kind: str = "
                 raise
             reason = str(exc) if (p / "change.json").exists() else "the change folder has no change.json"
             problems.append(ws.record_problem(directory.parent, p / "change.json", reason))
-    return sorted(records, key=lambda c: (datetime.fromisoformat(c["created_at"]), c["id"]), reverse=True)
+    return sorted(records, key=lambda c: (ws._record_datetime(c["created_at"]), c["id"]), reverse=True)
 
 
 def _capture_file(root: Path, source: str | Path) -> dict:
@@ -153,18 +146,20 @@ def _capture_file(root: Path, source: str | Path) -> dict:
     directory = ws._inside(root, root / "evidence")
     existed = directory.exists()
     directory.mkdir(mode=0o700, exist_ok=True)
-    suffix = re.sub(r"[^A-Za-z0-9.]", "", path.suffix)[:16]
+    suffix = ws.copy_suffix(path)
     name = uuid4().hex + suffix
     target = ws._inside(root, directory / name)
     digest = hashlib.sha256()
+    created = False
     try:
-        with path.open("rb") as source_stream, target.open("xb") as destination:
-            target.chmod(0o600)
+        with path.open("rb") as source_stream, os.fdopen(ws.create_private(target), "wb") as destination:
+            created = True
             while chunk := source_stream.read(1024 * 1024):
                 digest.update(chunk)
                 destination.write(chunk)
     except OSError:
-        target.unlink(missing_ok=True)
+        if created:
+            target.unlink(missing_ok=True)
         raise
     ws.share_with_approver(_workspace_of(root), *([] if existed else [directory]), target)
     return {"path": "evidence/" + name, "name": path.name,
@@ -183,6 +178,8 @@ def _append(root: Path, record: dict, event: dict, *, after: str | None = None) 
     existed = directory.exists()
     directory.mkdir(mode=0o700, exist_ok=True)
     at = ws._record_time(after)
+    if event.get("kind") in ("note", "decision", "next_step", "metadata_observation"):
+        at = ws._unused_record_time(directory, at)
     identifier = at.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex[:12]
     value = {"schema": "torque.change-event/1", "id": identifier,
              "change": record["id"], _owner_key(record): record[_owner_key(record)],
@@ -240,7 +237,7 @@ def add_note(workspace: str | Path, client: str, identifier: str,
     return _append(root, record, {"kind": kind, "summary": text, "basis": "operator_reported"})
 
 
-_CRITERION_ID = re.compile(r"AC[1-9][0-9]{0,3}\Z")
+_CRITERION_ID = re.compile(r"AC[1-9][0-9]*\Z")
 
 
 def criteria_of(record: dict, events: list[dict]) -> list[dict]:
@@ -324,6 +321,7 @@ def verify_deploy(workspace: str | Path, client: str, identifier: str, org: str,
     ws.require_writable(_workspace_of(root))
     if not _org(org):
         raise ws.WorkspaceError("org must be one explicit alias, username or ID")
+    job_id = _text(job_id, "deployment job ID")
     from jsc_qa.dispatcher import dispatch_meta_api
     copied = _capture_file(root, manifest) if manifest is not None else None
     result = dispatch_meta_api(org, record["title"], deploy_job_id=job_id,
@@ -353,17 +351,30 @@ def verify_deploy(workspace: str | Path, client: str, identifier: str, org: str,
                                  "business_acceptance_proven": False})
 
 
-def _events(root: Path, record: dict, problems: list | None = None) -> list[dict]:
+def _events(root: Path, record: dict, problems: list | None = None,
+            skipped_checks: dict[str, str] | None = None) -> list[dict]:
     """The change's events in order. An event that fails its checks stops the read,
     unless `problems` is a list: then it is skipped and named there. An event that
     names another engagement, and a symlink, stop the read either way."""
     directory = ws._inside(root, root / "events")
     events = []
-    if not directory.exists():
+    try:
+        paths = sorted(p for p in directory.iterdir() if p.name.endswith(".json"))
+    except FileNotFoundError:
         return events
-    for path in sorted(directory.glob("*.json")):
+    except OSError as exc:
+        reason = "cannot read change events"
+        if problems is None:
+            raise ws.WorkspaceError(f"{reason}: {directory}") from exc
+        problems.append(ws.record_problem(root.parent.parent, directory, reason))
+        if skipped_checks is not None:
+            skipped_checks["*"] = ""  # No event IDs available to order the checks.
+        return events
+    for path in paths:
+        event = {}
         try:
-            event = _event(root, record, path)
+            event = ws._read_json(ws._inside(root, path))
+            _event(record, path, event)
             # A check or a criterion event names a criterion the change has by then.
             known = {c["id"] for c in criteria_of(record, events)}
             if event["kind"] == "criterion_added":
@@ -378,14 +389,18 @@ def _events(root: Path, record: dict, problems: list | None = None) -> list[dict
             if problems is None:
                 raise
             problems.append(ws.record_problem(root.parent.parent, path, str(exc)))
+            if skipped_checks is not None and _EVENT_ID.fullmatch(path.stem):
+                # A truncated entry could be a later check of any criterion.
+                if event.get("kind") in (None, "check") or "criterion" in event:
+                    key = event.get("criterion")
+                    skipped_checks[key if isinstance(key, str) and _CRITERION_ID.fullmatch(key) else "*"] = path.stem
     return events
 
 
-def _event(root: Path, record: dict, path: Path) -> dict:
+def _event(record: dict, path: Path, event: dict) -> dict:
     """One checked change event. Every field is checked for its type before it is
     used, so a damaged event raises WorkspaceError; one that names another engagement
     or a path out of the change's evidence folder raises BoundaryError."""
-    event = ws._read_json(ws._inside(root, path))
     if ws.foreign_owner(event, _owner_key(record), record[_owner_key(record)]):
         raise ws.BoundaryError(f"change event belongs to a different client or initiative: {path.name}")
     # A path out of the evidence folder stops the read, however damaged the rest is.
@@ -400,7 +415,7 @@ def _event(root: Path, record: dict, path: Path) -> dict:
     if (not _EVENT_ID.fullmatch(path.stem) or event.get("id") != path.stem
             or event.get("schema") != "torque.change-event/1" or event.get("change") != record["id"]
             or event.get(_owner_key(record)) != record[_owner_key(record)] or not isinstance(event.get("summary"), str)
-            or not event["summary"].strip() or not _timestamp(event.get("created_at"))
+            or not event["summary"].strip() or not ws._session_timestamp(event.get("created_at"))
             or event.get("kind") not in ("note", "decision", "next_step", "check", "metadata_observation",
                                          "criterion_added", "criterion_retired", *_TORQUE_BASIS)):
         raise ws.WorkspaceError(f"invalid change event: {path.name}")
@@ -419,6 +434,7 @@ def _event(root: Path, record: dict, path: Path) -> dict:
                 or not event["job_id"].strip()
                 or event.get("result") not in ("pass", "fail", "error", "deferred", "manual_required", "skip_via_token")
                 or not isinstance(event.get("observation"), dict)
+                or event["observation"].get("status", event["result"].upper()) != event["result"].upper()
                 or not isinstance(event["observation"].get("metadata", {}), dict)):
             raise ws.WorkspaceError(f"invalid metadata observation: {path.name}")
         for components in (event.get("requested_components", []),
@@ -502,7 +518,8 @@ def get_change(workspace: str | Path, client: str, identifier: str, *, engagemen
     without it, as approval and recovery code calls it, the read stops."""
     root, record = load_change(workspace, client, identifier, engagement_kind=engagement_kind)
     events = []
-    for event in _events(root, record, problems):
+    skipped: dict[str, str] = {}
+    for event in _events(root, record, problems, skipped):
         try:
             if "evidence" in event:
                 event["evidence_integrity"] = _integrity(root, event["evidence"])
@@ -514,13 +531,20 @@ def get_change(workspace: str | Path, client: str, identifier: str, *, engagemen
             if problems is None:
                 raise
             problems.append(ws.record_problem(root.parent.parent, root / "events" / f"{event['id']}.json", str(exc)))
+            if event["kind"] == "check":
+                key = event["criterion"]
+                skipped[key] = max(skipped.get(key, ""), event["id"])
             continue
         events.append(event)
     criteria = []
     for criterion in criteria_of(record, events):
         checks = [e for e in events if e["kind"] == "check" and e["criterion"] == criterion["id"]]
         latest = checks[-1] if checks else None
-        criteria.append({**criterion, "reported_result": latest["result"] if latest else "not_run",
+        gap = max(skipped.get("*", ""), skipped.get(criterion["id"], ""))
+        if latest and latest["id"] < gap:
+            latest = None
+        missing = "unknown" if "*" in skipped or criterion["id"] in skipped else "not_run"
+        criteria.append({**criterion, "reported_result": latest["result"] if latest else missing,
                          "latest_check": latest["id"] if latest else None, "checks": len(checks),
                          "evidence_integrity": latest.get("evidence_integrity") if latest else "not_supplied"})
     active = [c for c in criteria if not c["retired"]]
@@ -538,6 +562,11 @@ def get_change(workspace: str | Path, client: str, identifier: str, *, engagemen
 def render_change(workspace: str | Path, client: str, identifier: str, *, engagement_kind: str = "client",
                   problems: list | None = None) -> str:
     item = get_change(workspace, client, identifier, engagement_kind=engagement_kind, problems=problems)
+    return render_change_text(item, engagement_kind)
+
+
+def render_change_text(item: dict, engagement_kind: str) -> str:
+    """Use the same reading as the summary and the list of skipped records."""
     owner_label = "Client" if engagement_kind == "client" else "Initiative"
     lines = [f"# {item['title']}", "", f"Business outcome: {item['outcome']}", "",
              f"Change: {item['id']} · {owner_label}: {item[engagement_kind]}",

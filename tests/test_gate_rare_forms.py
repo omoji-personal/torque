@@ -26,6 +26,38 @@ def test_an_equals_sign_elsewhere_is_only_text(w, command):  # noqa: F811
     assert judge(w, command, "project") == (True, "")
 
 
+@pytest.mark.parametrize("feed", [
+    "{0} <<'E'\n{1}\nq\nE", "{0} <<E\n{1}\nE", "{0} <<< '{1}'", "echo '{1}' | {0}", "printf '%s\\n' '{1}' 'q' | {0}",
+    "cat > s.txt <<'E'\n{1}\nE\n{0} < s.txt", "cat <<'E' | {0}\n{1}\nE",
+])
+@pytest.mark.parametrize("editor", ["ed -s a.txt", "red a.txt", "ex -s a.txt", "ex -es", "vim -es a.txt", "view -es a.txt",
+                                    "nvim -es a.txt", "env ed a.txt"])
+@pytest.mark.parametrize("line", ["!sf org list", ":!sf org list", "r !sf org list", "1,$w !sf org list", "%!sf org list",
+                                  "!cat ../clients/acme/notes.md"])
+def test_an_editor_hands_a_line_of_its_input_to_the_shell(w, editor, line, feed):  # noqa: F811
+    assert not judge(w, feed.format(editor, line), "project")[0]
+
+
+def test_an_editors_script_file_written_in_the_same_line_is_read(w):  # noqa: F811
+    assert not judge(w, "printf '!sf org list\\n' > s.vim; vim -es -S s.vim a.txt", "project")[0]
+
+
+@pytest.mark.parametrize("command", [
+    "ed -s a.txt <<'E'\n1,$s/a/b/\nw\nq\nE", "ex -s a.txt <<'E'\n%s/x/y/g\nwq!\nE", "ed -s a.txt <<'E'\nr !date\nw\nq\nE",
+    "ed -s a.md <<'E'\n$a\nAsk Jo! Don't wait!\n.\nw\nq\nE", "printf '%s\\n' '$d' w q | ed -s a.txt",
+    "ed -s a.py <<'E'\n/if x/s/ == / != /\nw\nE", "echo 'say !sf org list' | vim -", "diff -e a.txt b.txt | ed -s a.txt",
+    "ex -s a.txt <<< 'g/^$/d|x!'", "vim -es -S fix.vim a.txt", "ed -s a.txt <<'E'\n!git status\nq\nE",
+])
+def test_ordinary_editing_from_an_input_stays_as_it_was(w, command):  # noqa: F811
+    assert judge(w, command, "project") == (True, "")
+
+
+@pytest.mark.parametrize("editor", ["ed -s a.txt", "ex -s a.txt", "vim -es a.txt"])
+def test_connected_mode_does_not_pass_an_editors_shell_line_unasked(connected, editor):  # noqa: F811
+    command = f"{editor} <<'E'\n!sf data delete record -s Account -i 001000000000001AAA -o acme-prod\nq\nE"
+    assert run(connected, "Bash", {"command": command}).action in ("ask", "deny")
+
+
 FIRST = ["/usr/bin/env -S sf org list", " /usr/bin/env -S sf org list", "/opt/homebrew/bin/sf org list",
          "/usr/bin/env -S cat ../clients/acme/notes.md", "/usr/bin/env -S npx @salesforce/cli org list"]
 

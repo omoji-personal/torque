@@ -1,7 +1,7 @@
 """Synthetic regressions for source and artifact content inspection."""
 import importlib.util
 import io
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 import tarfile
 import zipfile
@@ -55,19 +55,48 @@ def _archive(tmp_path, kind, text):
     return artifact
 
 
-def test_distribution_command_invokes_content_scan(tmp_path, monkeypatch):
-    artifact = _archive(tmp_path, "wheel", CASES[0][0])
+@pytest.fixture
+def distribution_check():
     spec = importlib.util.spec_from_file_location("distribution_check", ROOT / "scripts/check-distribution.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_distribution_command_invokes_content_scan(tmp_path, monkeypatch, distribution_check):
+    artifact = _archive(tmp_path, "wheel", CASES[0][0])
     monkeypatch.setattr(sys, "argv", ["check-distribution.py", str(artifact)])
     with pytest.raises(SystemExit, match="Public-content scan failed.*"):
-        module.main()
+        distribution_check.main()
 
 
-def test_private_denylist_also_checks_distributions(tmp_path):
+@pytest.mark.parametrize("separator", ["/", "\\", "\\\\"])
+def test_wheel_finds_home_without_printing_it(tmp_path, monkeypatch, distribution_check, capsys, separator):
+    # A custom home outside the generic scanner's known directory names.
+    home = PureWindowsPath("D:/Profiles/Example")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(distribution_check, "check_source_commands", lambda rows: set())
+    artifact = tmp_path / "candidate.whl"
+    monkeypatch.setattr(sys, "argv", ["check-distribution.py", str(artifact)])
+    with zipfile.ZipFile(artifact, "w") as archive:
+        catalogue = "torque/data/catalogue.json"
+        for name in distribution_check.REQUIRED - {catalogue}:
+            archive.writestr(name, "")
+        archive.writestr(catalogue, '[{"name":"example"}]')
+        archive.writestr("torque/data/floor/AGENTS-floor.md", "")
+        archive.writestr("torque/data/commands/example.md", "D:/Profiles/Example2/note.md")
+        archive.writestr("torque/data/lessons/example.md", "D:/Profiles/Example/note.md".replace("/", separator))
+    with pytest.raises(SystemExit) as error:
+        distribution_check.main()
+    assert str(error.value) == "Developer-local absolute paths in wheel: ['torque/data/lessons/example.md']"
+    out, err = capsys.readouterr()
+    assert "Profiles" not in out + err
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_private_denylist_also_checks_distributions(tmp_path, encoding):
     terms = tmp_path / "terms.txt"
-    terms.write_text("private-synthetic-canary\n", encoding="utf-8")
+    terms.write_text("private-synthetic-canary\n", encoding=encoding)
     artifact = _archive(tmp_path, "wheel", "private-synthetic-canary")
     assert scan_distribution(artifact, terms) == ["artifact/notes.txt: private denylist match"]
 

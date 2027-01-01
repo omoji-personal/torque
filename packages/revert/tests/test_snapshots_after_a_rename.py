@@ -30,6 +30,16 @@ def test_a_snapshot_is_found_after_the_alias_changed(store):
     assert [path.name for path in store.iterdir()] == [f"{SHORT}-acme-old"]       # looking makes no folder
 
 
+def test_saved_snapshot_with_an_editor_signature_is_listed_and_found():
+    folder = take("acme", "a" * 16)
+    path = folder / "manifest.json"
+    saved = path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8-sig")
+    path.write_bytes(saved)
+    assert [found[0] for found in mf.list_snapshots(SHORT, "acme")] == [folder]
+    assert mf.load_by_id(SHORT, "acme", "a" * 16)[0] == folder
+    assert path.read_bytes() == saved
+
+
 def test_snapshots_of_every_name_are_listed_newest_first():
     old = take("acme-old", "a" * 16)
     new = take("acme-new", "b" * 16, stamp="20260202T030405Z")

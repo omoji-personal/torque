@@ -89,6 +89,18 @@ def test_update_defaults_add_assets_and_keep_retired_files(environment, monkeypa
     assert os.name == "nt" or (root / ALPHA).stat().st_mode & 0o777 == 0o600
 
 
+def test_an_editor_signature_alone_does_not_freeze_an_old_workflow(environment):
+    root, package = baseline(environment)
+    (root / ALPHA).write_bytes("alpha v1\r\n".encode("utf-8-sig"))
+    (root / SKILL).write_bytes("Acmé\r\n".encode("utf-8-sig"))
+    assert "No difference" in updates.template_diff(root, ALPHA)
+    put(package, "data/commands/alpha.md", "alpha v2\n")
+    put(package, "data/skills/review/SKILL.md", "review v2\n")
+    updates.update_templates(root)
+    assert (root / ALPHA).read_bytes() == b"alpha v2\n"
+    assert (root / SKILL).read_bytes() == "Acmé\r\n".encode("utf-8-sig")
+
+
 def test_local_edit_keeps_baseline_and_reports_merge_suggestion(environment):
     root, package = baseline(environment)
     old = manifest(root)["files"][ALPHA]
@@ -250,3 +262,82 @@ def test_invalid_manifest_cannot_extend_managed_scope(environment):
     with pytest.raises(ws.WorkspaceError, match="invalid"):
         updates.update_templates(root)
     assert not (root / ALPHA).exists()
+
+
+@pytest.mark.parametrize("conflict", ["sections", "key"])
+def test_ambiguous_manifest_never_selects_a_default_to_overwrite(environment, conflict):
+    root, _ = baseline(environment)
+    data = manifest(root)
+    edited = put(root, ALPHA, "acme local text")
+    other = {"sha256": _digest(edited), "version": "local"}
+    if conflict == "sections":
+        data["antigravity_files"] = {ALPHA: data["files"][ALPHA]}
+        data["files"][ALPHA] = other
+        raw = json.dumps(data)
+    else:
+        data["files"][ALPHA] = other
+        raw = json.dumps(data).replace('"files": {', '"files": {}, "files": {', 1)
+    put(root, updates.MANIFEST, raw)
+    with pytest.raises(ws.WorkspaceError, match="invalid"):
+        updates.update_templates(root)
+    assert edited.read_bytes() == b"acme local text"
+
+
+def test_renaming_an_old_recipe_keeps_an_editor_save_at_the_old_name(environment, monkeypatch):
+    root, _ = environment
+    old = ".claude/commands/acme.md"
+    monkeypatch.setattr(updates, "_renames", lambda: {old: ALPHA})
+    local = put(root, old, "first edit")
+    original = ws.publish_new
+
+    def publish(*args, **kwargs):
+        original(*args, **kwargs)
+        if Path(args[1]).name == "alpha.md":
+            put(root, "pending", "second edit").replace(local)
+
+    monkeypatch.setattr(ws, "publish_new", publish)
+    report = updates.update_templates(root)
+    assert local.read_bytes() == b"second edit"
+    assert (root / ALPHA).read_bytes() == b"first edit"
+    assert any(row["path"] == old for row in report["conflicts"])
+
+
+def test_edited_old_default_is_not_reported_as_renamed(environment, monkeypatch):
+    root, _ = environment
+    old = ".claude/commands/acme.md"
+    monkeypatch.setattr(updates, "_previous_copy", lambda name: b"default")
+    entry = {"sha256": hashlib.sha256(b"default").hexdigest(), "version": "old"}
+    put(root, updates.MANIFEST, json.dumps({"schema": "torque.templates/1", "files": {old: entry}}))
+    local = put(root, old, "default")
+    monkeypatch.setattr(updates, "_renames", lambda: {old: ALPHA})
+    original = updates._remove
+
+    def edit_before_remove(*args):
+        local.write_bytes(b"second edit")
+        return original(*args)
+
+    monkeypatch.setattr(updates, "_remove", edit_before_remove)
+    report = updates.update_templates(root)
+    assert local.read_bytes() == b"second edit"
+    assert manifest(root)["files"][old] == entry
+    assert any(row["path"] == old and row["reason"] == "changed_during_update"
+               for row in report["conflicts"])
+
+
+def test_windows_temporary_collision_leaves_the_existing_file(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(updates, "_WINDOWS", True)
+    monkeypatch.setattr(updates, "uuid4", lambda: SimpleNamespace(hex="acme"))
+    other = put(tmp_path, ".torque-update-acme", "still in use")
+    with pytest.raises(FileExistsError):
+        updates._publish(tmp_path, "acme.md", b"update", None)
+    assert other.read_bytes() == b"still in use"
+
+
+@pytest.mark.parametrize("open_fence,inside", [("````", "```"), ("~~~", "```"), ("```", "```sh")])
+def test_a_shorter_or_different_fence_does_not_make_an_example_an_import(open_fence, inside):
+    imported = "@AGENTS.md"
+    example = f"{open_fence}\n{inside}\n{imported}\n{open_fence}\n"
+    assert not updates._imports_agents(example)
+    assert updates._imports_agents(example + "@AGENTS.md\n")

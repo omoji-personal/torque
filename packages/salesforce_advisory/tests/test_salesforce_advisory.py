@@ -186,7 +186,9 @@ def test_impact_reports_only_known_coverage_and_names_omissions():
         if "FROM ApexTrigger" in soql:
             return {"records": [{
                 "Name": "AccountTrigger", "Status": "Active",
-                "UsageBeforeUpdate": True,
+                "UsageBeforeInsert": False, "UsageAfterInsert": False,
+                "UsageBeforeUpdate": True, "UsageAfterUpdate": False,
+                "UsageBeforeDelete": False, "UsageAfterDelete": False,
             }], "totalSize": 1}
         if "FROM FlowDefinitionView" in soql:
             return {"records": [{

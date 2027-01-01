@@ -23,7 +23,7 @@ def _rel(path: str, base: str) -> str:
         rel = os.path.relpath(path, base)
     except ValueError:
         return Path(path).as_posix()
-    return Path(path).as_posix() if rel.startswith("..") else Path(rel).as_posix()
+    return Path(path).as_posix() if rel == ".." or rel.startswith(".." + os.sep) else Path(rel).as_posix()
 
 
 def _lessons(types: list[str], paths: list[str]) -> str | None:
@@ -49,8 +49,8 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
     unknown = [r for r in ignore or [] if r not in rules.RULES and not r.startswith("code-analyzer:")]
     if unknown:
         raise InputError(f"--ignore: unknown rule {', '.join(unknown)}; `torque check metadata --help` lists the rules")
-    project = find_project(paths)
     try:
+        project = find_project(paths)
         cfg = config.load(config.find(paths, project.root), rules.RULES)
         if changed_from:
             sc = scopes.changed_from(paths, changed_from)
@@ -63,7 +63,7 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
             sc = scopes.files(paths, [project.root] if project.root else [])
         else:
             sc = scopes.everything_under(paths)
-    except (scopes.ScopeError, config.ConfigError, scopes.deploy_result.ResultError) as exc:
+    except (scopes.ScopeError, config.ConfigError, scopes.deploy_result.ResultError, OSError) as exc:
         raise InputError(str(exc)) from None
 
     ignored_components = [c for c in sc.in_scope if cfg.path_ignored(c.path)]
@@ -122,6 +122,8 @@ def _not_looked_into(in_scope, sc, run) -> list[tuple[str, str]]:
             why = "only Code Analyzer reads this type, and it did not run"
         elif c.type in ("FlexiPage", "Layout") and sc.mode != "baseline":
             why = "read only against a --baseline"
+        elif c.type in ("FlexiPage", "Layout") and (c.baseline is None or c.baseline.node is None):
+            why = "no readable counterpart in the baseline"
         if why:
             out.append((f"{c.type}:{c.name}", why))
     return out

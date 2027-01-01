@@ -10,10 +10,10 @@ torque workspace upgrade /path/to/private-workspace
 The first command previews changes without writing files or creating a lock file.
 The second applies updates to unchanged defaults and adds missing packaged files.
 Both use the bundle in the installed Torque package; neither downloads anything
-or contacts Salesforce or an AI provider. Each prints one line of counts, then only the
-files that need something, each with the command that compares or keeps it. `--json`
-gives the whole report instead. The exit code is 0 whatever the report holds (3 only
-when a missing gate hook could not be added); read `conflicts` in the JSON to act on them.
+or contacts Salesforce or an AI provider. The summary gives counts and lists changes
+and conflicts. For conflicting local edits it shows how to compare or keep a file.
+`--json` gives the full report. Ordinary conflicts leave exit 0, so read `conflicts`.
+Bad input can give exit 2. A failed hook update gives exit 3.
 
 Only packaged Markdown files in these locations participate:
 
@@ -49,13 +49,14 @@ Everything outside the two markers is yours; put firm instructions there, or in 
 | Is missing | Writes the current text (`added`). |
 | Has a marker without its pair, two blocks, nested markers, or the end before the begin | Changes nothing (`damaged`); the line says which, and to leave one begin and one end marker or remove both. |
 
-When the file also holds instructions of your own, the upgrade says so in one more line, and
-`torque doctor` says it each time: read them together with the block once and settle anything
+When the upgrade adds or replaces a block beside your own instructions, it points them out.
+For a current block, see `floor.own_text` in `--json` or run `torque doctor --workspace PATH`.
+Read your instructions together with the block once and settle anything
 of yours that contradicts it. Torque does not try to merge them. The block takes the file's line endings. `--check` reports the same without writing;
 `--diff` and `--accept` do not touch `AGENTS.md`. `torque doctor --workspace PATH` reports
-the block's version, whether it is the packaged one, and whether each host loads
-`AGENTS.md`: Claude Code only when `CLAUDE.md` imports it, Codex only while the file stays
-under 32 KiB.
+the block's version and whether it matches the package. It estimates which hosts load it.
+With `CLAUDE.md` present, doctor checks for the import. Without it, a `CLAUDE.md` higher
+up can affect direct loading. Doctor counts up to and including 32 KiB for Codex.
 
 ## What the result means
 
@@ -75,9 +76,10 @@ suggestions. `applied: false` in a check result means the action is only propose
 An applied `adopt` updates tracking, without rewriting the workflow. A conflict
 does not stop unrelated default updates.
 
-Files are compared line endings aside: a managed file that Git (with `core.autocrlf`) or
-a Windows editor saved with CRLF is not a local edit, and an untouched one still takes
-packaged updates. Files are written with LF.
+Torque ignores line ending changes and a leading UTF-8 byte order mark when
+comparing managed text. A default saved with CRLF by Git or a Windows editor
+still takes packaged updates. Torque writes packaged defaults with LF. A
+rollback restores the original bytes.
 
 In a build-only workspace the upgrade also adds the gate hook when it is missing, for
 Claude Code and Antigravity (`--no-hook` skips this). In a full workspace it only reports
@@ -97,8 +99,9 @@ versions. Point the hook at the version you are using now with:
 torque workspace upgrade /path/to/workspace --move-hook
 ```
 
-It changes only the interpreter in entries Torque wrote. If you wrote the entry yourself, the message gives you
-the interpreter to put in. In a connected workspace the owner does it, with
+This runs the normal upgrade too. In hook entries Torque wrote, `--move-hook` changes the
+interpreter. For your own entries the message names the interpreter. In a connected workspace
+the owner updates the hooks with
 `torque approval permissions --write --with-hooks`. If you installed the new version over the old
 one, as `uv tool` and `pipx` do, there is nothing to move.
 
@@ -125,8 +128,8 @@ way. `torque workflows show NAME` keeps the catalogue names.
 An upgrade moves an older workspace's copies: an untouched `.claude/commands/NAME.md` is
 removed once `torque-NAME.md` is installed; an edited one is moved to the new name as it
 is, with its recorded base, and then shows as a conflict to review, because the packaged
-text changed with the rename. If both names exist, identical copies merge. Different
-copies stay for review.
+text changed with the rename. When both names exist, an old default goes away.
+For an edited old copy, identical copies merge and different copies stay for review.
 
 ## Antigravity copies
 
@@ -223,12 +226,17 @@ tracked independently, so changing one does not change the other.
 ## Upgrade without a merge (optional)
 
 A second way beside the merge above, for a workspace with many local edits. The usual upgrade stays as it is and
-still works after this one. This one asks for no merge and switches no local file off:
+still works after this one. Preview the changes first. This method can remove old defaults
+and replace an older Torque block as described below.
 
 ```sh
 torque workspace upgrade /path/to/private-workspace --overlay --dry-run
+```
+
+To apply the plan, run
+
+```sh
 torque workspace upgrade /path/to/private-workspace --overlay
-torque workspace upgrade /path/to/private-workspace --overlay-rollback
 ```
 
 The overlay takes precedence over the packaged copy. Both `overlay/` and `.torque/build/` mirror
@@ -238,8 +246,8 @@ the host folders without the leading dot. For example, `.claude/rules/x.md` has 
 | Local file | What `--overlay` does |
 | --- | --- |
 | Packaged, unmodified (matches its record or the previous build copy) | Replaced with the packaged text |
-| Packaged, edited, or a local file at a packaged path with no record | Copied to `overlay/` and kept at its path, one report line; still loaded by every host |
-| In the overlay | Applied at its path; an edit made at the path since the last run is captured into the overlay |
+| Packaged, edited, or a different local file at a packaged path with no record | Copied to `overlay/` and kept at its host path. Other hosts' copies stay separate. |
+| In the overlay | An edit to just one copy goes to the other. If both copies have different local edits, compare them before retrying. |
 | Overlay deleted | An unchanged copy returns to the package version or disappears if local only. |
 | Unmanaged local file | Kept |
 | No longer packaged | Removed when unmodified; copied to `overlay/` and kept when edited |
@@ -247,10 +255,23 @@ the host folders without the leading dot. For example, `.claude/rules/x.md` has 
 | Rules of another mode, `.claude/rules/production-approval.md`, gate hooks | Left to `workspace ai-access` and today's upgrade. The rule of the workspace's own mode is a packaged file like the others. |
 
 Compare an edit with `.torque/build/` if the report omits the difference.
-To take the packaged text, delete its overlay and upgrade again. The manifest is kept in step, so today's
-merge sees a kept file as `customized`, not a conflict. Each run saves the original files in `.torque/overlay-runs/RUN/`.
-`--overlay-rollback` restores files unchanged since the run. If it finds later edits,
-it lists them, leaves them alone and keeps the snapshot.
+If the host file and its overlay have different local edits, the upgrade stops before
+writing. Combine the edits you want in both copies, then run the upgrade again.
+To take the packaged text, remove its overlay and run `--overlay` again with the host copy unchanged.
+Later edits at the host path can become the new override. The manifest tracks the packaged text,
+so the ordinary upgrade sees a kept edit as `customized` while that text stays the same.
+
+Only a run with writes saves a snapshot under `.torque/overlay-runs/RUN/`. A preview or
+`Nothing to write` leaves the last snapshot in place. To undo the newest saved run only, use
+
+```sh
+torque workspace upgrade /path/to/private-workspace --overlay-rollback
+```
+
+Rollback restores files unchanged since the run. A clean rollback removes that snapshot.
+If it finds later edits, it lists them, leaves them alone and keeps the snapshot.
+It also refuses a snapshot with links or a list of repeated or unrelated paths.
+Rollback conflicts and overlay writes reported as failed give exit 3.
 
 Without a manifest, a previous build copy can still identify an unchanged default.
 Torque keeps an unrecognized file as an edit (`no record`).
@@ -261,28 +282,29 @@ Files are published atomically one at a time, followed by an atomic manifest
 write. The whole batch is not a single transaction. If a run fails, its error
 does not mean earlier file updates were rolled back. Rerun after resolving the
 filesystem problem: already installed matching files are adopted, and remaining
-defaults are updated. No incomplete manifest is written. Temporary files can
-remain after a forced process termination; their `.torque-update-` prefix keeps
-them outside the managed Markdown files.
+defaults are updated. No incomplete manifest is written. A forced stop can leave
+temporary files behind. Upgrades ignore the `.torque-update-` prefix and the
+short form used in deep Windows folders, `.tq` followed by eight hexadecimal digits.
 
 A new file is published with a hard link, which cannot replace a file that appeared in
 the meantime. A filesystem without hard links (Google Drive for desktop, exFAT, some
 network shares) refuses the link; there Windows renames the finished file, which never
 replaces an existing one, and other systems claim the name with an exclusive create and
-move the finished file onto that empty claim. An existing file is still never replaced.
+move the finished file onto that claim after checking it is still empty and belongs to Torque.
 
 On supported macOS and Linux systems, a short workspace-local `flock` serializes
 cooperating updaters. Checks take a shared lock when one already exists; a check
 without an existing lock is a read-only snapshot and can become stale. Finish
 editing the workflow files before applying an upgrade: ordinary editors do not
-participate in that lock. The updater rechecks content before replacement and
-atomically refuses to overwrite a newly appearing file, but it cannot provide a
-transaction with an unrelated editor writing the same file at that instant.
+participate in that lock. The updater rechecks content before replacement,
+but an edit saved between that check and the replacement can still be lost.
 
 The maintenance flag (`.torque/maintenance`) pauses record and configuration writes,
 not this updater, so an administrator can upgrade workflows while records are paused.
 
 Workflow and tracking paths must use real directories and regular files.
-Symlinks are refused. An invalid tracking manifest produces an error rather than
-being silently replaced; preserve it while correcting the file. Updates create
-private tracking directories and files with restrictive permissions.
+Torque refuses symbolic links and Windows directory junctions. If an editor
+briefly holds a file open on Windows, the updater retries and checks for local
+edits again. An invalid tracking manifest stops the update. Keep a copy while
+correcting it. Torque creates private tracking directories and files with
+restrictive permissions.

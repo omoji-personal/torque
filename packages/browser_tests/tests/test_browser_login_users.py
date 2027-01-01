@@ -143,7 +143,8 @@ def test_find_user_queries_by_id_or_username_with_the_value_escaped(monkeypatch)
 
     def query(self, soql, all_rows=False):
         asked.append(soql)
-        return [{"Id": STD["user_id"], "Username": STD["username"], "IsActive": True, "UserType": "Standard"}]
+        username = STD["username"] if "WHERE Id" in soql else "o'brien@acme.example"
+        return [{"Id": STD["user_id"], "Username": username, "IsActive": True, "UserType": "Standard"}]
     monkeypatch.setattr(SfClient, "query", query)
     client = SfClient("acme-sbx")
     assert client.find_user(STD["user_id"]) == {**STD, "user_type": "Standard"}

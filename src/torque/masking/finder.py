@@ -53,7 +53,9 @@ def _says_nothing(value: str) -> bool:
 # Words inside a name that say nothing alone.
 _NOT_ALONE = frozenset("al and bin da de del della der di dos dr el for ibn jr judge la le miss mr mrs ms of prof sir "
                        "sr st the und van von y".split())
-_NAME_WORD = re.compile(r"[^\W\d_]{2,}(?:['’-][^\W\d_]+)*")
+# Keep the same combining accents as own_words, without counting them as letters.
+_LETTER = r"[^\W\d_][\u0300-\u036f]*"
+_NAME_WORD = re.compile(rf"(?:{_LETTER}){{2,}}(?:['’-](?:{_LETTER})+)*")
 # A weak hit is often no name at all; its words alone would hide ordinary text.
 _SURE_NAME = 0.3
 
@@ -65,7 +67,7 @@ def _name_words(text: str, words: dict[str, tuple[str, float]]) -> list[Span]:
     # folding İ produces two characters, one of them a combining mark.
     for match in patterns.own_words(text, (part for part, _ in words.values())):
         value = text[match.start:match.end]
-        part, score = words[value.casefold()]
+        part, score = words[patterns.term_key(value)]
         # "Will" and "May" are names, "will" and "may" are not.
         if value == part or not value.islower():
             found.append(Span(match.start, match.end, "PERSON", score, "repeat"))
@@ -79,7 +81,7 @@ def _repeat(text: str, spans: list[Span], seeds: dict[str, tuple[str, Span]],
     for match in patterns.own_words(text, (value for value, _ in seeds.values())):
         if (match.start, match.end) not in known:
             value = text[match.start:match.end]
-            _, seed = seeds[value.casefold()]
+            _, seed = seeds[patterns.term_key(value)]
             if value in _SMALL or (value.casefold() in _SMALL and seed.score < _SURE_NAME):
                 continue  # one "The" taken for a name does not make every "the" one
             copies.append(Span(match.start, match.end, seed.type, seed.score, "repeat"))
@@ -102,13 +104,13 @@ def find_many(texts: Sequence[str], detectors: Sequence[Detector], words: Iterab
             if span.type not in _REPEATED:
                 continue
             value = text[span.start:span.end]
-            key = value.casefold()
+            key = patterns.term_key(value)
             if key not in seeds or span.score > seeds[key][1].score:
                 seeds[key] = (value, span)
             if span.type == "PERSON" and span.score >= _SURE_NAME:
                 for part in _NAME_WORD.findall(value):
                     if part.casefold() not in _NOT_ALONE and not part.islower():
-                        names[part.casefold()] = (part, span.score)
+                        names[patterns.term_key(part)] = (part, span.score)
     return [_repeat(text, spans, seeds, names) for text, spans in zip(texts, hits)]
 
 

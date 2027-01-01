@@ -19,10 +19,12 @@ from . import _common as c
 
 def run(args: argparse.Namespace) -> int:
     apex_path = Path(args.apex_file)
-    if not apex_path.exists():
-        print(f"error: apex file not found: {apex_path}", file=sys.stderr)
+    try:
+        apex_code = apex_path.read_bytes()
+        apex_code.decode("utf-8")
+    except (OSError, UnicodeError):
+        print(f"error: cannot read Apex file as UTF-8: {apex_path}", file=sys.stderr)
         return c.EXIT_PRESNAP_FAILED_PROD
-    apex_code = apex_path.read_text(encoding="utf-8")
 
     wrapper_command = f"jsc apex run -o {args.target_org} -f {args.apex_file}"
     if args.touches: wrapper_command += f" --touches {args.touches}"
@@ -44,7 +46,7 @@ def run(args: argparse.Namespace) -> int:
         touched_declared = [t.strip() for t in (args.touches or "").split(",") if t.strip()]
         ctx.manifest["payload"] = {
             "apex_input_path": str(apex_path),
-            "apex_input_sha256": "sha256:" + hashlib.sha256(apex_code.encode()).hexdigest(),
+            "apex_input_sha256": "sha256:" + hashlib.sha256(apex_code).hexdigest(),
             "anonymous_id": None,
             "debug_log_id": None,
             "touched_objects_declared": touched_declared,
@@ -64,7 +66,8 @@ def run(args: argparse.Namespace) -> int:
         )
 
         # Persist apex source for forensics
-        (ctx.snap_dir / "apex_input.apex").write_text(apex_code, encoding="utf-8")
+        saved_input = ctx.snap_dir / "apex_input.apex"
+        c.bundle.atomic_write_bytes(saved_input, apex_code)
 
         # ── Phase 1: pre-state per declared touched objects ────────────────
         t0 = time.monotonic()
@@ -73,8 +76,9 @@ def run(args: argparse.Namespace) -> int:
             ctx.manifest["payload"]["before_state_per_object"][obj] = {
                 "row_count": count, "max_lastModifiedDate": max_lmd,
             }
+        before_ok = all(row["row_count"] >= 0 for row in ctx.manifest["payload"]["before_state_per_object"].values())
         ctx.update_phase("pre_snapshot",
-            status="complete",
+            status="complete" if before_ok else "partial",
             duration_seconds=round(time.monotonic() - t0, 2),
             raw_artifact_paths=[],
         )
@@ -83,13 +87,14 @@ def run(args: argparse.Namespace) -> int:
         # ── Phase 2: invoke sf apex run ────────────────────────────────────
         t0 = time.monotonic()
         exit_code, stdout, stderr = c.run_sf_subprocess(
-            ["sf", "apex", "run", "--target-org", args.target_org, "--file", str(apex_path), "--json"],
+            ["sf", "apex", "run", "--target-org", args.target_org, "--file", str(saved_input), "--json"],
             timeout_seconds=600,
         )
         duration = round(time.monotonic() - t0, 2)
         sf_json = c.parse_sf_json_safely(stdout)
 
-        if sf_json:
+        r = {}
+        if isinstance(sf_json, dict):
             r = sf_json.get('result') or sf_json.get('data') or {}
             if not isinstance(r, dict):
                 r = {}
@@ -99,17 +104,26 @@ def run(args: argparse.Namespace) -> int:
             if isinstance(r.get('logs'), str):
                 c.bundle.atomic_write_bytes(ctx.snap_dir / 'apex.log', r['logs'].encode('utf-8'))
                 ctx.manifest['payload']['debug_log_path'] = str(ctx.snap_dir / 'apex.log')
-        if exit_code != 0:
+        if c._interrupted(exit_code, stderr):
+            snapshot_status = "partial"
+        elif exit_code != 0 or r.get("success") is False or r.get("compiled") is False:
+            snapshot_status = "failed"
             c.print_sf_failure(sf_json, stderr)
+        elif (r.get("success") is True and r.get("compiled", True) is True
+              and type(sf_json.get("status", 0)) is int and sf_json.get("status", 0) == 0
+              and not r.get("exceptionMessage") and not r.get("compileProblem")):
+            snapshot_status = "complete"
+        else:
+            snapshot_status = "partial"
 
-        (ctx.snap_dir / "underlying-result.json").write_text(stdout, encoding="utf-8")
-        snapshot_status = "complete" if exit_code == 0 else "failed"
-        ctx.manifest["snapshot_status"] = snapshot_status
+        c.bundle.atomic_write_text(ctx.snap_dir / "underlying-result.json", stdout)
+        ctx.manifest["snapshot_status"] = "partial" if snapshot_status == "complete" else snapshot_status
         ctx.update_phase("underlying_command",
             status=snapshot_status, exit_code=exit_code, duration_seconds=duration,
             raw_artifact_paths=[str(ctx.snap_dir / "underlying-result.json")],
         )
 
+        ctx.save()
         # ── Phase 3: post-state ────────────────────────────────────────────
         t0 = time.monotonic()
         for obj in touched_declared:
@@ -117,32 +131,35 @@ def run(args: argparse.Namespace) -> int:
             ctx.manifest["payload"]["after_state_per_object"][obj] = {
                 "row_count": count, "max_lastModifiedDate": max_lmd,
             }
+        after_ok = all(row["row_count"] >= 0 for row in ctx.manifest["payload"]["after_state_per_object"].values())
         ctx.update_phase("post_finalize",
-            status="complete", duration_seconds=round(time.monotonic() - t0, 2),
+            status="complete" if after_ok else "partial", duration_seconds=round(time.monotonic() - t0, 2),
         )
-        ctx.save()
+        return c.finish_record_capture(ctx, snapshot_status, before_ok=before_ok, after_ok=after_ok)
 
-        return c.EXIT_SUCCESS if exit_code == 0 else c.EXIT_UNDERLYING_FAILED
-
+    except KeyboardInterrupt:
+        return c.interrupted_record(ctx)
     finally:
         ctx.release_lock()
 
 
 def _query_object_state(target_org: str, sobject: str) -> tuple[int, str]:
     """Best-effort: get (row_count, max_lastModifiedDate) for an sobject."""
-    import json as _json
     cmd = ["sf", "data", "query", "--target-org", target_org,
            "--query", f"SELECT COUNT(Id), MAX(LastModifiedDate) FROM {sobject}",
            "--json"]
     code, stdout, _ = c.run_sf_subprocess(cmd, timeout_seconds=30)
     if code != 0:
         return -1, ""
-    try:
-        data = _json.loads(stdout)
-        records = data.get("result", {}).get("records", [])
-        if records:
-            r = records[0]
-            return int(r.get("expr0", 0)), str(r.get("expr1", ""))
-    except (KeyError, ValueError, TypeError, _json.JSONDecodeError):
-        pass
+    data = c.parse_sf_json_safely(stdout)
+    result = data.get("result") if isinstance(data, dict) else None
+    if (not isinstance(result, dict) or type(data.get("status", 0)) is not int or data.get("status", 0)
+            or result.get("done") is not True or type(result.get("totalSize")) is not int
+            or result["totalSize"] != 1):
+        return -1, ""
+    records = result.get("records")
+    if isinstance(records, list) and len(records) == 1 and isinstance(records[0], dict):
+        count, modified = records[0].get("expr0"), records[0].get("expr1")
+        if type(count) is int and count >= 0 and (count == 0 or isinstance(modified, str) and modified.strip()):
+            return count, modified or ""
     return -1, ""

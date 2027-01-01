@@ -123,7 +123,6 @@ def test_ttl_caps():
     assert approval.TTL_SECONDS == {"command": 900, "mcp": 900, "browser": 1800} and approval.SKEW == 60
 
 
-@posix_only
 def test_tampered_approval_refused(setup):
     root, cid, before, project = setup
     req, item = granted(root, cid, before, project)

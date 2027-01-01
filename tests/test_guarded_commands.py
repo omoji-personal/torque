@@ -119,6 +119,21 @@ def activity(w):
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))] if folder.is_dir() else []
 
 
+@pytest.mark.parametrize("name", [guarded.POLICY_FILE, guarded.REGISTRY_FILE])
+def test_saved_settings_with_utf8_signature(tmp_path, name):
+    folder = tmp_path.resolve() / "acme"
+    (folder / "approvals").mkdir(parents=True)
+    policy = {"schema": core.POLICY_SCHEMA, "objects": {}, "fields": {}}
+    registry = {"schema": guarded.REGISTRY_SCHEMA, "records": []}
+    payload = policy if name == guarded.POLICY_FILE else registry
+    path = folder / "approvals" / name
+    path.write_bytes((json.dumps(payload) + "\r\n").encode("utf-8-sig"))
+    if name == guarded.POLICY_FILE:
+        assert guarded.policy_payload(folder) == policy
+    else:
+        assert guarded.load_registry(folder) == []
+
+
 # ---- counts and fill
 
 def test_counts_end_to_end(w):
@@ -666,3 +681,251 @@ def test_the_record_of_a_config_read_goes_by_what_the_rows_showed(w):
     assert out["rows"] == [] and entry["fields_shown"] == [] and entry["fields_masked"] == [] and entry["rows_shown"] == 0
     assert "Trigger_Handler__c" not in {name for name, fields in guarded.exposure(w, "Acme")["fields_shown"].items()
                                         if "Class__c" in fields}
+
+
+def test_policy_edits_do_not_lose_a_second_windows_change(w, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    release(w, "Opportunity.IsWon")
+    waiting, done = Event(), Event()
+    save = guarded._write
+
+    def pause_first(path, payload):
+        if not waiting.is_set():
+            waiting.set()
+            done.wait(1)
+        return save(path, payload)
+
+    monkeypatch.setattr(guarded, "_write", pause_first)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(release, w, "Opportunity.StageName")
+        assert waiting.wait(5)
+        second = pool.submit(guarded.policy_unrelease, w, "Acme", "Opportunity.IsWon", presence=YES, confirm=OK)
+        second.add_done_callback(lambda _: done.set())
+        first.result(timeout=10)
+        second.result(timeout=10)
+    assert guarded.policy_show(w, "Acme")["fields"] == {"Opportunity.StageName": "exact"}
+
+
+@pytest.mark.parametrize("body", ["null", '{"schema":"torque.guarded_policy/1","fields":{},"fields":{}}'])
+def test_damaged_policy_is_not_the_default(w, body):
+    path = w / "clients/acme/approvals" / guarded.POLICY_FILE
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(body.replace("torque.guarded_policy/1", core.POLICY_SCHEMA), encoding="utf-8")
+    for read in (lambda: guarded.policy_show(w, "Acme"), lambda: guarded.load_policy(path.parent.parent),
+                 lambda: guarded.policy_set(w, "Acme", "counts_min_cell", 4, presence=YES, confirm=OK)):
+        with pytest.raises(E):
+            read()
+
+
+@pytest.mark.parametrize("change", [{"alias": " "}, {"org_id_18": "x"}, {"org_id_18": "β" * 18},
+                                    {"object": "Opportunity", "duplicate": True}])
+def test_registry_needs_a_clear_org_and_object_for_each_id(w, change):
+    register(w)
+    path = w / "clients/acme/approvals" / guarded.REGISTRY_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entry = data["records"][0]
+    if change.get("duplicate"):
+        data["records"].append(dict(entry, object=change["object"]))
+    else:
+        entry.update(change)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(E, match="registry"):
+        guarded.test_records_list(w, "Acme")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
+@pytest.mark.parametrize("file", [guarded.POLICY_FILE, guarded.REGISTRY_FILE])
+def test_guarded_files_do_not_wait_for_a_writer(w, file, monkeypatch):
+    path = w / "clients/acme/approvals" / file
+    path.parent.mkdir(exist_ok=True)
+    os.mkfifo(path)
+    original = Path.open
+
+    def watched(self, *args, **kwargs):
+        if self == path:
+            pytest.fail("opening this pipe would wait indefinitely")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", watched)
+    with pytest.raises(E):
+        if file == guarded.POLICY_FILE:
+            guarded.policy_show(w, "Acme")
+        else:
+            guarded.test_records_list(w, "Acme")
+
+
+@pytest.mark.parametrize("text", [" ", ", ,"])
+def test_blank_explicit_field_list_does_not_release_a_whole_setting(w, text, monkeypatch):
+    original = guarded.policy_release_object
+    monkeypatch.setattr(guarded, "policy_release_object", lambda *a, **k: original(*a, run=Sf(), **admin(), **k))
+    parsed = SimpleNamespace(action="policy", verb="release-object", workspace=w, client="Acme",
+                             target_org="acme-prod", sobject="Settings__c", fields=text, records=False, sensitive=False)
+    with pytest.raises(E, match="fields"):
+        guarded._dispatch(parsed)
+    assert guarded.policy_show(w, "Acme")["objects"] == {}
+
+
+@pytest.mark.parametrize("body", [
+    '{"status":false,"result":{"done":true,"records":[{"n":9}]}}',
+    '{"status":1,"status":0,"result":{"done":true,"records":[{"n":9}]}}',
+    '{"status":0,"result":{"done":true,"records":[{"n":9}],"totalSize":2}}',
+    '{"status":0,"result":{"done":true,"records":[{"n":9}],"totalSize":true}}',
+    '{"status":0,"result":{"done":true,"records":[{"n":9}],"nextRecordsUrl":"more"}}',
+])
+def test_guarded_query_requires_a_consistent_answer(w, body):
+    sf = Sf()
+
+    def run(argv, **options):
+        if "--file" in argv and " FROM Opportunity" in Path(argv[argv.index("--file") + 1]).read_text(encoding="utf-8"):
+            return SimpleNamespace(returncode=0, stdout=body)
+        return sf(argv, **options)
+
+    with pytest.raises(E, match="nothing is shown"):
+        guarded.counts(w, "Acme", "acme-prod", "Opportunity", **kw(run))
+    assert not activity(w)
+
+
+def test_describe_must_name_the_object_asked_for(w, monkeypatch):
+    monkeypatch.setitem(DESCRIBES, "beta__c", DESCRIBES["settings__c"])
+    with pytest.raises(E, match="describe"):
+        guarded.policy_release_object(w, "Acme", "acme-prod", "Beta__c", run=Sf(), **admin())
+    assert not guarded.policy_show(w, "Acme")["objects"]
+
+
+@pytest.mark.parametrize("row", [
+    {"Id": ACCOUNT},
+    {"Id": ACCOUNT, "Name": "Acme", "attributes": {"type": "Contact"}},
+])
+def test_a_missing_field_or_a_different_object_is_not_a_record_answer(w, row):
+    register(w)
+    with pytest.raises(E):
+        guarded.record(w, "Acme", "acme-prod", "Account", ACCOUNT, ["Name"], **kw(Sf(lambda q: [row])))
+    assert not activity(w)
+    out = guarded.record(w, "Acme", "acme-prod", "Account", ACCOUNT, ["Name"],
+                         **kw(Sf(lambda q: [{"Id": ACCOUNT, "Name": None}])))
+    assert out["fields"]["Name"] is None
+
+
+def test_a_later_field_batch_does_not_replace_an_earlier_answer(w, monkeypatch):
+    register(w)
+    monkeypatch.setattr(guarded, "FIELD_GROUP", 1)
+    pages = iter([[{"Id": ACCOUNT, "Name": "Acme"}], [{"Id": ACCOUNT, "Name": "Beta", "Rating": "Hot"}]])
+    result = guarded.record(w, "Acme", "acme-prod", "Account", ACCOUNT, ["Name", "Rating"],
+                            **kw(Sf(lambda q: next(pages))))
+    assert result["fields"] == {"Id": ACCOUNT, "Name": "Acme", "Rating": "Hot"}
+
+
+@pytest.mark.parametrize("bad", ["id", "extra", "short"])
+def test_guarded_configuration_honors_requested_fields_ids_and_limit(w, bad):
+    guarded.policy_release_object(w, "Acme", "acme-prod", "Settings__c", run=Sf(), **admin())
+    rows = [{"Id": "a01000000000001AAA", "Name": "Acme"}]
+    if bad == "extra":
+        rows.append({"Id": "a01000000000002AAA", "Name": "Beta"})
+    if bad == "id":
+        rows[0]["Id"] = "x"
+    if bad == "short":
+        del rows[0]["Name"]
+    with pytest.raises(E):
+        guarded.config(w, "Acme", "acme-prod", "Settings__c", ["Name"], 1, **kw(Sf(lambda q: rows)))
+    assert not activity(w)
+
+
+@pytest.mark.parametrize("reading", [True, False])
+def test_a_repeated_child_is_not_counted_twice(w, reading):
+    children = [{"Id": OPP}, {"Id": OPP[:15]}]
+    sf = Sf(lambda q: children if "WHERE AccountId" in q else [{"Id": ACCOUNT}])
+    if reading:
+        register(w)
+        with pytest.raises(E, match="children"):
+            guarded.related(w, "Acme", "acme-prod", ACCOUNT, "Opportunity.AccountId", ["Name"], **kw(sf))
+    else:
+        with pytest.raises(E, match="children"):
+            register(w, with_children=["Opportunity.AccountId"], sf=sf)
+        assert not guarded.test_records_list(w, "Acme")
+    assert not activity(w)
+
+
+def test_failed_activity_write_does_not_publish_a_partial_entry(w, monkeypatch):
+    from contextlib import contextmanager
+
+    original = os.fdopen
+
+    @contextmanager
+    def partial(fd, *args, **kwargs):
+        with original(fd, *args, **kwargs) as stream:
+            def write(text):
+                stream.write(text[:5])
+                raise OSError("full")
+
+            yield SimpleNamespace(write=write)
+
+    monkeypatch.setattr(os, "fdopen", partial)
+    with pytest.raises(E, match="could not be written"):
+        guarded.org_info(w, "Acme", "acme-prod", resolve=ORGS.get, env={})
+    assert not list((w / "clients/acme/approvals" / guarded.ACTIVITY_DIR).glob("*.json"))
+
+
+@pytest.mark.parametrize("since", ["2026-12-32", "2026-1-1", "later", ""])
+def test_exposure_requires_a_real_date(w, since):
+    guarded.org_info(w, "Acme", "acme-prod", resolve=ORGS.get, env={})
+    with pytest.raises(E, match="--since"):
+        guarded.exposure(w, "Acme", since)
+
+
+@pytest.mark.parametrize("damage", [
+    {"schema": "beta"}, {"lane": "unknown"}, {"object": ["Acme"]}, {"at": None},
+    {"fields": {"Name": True}}, {"fields": []}, {"client": "other"}, {"org_alias": []},
+])
+def test_bad_activity_is_counted_as_unreadable(w, damage):
+    register(w)
+    guarded.record(w, "Acme", "acme-prod", "Account", ACCOUNT, ["Name"],
+                   **kw(Sf(lambda q: [{"Id": ACCOUNT, "Name": "Acme"}])))
+    folder = w / "clients/acme/approvals" / guarded.ACTIVITY_DIR
+    [entry] = activity(w)
+    (folder / "bad.json").write_text(json.dumps({**entry, **damage}), encoding="utf-8")
+    assert guarded.exposure(w, "Acme") == {"calls": {"record Account": 1}, "fields_shown": {"Account": ["Id", "Name"]},
+                                          "unreadable_records": 1}
+
+
+def test_exposure_does_not_follow_a_link_to_another_clients_log(w):
+    guarded.org_info(w, "Acme", "acme-prod", resolve=ORGS.get, env={})
+    folder = w / "clients/acme/approvals" / guarded.ACTIVITY_DIR
+    target = w / "clients/other/beta.json"
+    target.write_text(json.dumps(activity(w)[0]), encoding="utf-8")
+    try:
+        (folder / "link.json").symlink_to(target)
+    except OSError:
+        pytest.skip("cannot create links")
+    seen = guarded.exposure(w, "Acme")
+    assert seen["calls"] == {"org": 1} and seen["unreadable_records"] == 1
+
+
+def test_exposure_does_not_report_an_unreadable_folder_as_no_calls(w):
+    folder = w / "clients/acme/approvals" / guarded.ACTIVITY_DIR
+    folder.parent.mkdir(exist_ok=True)
+    folder.write_bytes(b"")
+    with pytest.raises(E, match="activity"):
+        guarded.exposure(w, "Acme")
+
+
+def test_a_copied_activity_record_does_not_belong_to_the_other_client(w):
+    guarded.org_info(w, "Acme", "acme-prod", resolve=ORGS.get, env={})
+    other = w / "clients/other/approvals" / guarded.ACTIVITY_DIR
+    other.mkdir(parents=True)
+    (other / "copy.json").write_text(json.dumps(activity(w)[0]), encoding="utf-8")
+    seen = guarded.exposure(w, "Other")
+    assert seen["calls"] == {} and seen["unreadable_records"] == 1
+
+
+def test_original_activity_format_and_empty_results(w):
+    folder = w / "clients/acme/approvals" / guarded.ACTIVITY_DIR
+    folder.mkdir(parents=True)
+    for n in (0, 1):
+        entry = {"schema": guarded.ACTIVITY_SCHEMA, "at": "2026-09-30T12:00:00+00:00", "lane": "config",
+                 "org_alias": "acme-prod", "org_id_18": ORGS["acme-prod"].org_id_18, "object": "Settings__c",
+                 "fields_shown": ["Name" if n else "Text__c"], "fields_masked": [], "rows_shown": n}
+        (folder / f"{n}.json").write_text(json.dumps(entry), encoding="utf-8")
+    assert guarded.exposure(w, "Acme", "2026-09-30") == {
+        "calls": {"config Settings__c": 2}, "fields_shown": {"Settings__c": ["Name"]}, "unreadable_records": 0}

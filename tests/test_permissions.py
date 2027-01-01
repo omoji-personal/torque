@@ -1,8 +1,10 @@
 import json
+import os
+import stat
 
 import pytest
 
-from torque import permissions as p, workspace as ws
+from torque import approval, permissions as p, workspace as ws
 from torque.presence import Presence
 
 YES = lambda: Presence(True, "")
@@ -111,3 +113,29 @@ def test_v2_2_drift_accepts_the_home_relative_key_rule_only(tmp_path, monkeypatc
                              "deny": [r for r in p.FIXED_DENY_RULES if "approval.key" not in r]
                              + list(_key_rules(tmp_path / "delegate"))}}
     assert any("approval.key" in x for x in p.drift(other, p.generate()))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no mode bits")
+@pytest.mark.parametrize("made_before", [False, True])
+def test_a_shared_group_default_leaves_no_workspace_path_writable_for_the_group(tmp_path, monkeypatch, made_before):
+    """A umask of 002 (usual where every user has a group) gave .claude, .agents and
+    approvals 0775: in a workspace folder that existed before, the group could
+    replace the settings that hold the hook."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    root = tmp_path / "firm"
+    before = os.umask(0o002)
+    try:
+        if made_before:
+            root.mkdir(mode=0o755)
+        ws.init_workspace(root, "Acme Consulting")
+        client = ws.add_client(root, "Acme")
+        ws.set_ai_access(root, "connected", approval="required", presence=YES)
+        p.write_settings(root, presence=YES, confirm=lambda: True, with_hooks=True)
+        approval._dirs(root, "Acme")
+        approval._key(create=True)
+    finally:
+        os.umask(before)
+    made = [root, *root.rglob("*"), *(tmp_path / "home").rglob("*")]
+    assert {root / ".claude" / "rules", root / ".agents", client / "approvals"} <= set(made)
+    assert [str(path.relative_to(tmp_path)) for path in made if stat.S_IMODE(path.lstat().st_mode) & 0o022] == []

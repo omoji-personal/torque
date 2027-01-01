@@ -109,6 +109,6 @@ def test_production_gets_the_validated_job_and_no_second_deploy():
     text = " ".join((REPO / "workflows/small-change.md").read_text(encoding="utf-8").split())
     validate, deploy = text.index("6. Validate"), text.index("7. Deploy")
     assert "sf project deploy validate" in text[validate:deploy] and "deploy quick" not in text[validate:deploy]
-    step = text[deploy:text.index("8. Read the deploy back")]
+    step = text[deploy:text.index("8. Use this job's final JSON")]
     assert "sf project deploy quick --job-id <job-id> --target-org <org-alias> --json > deploy.json" in step
     assert step.index("In production") < step.index("deploy quick") and "owner's go" in step

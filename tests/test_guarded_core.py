@@ -1148,3 +1148,56 @@ def test_r19_a_configuration_mask_and_its_literal_text_stay_distinct(value):
                                 policy(objects={"Settings__c": ["Plain__c"]}), FACTS)
     assert shown["Plain__c"] == value and not isinstance(shown["Plain__c"], core.Mask)
     assert shown["Notes__c"] == "<set>" and isinstance(shown["Notes__c"], core.Mask)
+
+
+@pytest.mark.parametrize("key", ["picklistValues", "recordTypeInfos"])
+@pytest.mark.parametrize("value", [3, True, "bad", {}])
+def test_unreadable_describe_lists_get_a_describe_error(key, value):
+    field = fld("StageName", "picklist")
+    payload = {"name": "Opportunity", "fields": [field]}
+    (field if key == "picklistValues" else payload)[key] = value
+    with pytest.raises(E, match="describe"):
+        core.parse_describe(payload)
+
+
+@pytest.mark.parametrize("conflict", [
+    {"fields": {"Opportunity.Amount": "coarse", "opportunity.amount": "exact"}},
+    {"objects": {"Acme__c": ["Name"], "ACME__c": ["*"]}},
+])
+def test_conflicting_case_variants_in_a_saved_policy(conflict):
+    with pytest.raises(E, match="malformed"):
+        policy(**conflict)
+
+
+@pytest.mark.parametrize("moment", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00",
+                                     "2026-01-01T00:00:00+00:60"])
+def test_invalid_or_out_of_range_utc_filter(moment):
+    with pytest.raises(E, match="not a date"):
+        one("CreatedDate >= " + moment)
+
+
+def test_picklist_filter_does_not_guess_between_two_matching_spellings():
+    data = describe(extra=[fld("Acme__c", "picklist", values=["Beta", "BETA"])])
+    released = policy({"Opportunity.Acme__c": "exact"})
+    with pytest.raises(E, match="ambiguous"):
+        core.parse_filter("Acme__c = beta", data, released, FACTS)
+    for value in ("Beta", "BETA"):
+        selected = core.parse_filter("Acme__c = " + value, data, released, FACTS)
+        assert selected.soql() == f"Acme__c = '{value}'"
+
+
+@pytest.mark.parametrize(("group", "aliases", "records"), [
+    ([], [], []),
+    ([], [], [rec(12), rec(12)]),
+    (["StageName"], [["d0"]], [rec(4, d0="Prospecting"), rec(4, d0="Prospecting")]),
+    (["CloseDate:month"], [["d0", "d1"]], [rec(12, d0=2026, d1=None)]),
+])
+def test_incomplete_or_repeated_count_results_do_not_prove_a_total(group, aliases, records):
+    with pytest.raises(E, match="expected form"):
+        core.shape_counts(dims(*group), aliases, records, RELEASED)
+
+
+def test_suppressed_total_still_needs_a_complete_fill_result():
+    fields = core.parse_fill_fields(["Email__c"], D, NOTHING, FACTS)
+    with pytest.raises(E, match="expected form"):
+        core.shape_fill(fields, [rec(1)], RELEASED)

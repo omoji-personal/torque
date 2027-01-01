@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 from uuid import uuid4
 
 from . import __version__
@@ -53,24 +54,27 @@ def unmirror(path: str) -> str | None:
 def _walk(root: Path, folder: str, warnings: list) -> list[str]:
     """Regular files under `folder` (workspace-relative, `/`-separated). A symlink is skipped with a warning."""
     base = root / folder
-    if base.is_symlink():
-        warnings.append(f"{folder} is a symlink; skipped")
+    if ws.is_link(base):
+        warnings.append(f"{folder} is a symlink or junction; skipped")
         return []
     if not base.is_dir():
         return []
+    def failed(exc: OSError):
+        raise ws.WorkspaceError(f"Cannot list {folder}: {exc.filename or base}") from exc
+
     found = []
-    for current, dirs, files in os.walk(base, followlinks=False):
+    for current, dirs, files in os.walk(base, followlinks=False, onerror=failed):
         here = Path(current)
         for name in list(dirs):
-            if (here / name).is_symlink():
-                warnings.append(f"{(here / name).relative_to(root).as_posix()} is a symlink; skipped")
+            if ws.is_link(here / name):
+                warnings.append(f"{(here / name).relative_to(root).as_posix()} is a symlink or junction; skipped")
                 dirs.remove(name)
         for name in files:
             item = here / name
             relative = item.relative_to(root).as_posix()
             if item.is_symlink() or not item.is_file():
                 warnings.append(f"{relative} is not a regular file; skipped")
-            elif not name.startswith(".torque-update-"):
+            elif not name.startswith(".torque-update-") and not re.fullmatch(r"\.tq[0-9a-f]{8}", name):
                 found.append(relative)
     return sorted(found)
 
@@ -80,7 +84,7 @@ def _sha(contents: bytes | None) -> str | None:
 
 
 def _same(a: bytes | None, b: bytes | None) -> bool:
-    """Equal line endings aside, as today's upgrade compares."""
+    """Compare like the ordinary updater, ignoring line endings and a UTF-8 signature."""
     return a is not None and b is not None and tu._lf(a) == tu._lf(b)
 
 
@@ -88,11 +92,16 @@ def _load_state(raw: bytes | None) -> dict:
     if raw is None:
         return {"applied": {}, "floor": None}
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, object_pairs_hook=ws._unique_json_object)
         if value.get("schema") != _STATE_SCHEMA or not isinstance(value.get("applied"), dict):
             raise ValueError("schema")
+        for path, digest in value["applied"].items():
+            if not _safe_relative(path) or unmirror(mirror(path)) != path or not re.fullmatch("[a-f0-9]{64}", digest):
+                raise ValueError("invalid applied file")
+        if value.get("floor") is not None and not re.fullmatch("[a-f0-9]{64}", value["floor"]):
+            raise ValueError("invalid floor")
         return {"applied": dict(value["applied"]), "floor": value.get("floor")}
-    except (ValueError, TypeError, AttributeError) as exc:
+    except (ValueError, TypeError, AttributeError, RecursionError) as exc:
         raise ws.WorkspaceError(f"invalid {STATE}; preserve it and repair or remove it before an overlay upgrade") from exc
 
 
@@ -178,6 +187,8 @@ def _plan(root: Path, root_fd, mode: str) -> tuple[_Plan, dict]:
     def from_overlay(path: str, shipped: bytes | None) -> None:
         source = overlay[path]
         held, local = plan.read(source), plan.read(path)
+        if held is None:
+            raise ws.WorkspaceError(f"{source} disappeared during the overlay upgrade. Check it and retry.")
         if _same(local, held):
             plan.row(path, "applied", overlay=source)
             applied[path] = _sha(local)
@@ -189,6 +200,7 @@ def _plan(root: Path, root_fd, mode: str) -> tuple[_Plan, dict]:
                      else "shipped_text_at_path")
             applied[path] = _sha(held)
         else:
+            _check_capture(path, source, held, state["applied"].get(path))
             plan.write(source, local)
             plan.row(path, "captured", overlay=source, reason="edited_since_last_run")
             applied[path] = _sha(local)
@@ -201,7 +213,8 @@ def _plan(root: Path, root_fd, mode: str) -> tuple[_Plan, dict]:
     def dropped(path: str, local: bytes | None) -> bool:
         """The overlay held this path on the last run and its file was deleted since: take the shipped text."""
         return (path in state["applied"] and path not in overlay and local is not None
-                and _sha(local) == state["applied"][path])
+                and _sha(local) == state["applied"][path]
+                and plan.read(OVERLAY + "/" + mirror(path)) is None)
 
     # Shipped paths.
     for path, (contents, source) in sorted(bundle.items()):
@@ -287,6 +300,14 @@ def _plan(root: Path, root_fd, mode: str) -> tuple[_Plan, dict]:
     return plan, {"floor": floor, "claude_md": claude_md, "warnings": warnings}
 
 
+def _check_capture(path: str, source: str, held: bytes, previous: str | None) -> None:
+    """Capture an edit only when the overlay still has the last applied bytes, allowing line endings."""
+    lf = tu._lf(held)
+    if previous not in (_sha(held), _sha(lf), _sha(lf.replace(b"\n", b"\r\n"))):
+        raise ws.WorkspaceError(f"Both {path} and {source} have local edits. Compare them and keep the "
+                                "edits you want in both files before retrying the overlay upgrade.")
+
+
 def _splice(text: str, span: tuple[int, int], block: str) -> str:
     """`text` with the block between its markers replaced by `block` (LF text), in the file's line endings."""
     start, end = span
@@ -305,6 +326,13 @@ def _plan_floor(plan: _Plan, state: dict) -> dict:
     block = shipped.rstrip("\n")
     overlay_path = OVERLAY + "/" + FLOOR
     held = plan.read(overlay_path)
+    if held is not None:
+        try:
+            overlay_block = tu._lf(held).decode("utf-8").rstrip("\n")
+        except UnicodeDecodeError as exc:
+            raise ws.WorkspaceError(f"{overlay_path} must be UTF-8 text") from exc
+        if ws.floor_state(overlay_block)["span"] != (0, len(overlay_block)):
+            raise ws.WorkspaceError(f"{overlay_path} must contain one complete Torque block with its markers")
     previous = plan.read(BUILD + "/" + FLOOR)
     previous_block = None if previous is None else tu._lf(previous).decode("utf-8", "replace").rstrip("\n")
     row = {"path": "AGENTS.md", "version": version, "_state": None}
@@ -317,6 +345,11 @@ def _plan_floor(plan: _Plan, state: dict) -> dict:
     if today["status"] not in ("current", "edited", "replaced"):
         # added, legacy, appended, damaged: no block of the consultant's to keep.
         if today["text"] is not None and today["status"] != "damaged":
+            if held is not None:
+                base = today["text"]
+                plan.write("AGENTS.md", _splice(base, ws.floor_state(base)["span"], overlay_block).encode("utf-8"))
+                return {**row, "status": "reapplied", "overlay": overlay_path,
+                        "own_text": today["own_text"], "_state": _sha(overlay_block.encode())}
             plan.write("AGENTS.md", today["text"].encode("utf-8"))
         return {**row, "status": today["status"], "problem": today.get("problem"),
                 "own_text": today.get("own_text", False)}
@@ -324,12 +357,12 @@ def _plan_floor(plan: _Plan, state: dict) -> dict:
     local = text[found["span"][0]:found["span"][1]].replace("\r\n", "\n")
     row.update(previous_version=found["version"], own_text=found["own_text"])
     if held is not None:
-        overlay_block = tu._lf(held).decode("utf-8", "replace").rstrip("\n")
         if local == overlay_block:
             return {**row, "status": "applied", "overlay": overlay_path, "_state": _sha(overlay_block.encode())}
         if local in (block, previous_block) or _sha(local.encode()) == state.get("floor"):
             plan.write("AGENTS.md", _splice(text, found["span"], overlay_block).encode("utf-8"))
             return {**row, "status": "reapplied", "overlay": overlay_path, "_state": _sha(overlay_block.encode())}
+        _check_capture("AGENTS.md", overlay_path, overlay_block.encode(), state.get("floor"))
         plan.write(overlay_path, (local + "\n").encode("utf-8"))
         return {**row, "status": "captured", "overlay": overlay_path, "_state": _sha(local.encode())}
     if state.get("floor") and _sha(local.encode()) == state["floor"]:
@@ -371,41 +404,44 @@ def _missing_dirs(root: Path, paths) -> list[str]:
 
 
 def _write_snapshot(root: Path, run_id: str, plan: _Plan, created_dirs: list[str], created_files: list[str]) -> Path:
-    folder = root / RUNS / run_id
+    folder = root / RUNS / (".pending-" + run_id)
     for part in (root / ".torque", root / RUNS):
-        if part.is_symlink():
+        if ws.is_link(part):
             raise ws.WorkspaceError(f"{part.relative_to(root).as_posix()} must be a real folder, not a symlink")
-    folder.mkdir(parents=True, mode=0o700)
+    ws.private_folder(folder.parent)
+    folder.mkdir(mode=0o700)
     (folder / "before").mkdir(mode=0o700)
     entries = []
     for number, (path, (new, old)) in enumerate(sorted(plan.writes.items())):
         entry = {"path": path, "before_sha256": _sha(old), "after_sha256": _sha(new), "before": None}
         if old is not None:
             name = f"before/{number:05d}"
-            with open(folder / name, "xb") as stream:
+            with os.fdopen(ws.create_private(folder / name), "wb") as stream:
                 stream.write(old)
             entry["before"] = name
         entries.append(entry)
     record = {"schema": _RUN_SCHEMA, "id": run_id, "torque_version": __version__,
               "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "entries": entries, "created_dirs": created_dirs, "created_files": created_files, "complete": False}
-    with open(folder / "run.json", "x", encoding="utf-8") as stream:
+    with os.fdopen(ws.create_private(folder / "run.json"), "w", encoding="utf-8") as stream:
         json.dump(record, stream, indent=2)
         stream.write("\n")
-    return folder
+        stream.flush()
+        os.fsync(stream.fileno())
+    return folder.rename(root / RUNS / run_id)
 
 
 def _finish_snapshot(folder: Path, failed: list[str]) -> None:
-    record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    record = ws._read_json(ws._inside(folder, folder / "run.json"))
     record.update(complete=True, failed=failed)
-    (folder / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    ws._atomic_replace_text(folder / "run.json", json.dumps(record, indent=2) + "\n", private=True)
 
 
 def upgrade(workspace, *, dry_run: bool = False) -> dict:
     """Classify every managed file (module docstring), then write the result, or only report it with `dry_run`.
     A real run first saves the previous bytes of everything it writes (`rollback` restores them)."""
-    if Path(workspace).expanduser().is_symlink():
-        raise ws.WorkspaceError("workspace root must not be a symlink")
+    if ws.is_link(Path(workspace).expanduser()):
+        raise ws.WorkspaceError("workspace root must not be a symlink or junction")
     root, config = ws.load_workspace(workspace)
     mode = ws.access_mode(config)
     torque_existed = (root / ".torque").exists()
@@ -423,36 +459,58 @@ def upgrade(workspace, *, dry_run: bool = False) -> dict:
                     created_dirs.insert(0, ".torque")
                 created_files = [] if lock_existed else [LOCK]
                 snapshot = _write_snapshot(root, run_id, plan, created_dirs, created_files)
-                for path, (new, old) in sorted(plan.writes.items()):
+                # Do not adopt a new baseline for an edit that failed to reach the other copy.
+                tracking = (STATE, tu.MANIFEST)
+                for path in sorted(plan.writes, key=lambda name: (name in tracking, name)):
+                    if failed and path in tracking:
+                        failed.append(path)
+                        continue
+                    new, old = plan.writes[path]
                     done = tu._remove(root_fd, path, old) if new is None else tu._publish(root_fd, path, new, old)
                     if not done:
                         failed.append(path)
                 _finish_snapshot(snapshot, failed)
     finally:
         tu._close_root(root_fd)
-    counts = Counter(row["action"] for row in plan.rows)
+    written = sorted(plan.writes.keys() - set(failed))
+    rows = [row for row in plan.rows if row["path"] not in failed and row.get("overlay") not in failed]
+    if "AGENTS.md" in failed or OVERLAY + "/" + FLOOR in failed:
+        extra["floor"]["status"] = "failed"
+    if "CLAUDE.md" in failed:
+        extra["claude_md"] = {"status": "failed"}
+    counts = Counter(row["action"] for row in rows)
     return {"schema": REPORT_SCHEMA, "workspace": str(root), "dry_run": dry_run, "package_version": __version__,
-            "mode": mode, "run": run_id, "rows": plan.rows, "counts": dict(counts),
+            "mode": mode, "run": run_id, "rows": rows, "counts": dict(counts),
             "from_overlay": sum(counts[key] for key in ("moved", "applied", "reapplied", "captured")),
-            "writes": len(plan.writes), "write_paths": sorted(plan.writes), "failed": failed, **extra}
+            "writes": len(written), "write_paths": written, "failed": failed, **extra}
 
 
 def _safe_relative(path) -> bool:
     """A workspace-relative path a run record may name: `/`-separated, no empty, `.` or `..` part, not absolute."""
-    return (isinstance(path, str) and path and "\\" not in path and not path.startswith("/")
-            and (os.name != "nt" or ":" not in path)
+    return (isinstance(path, str) and path and "\0" not in path and not path.startswith("/")
+            and (os.name != "nt" or ("\\" not in path and ":" not in path))
             and all(part not in ("", ".", "..") for part in path.split("/")))
 
 
 def _runs(root: Path) -> list[Path]:
     base = root / RUNS
-    if base.is_symlink() or not base.is_dir():
+    if ws.is_link(base) or not base.is_dir():
         return []
     # A folder without run.json is an upgrade that stopped while it saved the earlier files. It had
     # changed nothing yet, so it is not a run and does not stand in the way of the one before it.
-    times = {item: (item.name.split("-", 1)[0], (item / "run.json").stat().st_mtime_ns)
-             for item in base.iterdir() if item.is_dir() and not item.is_symlink()
-             and (item / "run.json").is_file()}
+    times = {}
+    for item in base.iterdir():
+        if item.name.startswith(".pending-") or ws.is_link(item):
+            continue
+        try:
+            if not stat.S_ISDIR(item.stat().st_mode):
+                continue
+            info = (item / "run.json").lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ws.WorkspaceError(f"{item}/run.json must be a regular file without links")
+        times[item] = (item.name.split("-", 1)[0], info.st_mtime_ns)
     runs = sorted(times, key=times.get)
     if len(runs) > 1 and times[runs[-1]] == times[runs[-2]]:
         last = _newest_tied([item for item in runs if times[item] == times[runs[-1]]])
@@ -469,7 +527,7 @@ def _newest_tied(folders: list[Path]) -> Path:
     before, writers = {}, {}
     try:
         for folder in folders:
-            record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+            record = ws._read_json(ws._inside(folder, folder / "run.json"))
             failed = set(record.get("failed", []))
             before[folder] = set()
             for entry in record["entries"]:
@@ -496,8 +554,8 @@ def rollback(workspace) -> dict:
     """Put back the previous bytes of every path the newest overlay run wrote, while each still holds what that run
     wrote; remove the folders and the lock file it created, then the snapshot itself. A path changed since is left
     alone and listed under `conflicts`; the snapshot is then kept."""
-    if Path(workspace).expanduser().is_symlink():
-        raise ws.WorkspaceError("workspace root must not be a symlink")
+    if ws.is_link(Path(workspace).expanduser()):
+        raise ws.WorkspaceError("workspace root must not be a symlink or junction")
     root, _config = ws.load_workspace(workspace)
     if not (root / LOCK).exists():
         # Refuse a damaged snapshot before creating a lock. Check again under the lock.
@@ -515,6 +573,29 @@ def rollback(workspace) -> dict:
         tu._close_root(root_fd)
 
 
+def _managed_target(path: str) -> bool:
+    """A working file, a mirror of one, or a tracking file written by the overlay."""
+    if path in (STATE, tu.MANIFEST, "AGENTS.md", "CLAUDE.md"):
+        return True
+    for prefix in (OVERLAY + "/", BUILD + "/"):
+        if path.startswith(prefix):
+            inner = path[len(prefix):]
+            return inner == FLOOR or unmirror(inner) is not None
+    return unmirror(mirror(path)) == path
+
+
+def _snapshot_items(folder: Path):
+    """Check every entry before descent, including unlisted files removed by cleanup."""
+    pending = [folder]
+    while pending:
+        for item in pending.pop().iterdir():
+            if ws.is_link(item):
+                raise ws.WorkspaceError(f"link in overlay snapshot: {item}. Kept the snapshot.")
+            if stat.S_ISDIR(item.stat().st_mode):
+                pending.append(item)
+            yield item
+
+
 def _rollback_record(root):
     runs = _runs(root)
     if not runs:
@@ -523,22 +604,37 @@ def _rollback_record(root):
     path = folder / "run.json"
     name = path.relative_to(root).as_posix()
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = ws._read_json(ws._inside(root, path))
     except (OSError, ValueError) as exc:
         raise ws.WorkspaceError(f"Cannot read {name}. Kept the snapshot.") from exc
     if not isinstance(record, dict) or not isinstance(record.get("id"), str) or not record["id"].strip():
         raise ws.WorkspaceError(f"{name} has no run identifier. Kept the snapshot.")
     entries = record.get("entries")
     if (record.get("schema") != _RUN_SCHEMA or not isinstance(entries, list)
-            or not all(isinstance(e, dict) and _safe_relative(e.get("path"))
+            or not all(isinstance(e, dict) and _safe_relative(e.get("path")) and _managed_target(e["path"])
                        and {"before", "before_sha256", "after_sha256"} <= e.keys()
                        and (e["before"] is None or re.fullmatch(r"before/\d{5}", str(e["before"])))
                        for e in entries)
             or not all(isinstance(record.get(key, []), list) and all(map(_safe_relative, record.get(key, [])))
-                       for key in ("created_dirs", "created_files"))):
+                       for key in ("created_dirs", "created_files", "failed"))):
         raise ws.WorkspaceError(f"{name} is not an overlay run record")
+    paths = {e["path"] for e in entries}
+    folders = {parent.as_posix() for p in paths | {name} for parent in Path(p).parents}
+    if (len(paths) != len(entries) or set(record.get("failed", [])) - paths
+            or set(record.get("created_dirs", [])) - folders or set(record.get("created_files", [])) - {LOCK}):
+        raise ws.WorkspaceError(f"{name} lists unrelated or repeated paths. Kept the snapshot.")
+    for relative in (*record.get("created_dirs", []), *record.get("created_files", [])):
+        ws._inside(root, root / relative)
+    ws._inside(root, folder / "before")
+    for entry in entries:
+        if entry["before"] is not None:
+            saved = ws._inside(root, folder / entry["before"])
+            if saved.exists() and not saved.is_file():
+                raise ws.WorkspaceError(f"{name} lists a non-file backup. Kept the snapshot.")
     listed = {e["before"] for e in entries}
-    for item in sorted((folder / "before").rglob("*")):
+    for item in _snapshot_items(folder):
+        if folder / "before" not in item.parents:
+            continue
         relative = item.relative_to(folder).as_posix()
         if not item.is_dir() and not item.name.startswith(".") and relative not in listed:
             raise ws.WorkspaceError(f"{name} does not list {relative}. Kept the snapshot.")
@@ -571,7 +667,7 @@ def _rollback_run(root, root_fd):
         else:
             conflicts.append(path)
     if not conflicts:
-        for item in sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        for item in sorted(_snapshot_items(folder), key=lambda p: len(p.parts), reverse=True):
             if item.is_file():
                 item.unlink()
             else:
@@ -663,7 +759,7 @@ def summary(report: dict, path: str) -> str:
     for warning in report.get("warnings", []):
         lines.append("Warning: " + warning)
     for failure in report.get("failed", []):
-        lines.append(f"Not written: {failure} changed while the upgrade ran; run it again.")
+        lines.append(f"Not written: {failure}. Files changed while the upgrade ran. Check both copies before retrying.")
     if dry:
         lines.append(f"Run it: {command('--overlay')}")
     elif report.get("run"):

@@ -6,8 +6,8 @@ documentation, session continuity and lessons. It is not limited to advisory
 reports. A request to investigate and fix an issue should continue through the
 authorized change and verification using the tools available in the user's environment.
 
-All **42 source command names** are retained. Eleven additional names make discovery,
-portable context, session resumption and four delivery recipes explicit. The complete machine-readable
+Torque keeps all **42 source command names**. Twelve more bring the total to 54,
+including the `/small-change` recipe for everyday work. The complete machine-readable
 index is `workflows/catalogue.json`; `torque workflows list` shows each recipe's name and a
 short use-when line (`use_when` in the catalogue, at most 80 characters), `list --json` the whole
 catalogue, and `torque workflows show <name>` a recipe. `torque workflows --help` says what each holds.
@@ -58,7 +58,8 @@ Delegated routes include `advisory`, `qa`, `revert`, `logs`, `browser`, `meeting
 contract and optional dependencies. The wrapper consumes `--workspace` and `--client`
 for scoping and otherwise passes downstream arguments through. Snapshot-aware writes and
 recovery have public routes: `torque deploy`, `torque data` and `torque org`, and
-`torque recover show|preview|run|discard` (for example `torque recover show --org <alias>`).
+`torque recover show|preview|run|discard` (for example
+`torque recover show --org <alias> --workspace <private-path> --client <client-name>`).
 The legacy spellings `torque revert deploy ...` and `torque revert revert show ...` still work.
 
 Normal Salesforce tools remain available. A missing optional package surface does
@@ -87,7 +88,7 @@ The conversational recipes remain neutral about which model the user normally ru
 | Continuity and documents | export-session, handoff, process-meeting, release-notes, training | Turn work and meetings into durable records, clear requirements, maintainable handoffs and audience-appropriate documents. |
 
 Added names: **context, discovery, session-save, session-resume, logs, probes,
-update-torque, triage-alert, gift-payments, grants-outbound-funds,
+update-torque, triage-alert, small-change, gift-payments, grants-outbound-funds,
 requirements-to-build**. The catalogue is the complete list used by runtime discovery and
 packaging, rather than a second manually maintained executable registry.
 
@@ -144,7 +145,8 @@ python3 scripts/sync-workflows.py --check
 In this repository `.claude/commands/` and `src/torque/data/` are generated only: the check
 fails on a copy edited by hand, a missing one and one no source produces, and on a recipe
 whose heading, description or interface line differs from the catalogue, names a shared text
-that does not exist or gives it the wrong words; a shared text no recipe uses fails too. Writing
+that does not exist, omits required arguments or passes arguments to a text that takes none.
+It does not check the words themselves. A shared text no recipe uses fails too. Writing
 removes a stray copy. A workspace's own recipes are a different matter: `torque workspace
 upgrade` keeps local edits (`docs/workspace-upgrades.md`). The copies in a workspace's `.agents/`
 (Antigravity's, which Codex also reads) are derived from the wheel's copy when the workspace

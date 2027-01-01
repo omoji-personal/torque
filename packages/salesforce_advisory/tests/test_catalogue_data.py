@@ -73,3 +73,8 @@ def test_the_default_notes_for_a_field_deploy_include_field_level_security(capsy
     assert cli.main(["notes", "--command", FIELD_DEPLOY, "--json"]) == 0
     shown = [item["id"] for item in json.loads(capsys.readouterr().out)]
     assert "fls-not-automatic" in shown and len(shown) == 3
+
+def test_required_field_exception_is_visible_in_both_outputs(capsys):
+    for mode in ("notes", "needs"):
+        assert cli.main([mode, "--command", FIELD_DEPLOY]) == 0
+        assert "universally required" in capsys.readouterr().out.lower()

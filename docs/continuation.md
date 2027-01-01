@@ -29,7 +29,9 @@ flowchart TD
 The public distribution contains generic code, workflows, packaged reference
 data, and synthetic examples. Private workspaces contain firm instructions,
 client records, org aliases, retrieved metadata, meeting material, and recovery
-artifacts. Credentials remain with the existing host/Salesforce tools.
+artifacts. The host and Salesforce tools normally keep the credentials. If you use
+`torque browser login --storage-state PATH`, protect the saved file like a password.
+It can sign someone in until the session expires.
 
 ### Continuity choices
 

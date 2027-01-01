@@ -18,7 +18,8 @@ Ship history:
 """
 
 from __future__ import annotations
-from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
+from jsc_common.workspace import direct_entry, external_ai_disabled, workspace_root, state_dir
+from torque.workspace import is_link
 import sys
 
 import json
@@ -27,6 +28,8 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any
+
+from . import evidence
 
 # B1: consolidated production/sandbox classification. Benign sys.path bootstrap
 # so a bare `PYTHONPATH=packages/qa_orchestrator` invocation still finds
@@ -72,6 +75,7 @@ TIMEOUT_LONG = 600     # full flow walkthrough
 _DEPLOY_JOB_ID_RE = re.compile(
     r"0Af[A-Za-z0-9]{12}(?:[A-Z0-5]{3})?", re.ASCII
 )
+_ORG_ID_RE = re.compile(r"00D[A-Za-z0-9]{12}(?:[A-Z0-5]{3})?")
 _SALESFORCE_ID_CHECKSUM_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
 
 
@@ -82,7 +86,11 @@ def _canonical_deploy_job_id(value: Any) -> str | None:
     15-character ID. Never truncate an 18-character value before checking its
     suffix against the capitalization of all three five-character blocks.
     """
-    if not isinstance(value, str) or not _DEPLOY_JOB_ID_RE.fullmatch(value):
+    return _canonical_id(value, _DEPLOY_JOB_ID_RE)
+
+
+def _canonical_id(value, pattern):
+    if not isinstance(value, str) or not pattern.fullmatch(value):
         return None
     base = value[:15]
     if len(value) == 18:
@@ -127,6 +135,7 @@ def _parse_expected_components(
             not separator
             or not component_type
             or not full_name
+            or "*" in full_name
             or not _COMPONENT_TYPE_RE.fullmatch(component_type)
             or any(character in "\r\n\t" for character in raw_component)
         ):
@@ -149,10 +158,10 @@ def _parse_deploy_manifest(
     if not isinstance(deploy_manifest, str) or not deploy_manifest.strip():
         return set(), None, "deploy manifest path must be a non-empty string"
 
-    manifest_path = Path(deploy_manifest).expanduser()
     try:
+        manifest_path = Path(deploy_manifest).expanduser()
         manifest_bytes = manifest_path.read_bytes()
-    except OSError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         return set(), None, (
             f"deploy manifest could not be read ({type(exc).__name__})"
         )
@@ -164,19 +173,23 @@ def _parse_deploy_manifest(
     digest = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
     try:
         root = ElementTree.fromstring(manifest_bytes)
-    except ElementTree.ParseError as exc:
+    except (ElementTree.ParseError, LookupError, ValueError) as exc:
         return set(), None, f"deploy manifest XML is malformed ({exc})"
 
     def local_name(tag: Any) -> str:
         return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
-    if local_name(root.tag) != "Package":
-        return set(), None, "deploy manifest root must be Package"
+    namespace = "{http://soap.sforce.com/2006/04/metadata}"
+    if root.tag not in ("Package", namespace + "Package"):
+        return set(), None, "unrecognized deploy manifest root or namespace"
+    prefix = namespace if root.tag.startswith(namespace) else ""
+    if any(node.tag != prefix + local_name(node.tag) for node in root.iter()):
+        return set(), None, "mixed deploy manifest namespaces"
 
     children = list(root)
     version_nodes = [node for node in children if local_name(node.tag) == "version"]
     if (
-        len(version_nodes) != 1
+        len(version_nodes) != 1 or len(version_nodes[0])
         or not isinstance(version_nodes[0].text, str)
         or not _MANIFEST_API_VERSION_RE.fullmatch(version_nodes[0].text.strip())
     ):
@@ -186,6 +199,8 @@ def _parse_deploy_manifest(
     type_nodes = [node for node in children if local_name(node.tag) == "types"]
     for index, type_node in enumerate(type_nodes, start=1):
         type_children = list(type_node)
+        if any(len(node) or local_name(node.tag) not in ("name", "members") for node in type_children):
+            return set(), None, "malformed deploy manifest type or member"
         name_nodes = [
             node for node in type_children if local_name(node.tag) == "name"
         ]
@@ -307,8 +322,8 @@ def _extract_reported_components(
 
 
 def _meta_api_target_mismatch(
-    payload: dict[str, Any], result: dict[str, Any], target_org: str,
-) -> tuple[str, str] | None:
+    payload: dict[str, Any], result: dict[str, Any], target_org: str, *extra: dict[str, Any],
+) -> tuple[str, str | None] | None:
     """Return an explicit target mismatch when the report exposes comparable data.
 
     The report is fetched directly from the selected org's REST endpoint;
@@ -316,28 +331,48 @@ def _meta_api_target_mismatch(
     When the response also exposes an alias, username, or org ID, compare
     like-for-like and reject contradictory evidence.
     """
-    containers = (payload, result)
-    requested = target_org.casefold()
-
-    if "@" in target_org:
-        for container in containers:
-            for key in ("targetUsername", "username"):
-                value = container.get(key)
-                if isinstance(value, str) and value.casefold() != requested:
-                    return key, value
-    elif target_org.startswith("00D") and len(target_org) in (15, 18):
-        for container in containers:
-            for key in ("targetOrgId", "orgId"):
-                value = container.get(key)
-                if isinstance(value, str) and value.casefold() != requested:
-                    return key, value
+    is_org = target_org.startswith("00D") and len(target_org) in (15, 18)
+    if is_org:
+        keys = ("targetOrgId", "orgId")
+    elif "@" in target_org:
+        keys = ("targetUsername", "username")
     else:
-        for container in containers:
-            for key in ("targetOrgAlias", "targetAlias"):
-                value = container.get(key)
-                if isinstance(value, str) and value.casefold() != requested:
+        keys = ("targetOrgAlias", "targetAlias")
+    for container in (payload, result, *extra):
+        for key in keys:
+            if key not in container:
+                continue
+            value = container[key]
+            if not isinstance(value, str):
+                return key, None
+            if is_org:
+                identity = _canonical_id(value, _ORG_ID_RE)
+                if identity is None or identity != _canonical_id(target_org, _ORG_ID_RE):
                     return key, value
+            elif value.casefold() != target_org.casefold():
+                return key, value
     return None
+
+
+def _consistent_totals(result):
+    details = result["details"]
+    tests = details.get("runTestResult")
+    if tests is None:
+        # A deploy that ran no tests can say null. One that says it ran some cannot.
+        if any(result.get(key) not in (None, 0) for key in ("numberTestsCompleted", "numberTestsTotal")):
+            return False
+        tests = {}
+    if (details.get("componentFailures", []) != [] or not isinstance(tests, dict)
+            or tests.get("failures", []) != [] or type(tests.get("numFailures", 0)) is not int
+            or tests.get("numFailures", 0) != 0):
+        return False
+    for done, total in (("numberComponentsDeployed", "numberComponentsTotal"),
+                        ("numberTestsCompleted", "numberTestsTotal")):
+        if done in result or total in result:
+            if (type(result.get(done)) is not int or type(result.get(total)) is not int
+                    or result[done] < 0 or result[done] != result[total]):
+                return False
+    return True
 
 
 def dispatch_meta_api(
@@ -481,7 +516,7 @@ def dispatch_meta_api(
         return DispatchResult(
             surface="MetaAPI", status="ERROR",
             detail=(
-                f"Invalid deploy job ID {deploy_job_id!r}; expected a 15- or "
+                "Invalid deploy job ID. Expected a 15- or "
                 "18-character ASCII Salesforce DeployRequest ID beginning with '0Af'; "
                 "18-character IDs must have a valid uppercase checksum suffix."
             ),
@@ -525,10 +560,10 @@ def dispatch_meta_api(
     }
     try:
         proc = run_tool(cmd, capture_output=True, text=True, timeout=TIMEOUT_MEDIUM)
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except (subprocess.TimeoutExpired, OSError, UnicodeError):
         return DispatchResult(
             surface="MetaAPI", status="ERROR",
-            detail=f"Could not collect exact deploy report evidence: {e}",
+            detail="Could not collect exact deploy report evidence.",
             duration_seconds=time.monotonic() - t0,
             invocation_command=invocation,
             metadata=base_metadata,
@@ -539,8 +574,8 @@ def dispatch_meta_api(
     # can contain response headers/cookies and must never be persisted here.
     raw_output = ""
     try:
-        payload = json.loads(stdout)
-    except (json.JSONDecodeError, TypeError) as e:
+        payload = evidence.loads(stdout)
+    except ValueError as e:
         return DispatchResult(
             surface="MetaAPI", status="ERROR",
             detail=(
@@ -600,6 +635,7 @@ def dispatch_meta_api(
 
     # Preserve the previous private receipt schema, including the full exact
     # deployment result. Never retain transport headers or unrelated fields.
+    target_mismatch = _meta_api_target_mismatch(payload, response, target_org, body, body["deployResult"])
     payload = {"status": 0, "result": body["deployResult"]}
     raw_output = json.dumps(payload)
     result = payload["result"]
@@ -617,7 +653,7 @@ def dispatch_meta_api(
             surface="MetaAPI", status="ERROR",
             detail=(
                 f"Deploy report evidence mismatch: requested job "
-                f"{deploy_job_id!r}, received {reported_job_id!r}."
+                f"{deploy_job_id!r} could not be confirmed."
             ),
             duration_seconds=time.monotonic() - t0,
             invocation_command=invocation,
@@ -625,14 +661,13 @@ def dispatch_meta_api(
             metadata=evidence_metadata,
         )
 
-    target_mismatch = _meta_api_target_mismatch(payload, result, target_org)
     if target_mismatch:
         field_name, reported_target = target_mismatch
         return DispatchResult(
             surface="MetaAPI", status="ERROR",
             detail=(
                 f"Deploy report target mismatch: requested {target_org!r}, "
-                f"but {field_name} was {reported_target!r}."
+                f"but {field_name} did not match."
             ),
             duration_seconds=time.monotonic() - t0,
             invocation_command=invocation,
@@ -658,7 +693,7 @@ def dispatch_meta_api(
             surface="MetaAPI", status="FAIL",
             detail=(
                 f"Exact {'validation' if check_only is True else 'deploy'} "
-                f"{deploy_job_id} failed with status {reported_status!r}."
+                f"{deploy_job_id} failed."
             ),
             duration_seconds=time.monotonic() - t0,
             invocation_command=invocation,
@@ -671,7 +706,7 @@ def dispatch_meta_api(
             surface="MetaAPI", status="MANUAL_REQUIRED",
             detail=(
                 f"Exact deploy job {deploy_job_id} is not terminal "
-                f"(status {reported_status!r}); rerun this QA check after it completes."
+                "yet. Rerun this QA check after it completes."
             ),
             duration_seconds=time.monotonic() - t0,
             invocation_command=invocation,
@@ -693,8 +728,7 @@ def dispatch_meta_api(
             detail=(
                 "Exact deploy report was not conclusive success evidence: "
                 f"exit={proc.returncode}, envelope_status={payload.get('status')!r}, "
-                f"deploy_status={reported_status!r}, done={done!r}, "
-                f"success={success!r}, checkOnly={check_only!r}."
+                "inspect the status, done, success and checkOnly fields."
             ),
             duration_seconds=time.monotonic() - t0,
             invocation_command=invocation,
@@ -767,8 +801,8 @@ def dispatch_meta_api(
             metadata=component_metadata,
         )
 
-    component_errors = result.get("numberComponentErrors", 0)
-    test_errors = result.get("numberTestErrors", 0)
+    component_errors = result.get("numberComponentErrors")
+    test_errors = result.get("numberTestErrors")
     if (
         type(component_errors) is not int
         or component_errors < 0
@@ -779,8 +813,7 @@ def dispatch_meta_api(
             surface="MetaAPI", status="ERROR",
             detail=(
                 f"Exact deploy job {deploy_job_id} returned malformed error "
-                f"counts: component_errors={component_errors!r}, "
-                f"test_errors={test_errors!r}."
+                "counts."
             ),
             duration_seconds=time.monotonic() - t0,
             invocation_command=invocation,
@@ -804,6 +837,13 @@ def dispatch_meta_api(
             metadata=component_metadata,
         )
 
+    if not _consistent_totals(result):
+        return DispatchResult(
+            surface="MetaAPI", status="ERROR",
+            detail="The failure details or totals contradict a completed deployment.",
+            duration_seconds=time.monotonic() - t0, invocation_command=invocation,
+            raw_output=raw_output, metadata=component_metadata,
+        )
     operation = "validation" if check_only else "deployment"
     return DispatchResult(
         surface="MetaAPI", status="PASS",
@@ -821,6 +861,12 @@ def dispatch_meta_api(
     )
 
 
+def _run_python(cmd, *, timeout, env=None):
+    """The child and the reader of its private pipes must agree even on an ANSI console."""
+    child_env = dict(os.environ if env is None else env, PYTHONIOENCODING="utf-8")
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=child_env)
+
+
 def dispatch_side_eff(target_org: str, change_description: str) -> DispatchResult:
     """Assess findings in the latest available debug log; never infer deployment coverage."""
     import time
@@ -828,18 +874,19 @@ def dispatch_side_eff(target_org: str, change_description: str) -> DispatchResul
     cmd = [sys.executable, "-m", "jsc_loganalyzer.cli", "--target-org", target_org, "--json"]
     invocation = " ".join(cmd)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_MEDIUM)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        proc = _run_python(cmd, timeout=TIMEOUT_MEDIUM)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
         return DispatchResult("Side-Eff", "ERROR", f"Log analysis could not run: {type(exc).__name__}.", duration_seconds=time.monotonic()-started, invocation_command=invocation)
     if proc.returncode != 0:
         try:  # the analyzer's own reason, such as a failed ApexLog query
-            reason = json.loads(proc.stdout)["error"]
+            reason = evidence.loads(proc.stdout)["error"]
         except (ValueError, KeyError, TypeError):
             reason = ""
-        reason = f": {reason}" if isinstance(reason, str) and reason else ""
+        reason = (": the ApexLog query failed" if isinstance(reason, str)
+                  and "the ApexLog query failed" in reason else "")
         return DispatchResult("Side-Eff", "ERROR", f"Log analysis unavailable (exit {proc.returncode}){reason}; runtime health remains unknown.", duration_seconds=time.monotonic()-started, invocation_command=invocation)
     try:
-        data = json.loads(proc.stdout)
+        data = evidence.loads(proc.stdout)
         findings, summary = data["findings"], data["summary"]
         if not (isinstance(findings, list) and isinstance(summary, dict)): raise ValueError("shape")
         counts = {f"p{i-1}_count": sum(1 for item in findings if isinstance(item, dict) and type(item.get("severity")) is int and item["severity"] == i) for i in (1,2,3)}
@@ -851,6 +898,18 @@ def dispatch_side_eff(target_org: str, change_description: str) -> DispatchResul
         no_logs = data["logs_analyzed"] == 0
         if no_logs and (data.get("analysis_scope") != "no_logs_found" or findings): raise ValueError("coverage")
         if data.get("error"): raise ValueError("error")
+        analyzed = data["logs_analyzed"]
+        if analyzed and data.get("analysis_scope") not in ("latest_available_log", "recent_available_logs", "available_logs"):
+            raise ValueError("scope")
+        for key in ("logs_cut_off", "logs_without_events", "logs_unread"):
+            n = data.get(key, 0)
+            if type(n) is not int or not 0 <= n <= (analyzed if key == "logs_cut_off" else 0):
+                raise ValueError("incomplete logs")
+        if "coverage" in data:
+            coverage = data["coverage"]
+            if (not isinstance(coverage, dict) or coverage.get("not_checked", []) != []
+                    or any(type(coverage.get(k)) is not int or coverage[k] != analyzed for k in ("logs", "checked"))):
+                raise ValueError("inconsistent coverage")
     except (ValueError, KeyError, TypeError, AssertionError):
         return DispatchResult("Side-Eff", "ERROR", "Analyzer evidence is missing, malformed or inconsistent; runtime health remains unknown.", duration_seconds=time.monotonic()-started, invocation_command=invocation)
     if no_logs:
@@ -884,21 +943,19 @@ def dispatch_parity(target_org: str, change_description: str) -> DispatchResult:
     source_org = os.environ.get("TORQUE_BASELINE_ORG")
     if not adapter or not source_org:
         return DispatchResult("Parity", "MANUAL_REQUIRED", "Configure this client's config/parity.json with script and baseline_org for comparison (direct package callers may set TORQUE_PARITY_SCRIPT and TORQUE_BASELINE_ORG), or compare the stated fields manually.")
-    path = Path(adapter).expanduser().resolve()
-    selected = os.environ.get("TORQUE_WORKSPACE") or os.environ.get("JSC_ROOT")
-    if selected:
-        client = Path(selected).expanduser().resolve()
-        config = client / "config"
-        if not path.is_relative_to(config):
-            return DispatchResult("Parity", "ERROR", "Configured parity adapter must remain beneath the selected client's config directory.")
-    if not path.is_file():
-        return DispatchResult("Parity", "ERROR", "Configured parity adapter does not exist.")
-    cmd = [sys.executable, str(path), "--source-org", source_org, "--fresh-org", target_org]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_LONG)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return DispatchResult("Parity", "ERROR", str(exc))
-    return DispatchResult("Parity", "PASS" if proc.returncode == 0 else "FAIL", "Configured parity adapter completed; scope is defined by that adapter.", duration_seconds=time.monotonic()-started, invocation_command=" ".join(cmd), raw_output=proc.stdout[-1500:])
+        path = Path(adapter).expanduser().resolve()
+        if "TORQUE_WORKSPACE" in os.environ or os.environ.get("JSC_ROOT"):
+            config = workspace_root() / "config"
+            if not path.is_relative_to(config):
+                return DispatchResult("Parity", "ERROR", "Configured parity adapter must remain beneath the selected client's config directory.")
+        if not path.is_file():
+            return DispatchResult("Parity", "ERROR", "Configured parity adapter does not exist.")
+        cmd = [sys.executable, str(path), "--source-org", source_org, "--fresh-org", target_org]
+        proc = _run_python(cmd, timeout=TIMEOUT_LONG)
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return DispatchResult("Parity", "ERROR", "Could not run the configured parity adapter.")
+    return DispatchResult("Parity", "PASS" if proc.returncode == 0 else "FAIL", "Configured parity adapter completed; scope is defined by that adapter.", duration_seconds=time.monotonic()-started, invocation_command=" ".join(cmd))
 
 
 # The client scope every `torque browser` command takes, as the recipes write it.
@@ -960,18 +1017,53 @@ _IDENTITY_KEYS = ("org_id_18", "org_verified_by", "admin_before", "admin_usernam
                   "admin_restored", "restored", "status")
 
 
-def _browser_identities(stdout: str) -> tuple[list[dict], list[str], str]:
-    """From `jsc-browser-tests ... --json` output: each cell's identity report, one
-    readable line per cell, and a redacted tail of the output. Only the identity keys
-    are kept; the output is redacted again here, so no session URL is carried on."""
+def _browser_status(code, cells, flow, target, multi):
+    if code in (3, 4) or any(isinstance(item, dict) and item.get("status") == "FAIL" for item in cells):
+        return "FAIL"
+    if code or not cells:
+        return "ERROR"
+    profiles, admins = set(), set()
+    for item in cells:
+        if not isinstance(item, dict) or item.get("flow") != flow or item.get("target_org") != target:
+            return "ERROR"
+        if item.get("status") == "NOT_APPLICABLE":
+            continue
+        profile, steps, identity = item.get("profile"), item.get("steps"), item.get("identity")
+        if (not isinstance(profile, str) or not profile.strip() or item.get("status") not in ("PASS", "WARN")
+                or not isinstance(steps, list) or not steps or not isinstance(identity, dict)
+                or not all(isinstance(s, dict) and s.get("status") in ("PASS", "WARN", "NOT_APPLICABLE") for s in steps)
+                or not any(s["status"] in ("PASS", "WARN") for s in steps)):
+            return "ERROR"
+        org, admin = identity.get("org_id_18"), identity.get("admin_before")
+        if (not isinstance(org, str) or not re.fullmatch(r"00D[A-Za-z0-9]{15}", org)
+                or not isinstance(admin, str) or not re.fullmatch(r"005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?", admin)
+                or identity.get("org_verified_by") != "username"):
+            return "ERROR"
+        admins.add((org, admin[:15]))
+        profiles.add(profile)
+        if profile == "admin":
+            if identity.get("status") != "OBSERVED":
+                return "ERROR"
+        else:
+            user, restored = identity.get("user_after_login_as"), identity.get("admin_restored")
+            if (identity.get("status") != "MATCHED" or identity.get("restored") is not True
+                    or not isinstance(user, str) or not re.fullmatch(r"005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?", user)
+                    or user[:15] == admin[:15] or not isinstance(restored, str) or restored[:15] != admin[:15]):
+                return "ERROR"
+    if len(admins) != 1 or "admin" not in profiles or bool(profiles - {"admin"}) != multi:
+        return "ERROR"
+    return "PASS"
+
+
+def _browser_evidence(proc, flow, target, multi):
+    """Keep the identity report only. Browser steps and errors may contain client data."""
     from jsc_browser_tests.diagnostics import redact
-    raw = redact(stdout or "")[-1000:]
     try:
-        cells = json.loads(stdout or "")
+        cells = evidence.loads(proc.stdout)
     except ValueError:
         cells = None
     if not isinstance(cells, list):
-        return [], ["identity: not reported (the browser route printed no results)"], raw
+        return [], ["identity: not reported (the browser route printed no results)"], "ERROR"
     identities, lines = [], []
     for item in cells:
         if not isinstance(item, dict):
@@ -986,14 +1078,17 @@ def _browser_identities(stdout: str) -> tuple[list[dict], list[str], str]:
             f"{entry['admin_before']} ({entry['admin_username']}), user after Login As "
             f"{entry['user_after_login_as']}, admin restored {entry['admin_restored']}, "
             f"restored {entry['restored']}, status {entry['status']}")
-    return identities, lines or ["identity: not reported (no browser cells)"], raw
+    status = _browser_status(proc.returncode, cells, flow, target, multi)
+    if status == "ERROR":
+        lines.append("The browser did not confirm complete results for this flow, org and profile selection.")
+    return identities, lines or ["identity: not reported (no browser cells)"], status
 
 
 def dispatch_funct_pl(target_org: str, change_description: str) -> DispatchResult:
     """Funct-Pl surface: invoke browser_tests CLI if a library flow matches; else manual guidance.
 
     Phase 1B integration: the `change_description` is matched against available
-    library flow names (substring). If exactly one matches, invoke
+    library flow names (whole names). If exactly one matches, invoke
     `jsc-browser-tests browser <flow> --target-org <org>`. Otherwise emit
     manual guidance with the available flows listed.
     """
@@ -1009,7 +1104,7 @@ def dispatch_funct_pl(target_org: str, change_description: str) -> DispatchResul
             surface="Funct-Pl", status="MANUAL_REQUIRED",
             detail=(
                 "packages/browser_tests/ not found. Manual: walk the affected feature "
-                f"on {target_org} via UI; verify: {change_description[:200]}"
+                f"on {target_org} in the browser and verify the requested change."
             ),
             invocation_command="(manual)",
         )
@@ -1018,7 +1113,7 @@ def dispatch_funct_pl(target_org: str, change_description: str) -> DispatchResul
     available_flows = _discover_available_flows(browser_tests_dir, library_dir)
 
     desc_lower = change_description.lower()
-    matched = [f for f in available_flows if f.lower() in desc_lower]
+    matched = [f for f in available_flows if re.search(r"(?<![\w-])" + re.escape(f.lower()) + r"(?![\w-])", desc_lower)]
 
     if len(matched) != 1:
         return DispatchResult(
@@ -1043,26 +1138,21 @@ def dispatch_funct_pl(target_org: str, change_description: str) -> DispatchResul
     try:
         import os
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(browser_tests_dir)
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True,
-            timeout=TIMEOUT_LONG, env=env,
-        )
-    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(browser_tests_dir), env.get("PYTHONPATH"))))
+        proc = _run_python(cmd, timeout=TIMEOUT_LONG, env=env)
+    except (subprocess.TimeoutExpired, OSError, UnicodeError):
         return DispatchResult(
             surface="Funct-Pl", status="ERROR",
-            detail=f"jsc-browser-tests crashed: {e}",
+            detail="The browser run could not start or finish.",
             duration_seconds=time.monotonic() - t0,
             invocation_command=env_setup + " ".join(cmd),
         )
-    status = "PASS" if proc.returncode == 0 else "FAIL"
-    identities, lines, raw = _browser_identities(proc.stdout)
+    identities, lines, status = _browser_evidence(proc, flow_name, target_org, False)
     return DispatchResult(
         surface="Funct-Pl", status=status,
         detail="\n".join([f"jsc-browser-tests browser {flow_name} exit {proc.returncode}", *lines]),
         duration_seconds=time.monotonic() - t0,
         invocation_command=env_setup + " ".join(cmd),
-        raw_output=raw,
         metadata={"flow_name": flow_name, "identity": identities},
     )
 
@@ -1101,7 +1191,7 @@ def dispatch_multi_prof(target_org: str, change_description: str) -> DispatchRes
 
     available_flows = _discover_available_flows(browser_tests_dir, library_dir)
     desc_lower = change_description.lower()
-    matched = [f for f in available_flows if f.lower() in desc_lower]
+    matched = [f for f in available_flows if re.search(r"(?<![\w-])" + re.escape(f.lower()) + r"(?![\w-])", desc_lower)]
     if len(matched) != 1:
         return DispatchResult(
             surface="Multi-Prof", status="MANUAL_REQUIRED",
@@ -1128,26 +1218,21 @@ def dispatch_multi_prof(target_org: str, change_description: str) -> DispatchRes
     try:
         import os
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(browser_tests_dir)
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True,
-            timeout=TIMEOUT_LONG, env=env,
-        )
-    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(browser_tests_dir), env.get("PYTHONPATH"))))
+        proc = _run_python(cmd, timeout=TIMEOUT_LONG, env=env)
+    except (subprocess.TimeoutExpired, OSError, UnicodeError):
         return DispatchResult(
             surface="Multi-Prof", status="ERROR",
-            detail=f"jsc-browser-tests multiprofile crashed: {e}",
+            detail="The browser profile run could not start or finish.",
             duration_seconds=time.monotonic() - t0,
             invocation_command=env_setup + " ".join(cmd),
         )
-    status = "PASS" if proc.returncode == 0 else "FAIL"
-    identities, lines, raw = _browser_identities(proc.stdout)
+    identities, lines, status = _browser_evidence(proc, flow_name, target_org, True)
     return DispatchResult(
         surface="Multi-Prof", status=status,
         detail="\n".join([f"jsc-browser-tests multiprofile {flow_name} exit {proc.returncode}", *lines]),
         duration_seconds=time.monotonic() - t0,
         invocation_command=env_setup + " ".join(cmd),
-        raw_output=raw,
         metadata={"flow_name": flow_name, "identity": identities},
     )
 
@@ -1180,11 +1265,11 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
         r'"([^"\n]+\.(?:cls|trigger))"|'
         r"'([^'\n]+\.(?:cls|trigger))'|"
         r"`([^`\n]+\.(?:cls|trigger))`|"
-        r"""([^\s"'`]+\.(?:cls|trigger)\b)"""
+        r"""([^\s"'`]+\.(?:cls|trigger)\b)""", re.IGNORECASE
     )
     raw_paths = [match[1] or match[2] or match[3] or match[4] for match in source_path.finditer(change_description)]
-    trigger_paths_dropped = [p for p in raw_paths if p.endswith(".trigger")]
-    raw_paths = [p for p in raw_paths if p.endswith(".cls")]
+    trigger_paths_dropped = [p for p in raw_paths if p.lower().endswith(".trigger")]
+    raw_paths = [p for p in raw_paths if p.lower().endswith(".cls")]
     # Per audit codex-R3-P1-10: strip Markdown / quote punctuation from token edges
     _STRIP = "`'\"<>()[]{},;:"
     def _clean(p: str) -> str:
@@ -1262,7 +1347,7 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
         existing_paths = existing_paths[:MAX_PROBE_FILES]
     probe_deadline = time.monotonic() + GLOBAL_PROBE_BUDGET_S
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(probes_dir)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(probes_dir), env.get("PYTHONPATH"))))
     env_setup = f"PYTHONPATH={probes_dir} "
 
     # Use a fresh default directory; an explicit directory remains the caller's
@@ -1271,7 +1356,10 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
     import uuid as _uuid
     operator_out = os.environ.get("JSC_QA_ADV_PROBE_OUT")
     if operator_out:
-        probe_output_dir = Path(operator_out).resolve()
+        requested = Path(operator_out)
+        if is_link(requested):
+            return DispatchResult("Adv-Probe", "ERROR", "Choose a direct output directory.")
+        probe_output_dir = requested.resolve()
         if probe_output_dir.exists() and not probe_output_dir.is_dir():
             return DispatchResult(
                 surface="Adv-Probe", status="ERROR",
@@ -1281,9 +1369,10 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
             )
     else:
         # Per-dispatch uuid subdir prevents cross-dispatch overwrite (R1-CONSENSUS-1)
-        probe_output_dir = Path(_tempfile.gettempdir()) / f"jsc-probes-out-{_uuid.uuid4().hex[:12]}"
+        # Windows TEMP may be the 8.3 spelling of an ordinary directory.
+        probe_output_dir = Path(_tempfile.gettempdir()).resolve() / f"jsc-probes-out-{_uuid.uuid4().hex[:12]}"
     try:
-        probe_output_dir.mkdir(parents=True, exist_ok=True)
+        probe_output_dir.mkdir(parents=True, exist_ok=bool(operator_out), mode=0o700)
     except OSError as e:
         return DispatchResult(
             surface="Adv-Probe", status="ERROR",
@@ -1292,8 +1381,6 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
             invocation_command="(mkdir failed)",
         )
 
-    aggregated_stdout = []
-    aggregated_stderr = []
     overall_exit = 0
     probed_count = 0
     generated_files: list[str] = []  # closes R1-CONSENSUS-1 reporting gap
@@ -1309,7 +1396,10 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
         per_file_hash = _hashlib.sha256(ap.encode()).hexdigest()[:8]
         per_file_out = probe_output_dir / f"hash-{per_file_hash}"
         try:
-            per_file_out.mkdir(parents=True, exist_ok=True)
+            if per_file_out.is_symlink() or per_file_out.resolve() != per_file_out:
+                return DispatchResult("Adv-Probe", "ERROR", "Draft directory is linked. Choose a direct output directory.")
+            per_file_out.mkdir(parents=True, exist_ok=True, mode=0o700)
+            existing = set(per_file_out.iterdir())
         except OSError as e:
             # R2 codex-001: classify as ERROR DispatchResult rather than crash —
             # JSC_QA_ADV_PROBE_OUT may be writable for the parent but read-only
@@ -1327,24 +1417,23 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
                "--target-class", ap,
                "--output", str(per_file_out)]
         try:
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True,
-                timeout=per_file_timeout, env=env,
-            )
-            aggregated_stdout.append(f"--- {ap} (exit {proc.returncode}) ---\n{proc.stdout}")
-            if proc.stderr:
-                aggregated_stderr.append(f"--- {ap} ---\n{proc.stderr}")
+            proc = _run_python(cmd, timeout=per_file_timeout, env=env)
             if proc.returncode != 0:
                 overall_exit = proc.returncode
             probed_count += 1
             # Track generated files for reporting
-            if proc.returncode == 0:
-                for g in per_file_out.glob("*AdversarialTest.cls"):
-                    generated_files.append(str(g))
-        except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+            if proc.returncode == 0 and per_file_out.resolve() == per_file_out:
+                created = set(per_file_out.iterdir()) - existing
+                drafts = [p for p in created if p.name.endswith("AdversarialTest.cls")]
+                if len(drafts) == 1:
+                    draft = drafts[0]
+                    pair = (draft, draft.with_name(draft.name + "-meta.xml"))
+                    if all(p in created and not p.is_symlink() and p.is_file() and p.stat().st_size for p in pair):
+                        generated_files.append(str(draft))
+        except (subprocess.TimeoutExpired, OSError, UnicodeError, RuntimeError):
             return DispatchResult(
                 surface="Adv-Probe", status="ERROR",
-                detail=f"jsc_probes.cli failed for {ap}: {e}",
+                detail="Draft generation or its output check could not finish.",
                 duration_seconds=time.monotonic() - t0,
                 invocation_command=env_setup + " ".join(cmd),
             )
@@ -1393,14 +1482,11 @@ def dispatch_adv_probe(target_org: str, change_description: str) -> DispatchResu
         detail += f" — WARNING: only first {MAX_PROBE_FILES} of {total_identified} files probed (raise via JSC_QA_ADV_PROBE_MAX_FILES)"
     if dropped_paths:
         detail += f" — dropped: {dropped_paths}"
-    raw_output = ("\n".join(aggregated_stdout)
-                  + ("\n\n--STDERR--\n" + "\n".join(aggregated_stderr) if aggregated_stderr else ""))[-2000:]
     return DispatchResult(
         surface="Adv-Probe", status=status,
         detail=detail,
         duration_seconds=time.monotonic() - t0,
         invocation_command=env_setup + f"python3 -m jsc_probes.cli --target-class <each of {len(existing_paths)} files>",
-        raw_output=raw_output,
         metadata={
             "apex_paths": existing_paths,
             "dropped_paths": dropped_paths,
@@ -1548,6 +1634,7 @@ def _vision_manifest_inventory(target_org: str):
         raise error
 
     manifests = []
+    run_dirs = set()
     # The writer shortens the folder name when the workspace path is long (Windows).
     names = (artifact_child(qa_base, target_org).name, artifact_component(target_org), target_org)
     for label in dict.fromkeys(names):
@@ -1560,7 +1647,9 @@ def _vision_manifest_inventory(target_org: str):
             raise ValueError("Browser target evidence directory escapes the selected client")
         for directory, dirs, files in os.walk(target_root, followlinks=False, onerror=unreadable):
             current = Path(directory)
-            if any((current / name).is_symlink() for name in dirs):
+            if current == target_root:
+                run_dirs.update(current / name for name in dirs)
+            if any((current / name).is_symlink() or (current / name).resolve() != current / name for name in dirs):
                 raise ValueError("Browser run evidence directory must not be a symlink")
             for filename in ("manifest.json", "run-manifest.json"):
                 if filename not in files:
@@ -1572,8 +1661,12 @@ def _vision_manifest_inventory(target_org: str):
     if not manifests:
         return None, {}, []
     manifest_path = max(manifests, key=lambda path: (path.stat().st_mtime_ns, str(path)))
+    finished = manifest_path.stat().st_mtime_ns
+    if any(folder.stat().st_mtime_ns >= finished and not any(m.is_relative_to(folder) for m in manifests)
+           for folder in run_dirs if not folder.is_relative_to(manifest_path.parent)):
+        raise ValueError("A newer browser run lacks a manifest. Complete or repeat the run before review.")
     raw = manifest_path.read_bytes()
-    payload = json.loads(raw)
+    payload = evidence.loads(raw)
     if not isinstance(payload, dict) or payload.get("target_org") != target_org:
         raise ValueError("Latest browser manifest does not identify the exact requested target; rerun browser capture")
     # Current suite schema uses cells; original browser CLI used results.
@@ -1598,6 +1691,8 @@ def _vision_manifest_inventory(target_org: str):
         for step in steps:
             if not isinstance(step, dict):
                 raise ValueError("Browser manifest contains an invalid step")
+            if "screenshot_path" in step and "screenshot" in step and step["screenshot_path"] != step["screenshot"]:
+                raise ValueError("Browser step has contradictory screenshot paths")
             reference = step.get("screenshot_path", step.get("screenshot"))
             if reference is None or reference == "":
                 continue
@@ -1612,7 +1707,7 @@ def _vision_manifest_inventory(target_org: str):
             if not source.is_absolute():
                 source = run_root / source
             resolved = source.resolve()
-            if (not resolved.is_relative_to(run_root)
+            if (source.is_symlink() or not resolved.is_relative_to(run_root)
                     or not resolved.is_relative_to(qa_base)
                     or not resolved.is_file() or resolved.suffix.lower() != ".png"):
                 raise ValueError("Browser screenshot is missing or outside its selected run")
@@ -1781,7 +1876,10 @@ def dispatch_ai_prompt(target_org: str, change_description: str) -> DispatchResu
                               invocation_command="(manual review)")
     if not os.environ.get("TORQUE_AI_FIXTURES"):
         return DispatchResult("AI-Prompt", "MANUAL_REQUIRED", "Configure this client's config/ai-fixtures directory to run prompt regression (direct package callers may set TORQUE_AI_FIXTURES). Bundled synthetic fixtures demonstrate the contract only.")
-    return _dispatch_ai_prompt_active(target_org, change_description)
+    try:
+        return _dispatch_ai_prompt_active(target_org, change_description)
+    except (OSError, ValueError, RuntimeError):
+        return DispatchResult("AI-Prompt", "ERROR", "Could not read or run the selected client's prompt fixtures.")
 
 
 def _dispatch_ai_prompt_active(target_org: str, change_description: str) -> DispatchResult:
@@ -1802,7 +1900,12 @@ def _dispatch_ai_prompt_active(target_org: str, change_description: str) -> Disp
 
     repo_root = workspace_root()
     pkg_dir = Path(__import__("jsc_ai_prompt_regression").__file__).resolve().parent.parent
-    fixtures_root = Path(os.environ["TORQUE_AI_FIXTURES"]).expanduser().resolve()
+    configured = Path(os.environ["TORQUE_AI_FIXTURES"]).expanduser()
+    fixtures_root = configured.resolve()
+    if (not direct_entry(configured, fixtures_root)
+            or (configured.is_relative_to(repo_root) and not fixtures_root.is_relative_to(repo_root))
+            or (fixtures_root.exists() and not fixtures_root.is_dir())):
+        return DispatchResult("AI-Prompt", "ERROR", "Expected a direct prompt fixture directory.")
 
     if not pkg_dir.exists():
         return DispatchResult(
@@ -1861,17 +1964,13 @@ def _dispatch_ai_prompt_active(target_org: str, change_description: str) -> Disp
 
     total = len(results)
     passed = sum(1 for r in results if r.status == "PASS")
-    failed_status = sum(1 for r in results if r.status not in ("PASS",))
-
-    if passed == total:
-        status = "PASS"
-    elif passed == 0:
-        status = "FAIL"
-    else:
-        status = "FAIL"  # any failure is a regression
+    failed_status = sum(1 for r in results if r.status in ("FAIL", "PARSE_FAIL"))
+    unavailable = total - passed - failed_status
+    status = "FAIL" if failed_status else "ERROR" if unavailable else "PASS"
 
     detail_lines = [
-        f"Replayed {total} prompt fixture(s); {passed} PASS, {failed_status} FAIL/other",
+        f"Replayed {passed + failed_status} of {total} prompt fixture(s). "
+        f"{passed} passed, {failed_status} failed, {unavailable} unavailable.",
     ]
     for r in results[:5]:
         finding_count = len(r.validation.findings) if r.validation else 0
@@ -1896,6 +1995,7 @@ def _dispatch_ai_prompt_active(target_org: str, change_description: str) -> Disp
             "fixture_count": total,
             "passed": passed,
             "failed": failed_status,
+            "unavailable": unavailable,
             "results": [r.to_dict() for r in results],
         },
     )

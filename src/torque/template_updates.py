@@ -52,10 +52,9 @@ def _hash(contents: bytes) -> str:
 
 
 def _lf(contents: bytes | None) -> bytes | None:
-    """Local bytes with Windows line endings read as LF, as the packaged text is read
-    (`_bundled`). A Git checkout with core.autocrlf or a Windows editor changes only the
-    endings; that is not a local edit. Files are still written with LF."""
-    return None if contents is None else re.sub(rb"\r\n?", b"\n", contents)
+    """Ignore a UTF-8 signature and normalize line endings for comparison.
+    Keep the original bytes for rollback."""
+    return None if contents is None else re.sub(rb"\r\n?", b"\n", contents.removeprefix(b"\xef\xbb\xbf"))
 
 
 def _renames() -> dict[str, str]:
@@ -135,7 +134,7 @@ def _parent(root_fd, path: str, create: bool = False):
         current = root_fd
         for part in path.split("/")[:-1]:
             current = current / part
-            if current.is_symlink():
+            if ws.is_link(current):
                 raise ws.WorkspaceError(f"workflow path must use real directories and regular files, not symlinks: {path}")
             if not current.exists():
                 if not create:
@@ -145,7 +144,7 @@ def _parent(root_fd, path: str, create: bool = False):
                     current.mkdir(mode=0o700)
                 except FileExistsError:
                     pass
-                if current.is_symlink():
+                if ws.is_link(current):
                     raise ws.WorkspaceError(f"workflow path must use real directories and regular files, not symlinks: {path}")
             elif not current.is_dir():
                 raise ws.WorkspaceError(f"workflow path must use real directories and regular files, not symlinks: {path}")
@@ -180,11 +179,13 @@ def _parent(root_fd, path: str, create: bool = False):
 def _read_at(parent_fd, name: str) -> bytes | None:
     if _WINDOWS:
         target = parent_fd / name
-        if target.is_symlink():
-            raise ws.WorkspaceError(f"workflow path must use real directories and regular files, not symlinks: {name}")
-        if not target.exists():
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
             return None
-        if not target.is_file():
+        if stat.S_ISLNK(info.st_mode):
+            raise ws.WorkspaceError(f"workflow path must use real directories and regular files, not symlinks: {name}")
+        if not stat.S_ISREG(info.st_mode):
             raise ws.WorkspaceError(f"workflow path is not a regular file: {name}")
         return target.read_bytes()
     try:
@@ -278,11 +279,11 @@ def _load_manifest(raw: bytes | None) -> dict:
     if raw is None:
         return {"schema": _SCHEMA, "files": {}}
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, object_pairs_hook=ws._unique_json_object)
         if not isinstance(value, dict) or value.get("schema") != _SCHEMA or not isinstance(value.get("files"), dict):
             raise ValueError("invalid schema")
         derived = value.get(_DERIVED_SECTION, {})
-        if not isinstance(derived, dict):
+        if not isinstance(derived, dict) or derived.keys() & value["files"].keys():
             raise ValueError("invalid schema")
         files = {**derived, **value["files"]}
         for name, entry in files.items():
@@ -292,7 +293,7 @@ def _load_manifest(raw: bytes | None) -> dict:
                     or not isinstance(entry.get("version"), str) or not entry["version"]):
                 raise ValueError("invalid file entry")
         return {"schema": _SCHEMA, "files": files}
-    except (ValueError, TypeError, UnicodeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise ws.WorkspaceError("invalid .torque/templates.json; preserve it and repair the manifest before updating") from exc
 
 
@@ -300,31 +301,37 @@ def _publish(root_fd, path: str, contents: bytes, expected: bytes | None) -> boo
     """Return False if local bytes appeared/changed before publication; never replace new files."""
     with _parent(root_fd, path, create=True) as fd:
         name = path.split("/")[-1]
-        temporary = ".torque-update-" + uuid4().hex
         if _WINDOWS:
             target = fd / name
-            temp_path = fd / temporary
+            temp_path = fd / ws.temporary_name(fd, ".torque-update-", uuid4().hex[:12])
+            temp_fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                temp_fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(temp_fd, "wb") as stream:
                     stream.write(contents)
                     stream.flush()
                     os.fsync(stream.fileno())
-                if _read_at(fd, name) != expected:
-                    return False
                 if expected is None:
+                    if _read_at(fd, name) is not None:
+                        return False
                     try:
                         ws.publish_new(temp_path, target)
                     except FileExistsError:
                         return False
                 else:
-                    os.replace(temp_path, target)
+                    def unchanged():
+                        if _read_at(fd, name) != expected:
+                            raise ws._OutputChanged(target)
+                    try:
+                        ws.replace_file(temp_path, target, check=unchanged)
+                    except ws._OutputChanged:
+                        return False
                 return True
             finally:
                 try:
                     temp_path.unlink()
                 except FileNotFoundError:
                     pass
+        temporary = ".torque-update-" + uuid4().hex
         stream_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=fd)
         try:
             with os.fdopen(stream_fd, "wb") as stream:
@@ -364,7 +371,12 @@ def _move(root_fd, old: str, new: str) -> bool:
                 ws.publish_new(source, fd / new_name)
             except (FileExistsError, FileNotFoundError):
                 return False
-            source.unlink(missing_ok=True)  # Already gone when publish_new renamed it.
+            # After publication only remove a second name for the same file.
+            # An editor may already have saved a new file under the old name.
+            if source.exists() or source.is_symlink():
+                if not os.path.samestat(source.lstat(), (fd / new_name).lstat()):
+                    return False
+                source.unlink(missing_ok=True)
             return True
         try:
             if not stat.S_ISREG(os.stat(old_name, dir_fd=fd, follow_symlinks=False).st_mode):
@@ -372,7 +384,10 @@ def _move(root_fd, old: str, new: str) -> bool:
             ws.publish_new(old_name, new_name, dir_fd=fd)
         except (FileExistsError, FileNotFoundError):
             return False
+        published = os.stat(new_name, dir_fd=fd, follow_symlinks=False)
         try:
+            if not os.path.samestat(published, os.stat(old_name, dir_fd=fd, follow_symlinks=False)):
+                return False
             os.unlink(old_name, dir_fd=fd)
         except FileNotFoundError:
             pass
@@ -464,17 +479,20 @@ def _plan_renames(root_fd, baseline: dict, updated: dict, check: bool):
     return rows, moved, stale
 
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 def _imports_agents(text: str) -> bool:
     """The CLAUDE.md text imports AGENTS.md: an `@AGENTS.md` outside code spans and
     fenced blocks, where Claude Code reads no import."""
-    fenced = False
+    fence = ""
     for line in text.splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
-        elif not fenced and re.search(r"(?:^|\s)@(?:\./)?AGENTS\.md(?=\s|$)", re.sub(r"`[^`]*`", "", line)):
+        if match := _FENCE.match(line):
+            if not fence:
+                fence = match[1]
+            elif match[1].startswith(fence) and not line[match.end():].strip():
+                fence = ""
+        elif not fence and re.search(r"(?:^|\s)@(?:\./)?AGENTS\.md(?=\s|$)", re.sub(r"`[^`]*`", "", line)):
             return True
     return False
 
@@ -554,7 +572,7 @@ def _accepted_paths(root: Path, specs, bundle: dict) -> set[str]:
     return chosen
 
 
-def _run(workspace: Path, *, check: bool, initial: bool = False, only=None, accept=None) -> dict:
+def _run(workspace: Path, *, check: bool, initial: bool = False, only=None, accept=None, creating=None) -> dict:
     """`only`, a set of workspace paths, limits the run to those files; every other
     manifest entry is carried over as it is. `accept`, paths or folders, records the
     packaged text as the base of each named file that differs locally and writes
@@ -562,9 +580,10 @@ def _run(workspace: Path, *, check: bool, initial: bool = False, only=None, acce
     replaces an unchanged CLAUDE.md from an earlier version and adds or replaces the
     floor block in AGENTS.md (`_floor`)."""
     # Reject a symlink at the user-supplied root before load_workspace resolves it.
-    if Path(workspace).expanduser().is_symlink():
-        raise ws.WorkspaceError("workspace root must not be a symlink")
-    root, config = ws.load_workspace(workspace)
+    if ws.is_link(Path(workspace).expanduser()):
+        raise ws.WorkspaceError("workspace root must not be a symlink or junction")
+    # Init prepares the manifest before publishing workspace.json.
+    root, config = ws.load_workspace(workspace) if creating is None else (workspace, creating)
     # Read the whole installed bundle before any mutation.
     bundle = _bundled(ws.access_mode(config))
     # The rule files of a mode this workspace is not in.
@@ -619,8 +638,13 @@ def _run(workspace: Path, *, check: bool, initial: bool = False, only=None, acce
                         action["applied"] = True
                 actions.append(action)
             for row, old, new, raw in stale:
-                if not check and _read(root_fd, new) is not None:
-                    row["applied"] = _remove(root_fd, old, raw)
+                if not check:
+                    row["applied"] = _read(root_fd, new) is not None and _remove(root_fd, old, raw)
+                    if not row["applied"]:
+                        row.update(action="preserve", reason="changed_during_update",
+                                   suggestion="The file changed during this run. Review it and rerun the update.")
+                        if old in baseline:
+                            updated[old] = baseline[old]
             renamed = set(_renames()) if whole else set()
             for path in sorted((set(baseline) | off_mode) - set(bundle) - renamed):
                 if only is not None and path not in only:
@@ -663,9 +687,9 @@ def _run(workspace: Path, *, check: bool, initial: bool = False, only=None, acce
         _close_root(root_fd)
 
 
-def record_initial_templates(root: Path) -> dict:
+def record_initial_templates(root: Path, *, creating=None) -> dict:
     """Record only byte-matching defaults after workspace materialization; no workflow writes."""
-    return _run(root, check=False, initial=True)
+    return _run(root, check=False, initial=True, creating=creating)
 
 
 def record_mode_rules(root: Path) -> dict | None:
@@ -694,8 +718,8 @@ def accept_templates(workspace: Path, paths) -> dict:
 def template_diff(workspace: Path, path) -> str:
     """A unified diff from the packaged text of a managed file to the local file,
     line endings aside. Writes nothing."""
-    if Path(workspace).expanduser().is_symlink():
-        raise ws.WorkspaceError("workspace root must not be a symlink")
+    if ws.is_link(Path(workspace).expanduser()):
+        raise ws.WorkspaceError("workspace root must not be a symlink or junction")
     root, config = ws.load_workspace(workspace)
     bundle = _bundled(ws.access_mode(config))
     relative = _workspace_relative(root, path)
@@ -713,5 +737,7 @@ def template_diff(workspace: Path, path) -> str:
     local = _lf(raw).decode("utf-8", "replace").splitlines(keepends=True)
     if local == packaged:
         endings = " apart from line endings" if raw != _lf(raw) else ""
+        if raw.startswith(b"\xef\xbb\xbf"):
+            endings = " apart from a UTF-8 signature" + (" and line endings" if b"\r" in raw else "")
         return f"No difference{endings} between {relative} and the packaged copy ({source}).\n"
     return "".join(difflib.unified_diff(packaged, local, fromfile=f"packaged {source}", tofile=f"local {relative}"))

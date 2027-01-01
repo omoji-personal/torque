@@ -16,23 +16,30 @@ checksums when the release publishes them ([verify a release wheel](#verify-a-re
 GitHub release into an environment of its own and put `torque` on your PATH. Use one of them:
 
 ```sh
-uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a29/torque_salesforce-2.0.0a29-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
 ```
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a29/torque_salesforce-2.0.0a29-py3-none-any.whl
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
 ```
 
 If a new terminal does not find `torque`, run `uv tool update-shell` or `pipx ensurepath` once and open another.
 With uv from winget on Windows this is always needed.
 
-To try the demo without installing anything, start it from the same address:
+To create just the demo with uv, start outside the Torque checkout. This runs Torque once.
 
 ```sh
-uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a29/torque_salesforce-2.0.0a29-py3-none-any.whl torque demo torque-demo
+uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl torque demo torque-demo
 ```
 
-The address names one version, so it never changes under you. For a newer release, use the address of its wheel
+Then run `cd torque-demo`. Unless you installed Torque, use the same `uvx --from` prefix
+and wheel address for each Torque command in `START-HERE.md`. The first one becomes
+
+```sh
+uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl torque --version
+```
+
+The address names one version. For a newer release, use the address of its wheel
 from the [releases page](https://github.com/omoji-personal/torque/releases) and add `--force`. To check the
 wheel before you install it, download it and [compare its checksum](#verify-a-release-wheel). To remove Torque,
 run `pipx uninstall torque-salesforce` or `uv tool uninstall torque-salesforce`; your workspaces stay.
@@ -51,7 +58,7 @@ python3 -m venv .venv
 
 Python 3.10+ is required. The core dependency is PyYAML. macOS, Linux, and Windows
 are all exercised by the CI matrix (`.github/workflows/validate.yml`); see the
-[alpha 29 validation record](validation-alpha29.md) for the latest tagged run,
+[alpha 30 validation record](validation-alpha30.md) for what was tested this time,
 and the [alpha 20 record](validation-alpha20.md) for earlier Windows limitations.
 The demo path must be new and outside the checkout.
 
@@ -136,15 +143,18 @@ What Torque does for Windows itself:
   Windows does not start for the bare name `sf`. Torque finds it on PATH (never in the
   current folder), starts an npm shim as its own `node.exe` script, and runs any other
   batch file through `cmd.exe` with each argument quoted so that `&`, `%`, `^` and `"`
-  stay literal. The same applies to `gemini`.
+  stay literal. The same applies to `gemini`. An absolute PATH entry can include
+  spaces and accents, with or without surrounding double quotes. Doctor and the
+  launcher both prefer an `.exe` or `.com` on PATH, then look for `.cmd` or `.bat`.
 - Output that is redirected (a pipe, a file, an assistant's terminal) is written as
   UTF-8, not in the ANSI code page, unless `PYTHONIOENCODING` is set. Output to a
-  console window is unchanged. A script that reads Torque's output should decode it as
+  console window keeps its encoding, and some reports use plain symbols or escapes
+  for characters the console cannot print. A script that reads Torque's output should decode it as
   UTF-8 (in Python, `encoding="utf-8"`), or set `PYTHONIOENCODING` for the call.
 - `torque recover run` starts its child with the real interpreter when Torque runs in a
   virtual environment, because the environment's `python.exe` is a launcher.
-- `torque launch` (connected mode) starts `claude` as a child process and waits for it,
-  returning its exit code. Windows has no `exec`: the call used elsewhere would end
+- `torque launch` (connected mode) starts the selected host (`claude` by default or `agy`)
+  as a child process, waits for it and returns its exit code. Without that wait, the call would end
   Torque and hand the console back to the shell while the agent was still reading it,
   and could not start `claude` installed as a batch file. Ctrl+C goes to the agent.
 - A command Torque prints for you to paste (`show_command` in `torque context`, the grant
@@ -155,12 +165,15 @@ What Torque does for Windows itself:
 - The build-only gate reads PowerShell commands as PowerShell, and runs as an
   Antigravity hook as well as a Claude Code hook: [build-only mode](ai-access.md).
 
-Limits on Windows: a path of 260 characters or more fails unless long paths are enabled
-in Windows, and evidence folders are deep, so keep the workspace path short. A
-before-state that would pass the limit is refused before anything is copied, with the
-number of characters it is over. Creating a symbolic link needs Developer Mode or an
-elevated prompt; Torque itself creates none, and the tests that build one are reported as
-skipped there.
+Keep Windows workspace paths short. Without long paths enabled, Torque checks the
+destination folder and its contents before storing a before-state. It reports how
+far a file path exceeds 259 UTF-16 units or a folder path exceeds 247. Most
+characters count as one unit. Many emoji count as two.
+
+Use ordinary directories for workspace records and before-state imports.
+Torque rejects symbolic links and Windows directory junctions in these paths.
+Creating a symbolic link on Windows may require Developer Mode or an elevated
+prompt. Tests that need to create one can skip when the account lacks that right.
 On a volume without hard links, such as Google Drive for desktop, new files are published
 another way (see [workspace upgrades](workspace-upgrades.md#interrupted-or-simultaneous-updates));
 the automated tests replace the link call and do not run on such a volume.
@@ -227,8 +240,9 @@ headings, in the order a consultant meets them.
 `torque doctor` also reports, without changing anything, the host facts that make agent
 work fail in confusing ways: Python's UTF-8 mode and output encoding, whether the
 Salesforce CLI resolves (`sf version --json`, no org call, update check off) and,
-separately, whether its JSON output is clean (an update notice mixed into it breaks every
-`--json` read), the Windows long-paths setting, and which PowerShell is on PATH.
+separately, whether its JSON output is clean. Extra text can break a JSON reader.
+`torque check result` accepts warning lines before the saved JSON. On Windows, doctor also
+reports the long-paths setting and which PowerShell is on PATH.
 
 ## Optional capabilities
 
@@ -237,7 +251,8 @@ separately, whether its JSON output is clean (an update notice mixed into it bre
 | Context, records, demo, handoff | Core installation only | `torque doctor` |
 | Live Salesforce operations | Official Salesforce CLI and explicitly selected authenticated org | `torque doctor --for salesforce` |
 | Browser sign-in in a host browser tab ([browser sign-in](browser-sign-in.md)) | Official Salesforce CLI only | `torque doctor --for browser-login` |
-| Browser tests and session files (Torque's own Playwright browser) | `browser` extra and Playwright Chromium (`python -m playwright install chromium`; the module alone is not reported as ready) or an explicitly configured authenticated browser | `torque doctor --for browser` |
+| Browser tests | Salesforce CLI, `browser` extra and Playwright Chromium (`python -m playwright install chromium`). Some tests can use an attached, authenticated browser instead of downloaded Chromium. | `torque doctor --for browser` |
+| Session files (`torque browser login --storage-state PATH`) | Salesforce CLI, `browser` extra and installed Playwright Chromium | `torque doctor --for browser` can count an attached browser as ready. Saving a session still needs installed Chromium. |
 | Meeting image preparation | `meeting` extra and ffmpeg | `torque doctor --for meeting` |
 | Model-assisted meeting/vision/prompt interpretation | Separately configured provider CLI/account and appropriate inputs | Check the chosen adapter's help and provider configuration |
 
@@ -276,8 +291,9 @@ torque workspace upgrade /path/to/private-workspace --json
 ```
 
 See [upgrade semantics](workspace-upgrades.md) for local edits and interrupted
-updates. Root instructions, client and initiative content are not automatically
-rewritten. Upgrading to 2.0.0a19 needs no record migration: existing clients keep
+updates. An upgrade can add or replace the Torque block in `AGENTS.md` and update unchanged
+starter files `AGENTS.md` and `CLAUDE.md`. It leaves client and initiative content alone.
+Upgrading to 2.0.0a19 needs no record migration: existing clients keep
 their folders, and `torque initiative add` creates `initiatives/` on first use.
 Uninstall with the installer you used (`pipx uninstall torque-salesforce` or the
 installation's `python -m pip uninstall torque-salesforce`). Private workspaces

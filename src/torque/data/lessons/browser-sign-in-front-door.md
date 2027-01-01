@@ -5,7 +5,7 @@ scope: platform
 kind: works
 state: active
 when: you are about to test in a browser in an org the Salesforce CLI is already authorized for
-do: run `torque browser login --target-org ALIAS`, open the local address it prints in the controlled tab, wait until the path starts with /lightning/, and confirm the user before the first action; do not ask the consultant to sign in
+do: run `torque browser login --target-org ALIAS --workspace W --client NAME`, open the local address it prints in the controlled tab, wait until the path starts with /lightning/, and confirm the user before the first action. Do not ask the consultant to sign in.
 because: the sign-in address is single-use and expires 60 seconds after it is made, so it must be made at that moment and never shown, and a test that starts at a login page wastes the run
 applies:
   tasks: [browser-test, sign-in]

@@ -78,7 +78,9 @@ def _path(workspace, client) -> tuple[Path, Path]:
 
 def load_consent(workspace, client) -> dict | None:
     _, path = _path(workspace, client)
-    if not path.is_file():
+    try:
+        path.stat()
+    except FileNotFoundError:
         return None
     item = ws._read_json(path)
     if item.get("schema") not in SCHEMAS:
@@ -165,12 +167,19 @@ def record_consent(workspace, client, agreed_on: str, evidence, data_allowed: li
             entry["extra_data"] = org_data[alias]
         approved.append(entry)
     folder, path = _path(workspace, client)
-    source = Path(evidence).expanduser().resolve()
+    try:
+        source = Path(evidence).expanduser().resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ws.WorkspaceError("cannot locate the agreement file") from exc
+    if ws.foreign_engagement(folder, source):
+        raise ws.WorkspaceError("the agreement belongs to a different client or initiative")
     if not source.is_file():
         raise ws.WorkspaceError(f"agreement file does not exist: {source}")
+    if not source.stat().st_size:
+        raise ws.WorkspaceError("the agreement file is empty")
     target_dir = ws._inside(folder, folder / EVIDENCE_DIR)
     target_dir.mkdir(mode=0o700, exist_ok=True)
-    target = ws._inside(folder, target_dir / (uuid4().hex + re.sub(r"[^A-Za-z0-9.]", "", source.suffix)[:16]))
+    target = ws._inside(folder, target_dir / (uuid4().hex + ws.copy_suffix(source)))
     ws.copy_private(source, target)
     guarded = any(c in GUARDED_CLASSES for classes in org_data.values() for c in classes)
     item = {"schema": SCHEMA_GUARDED if guarded else SCHEMA, "client": ws.slug_for(client), "status": "pending",
@@ -183,7 +192,8 @@ def record_consent(workspace, client, agreed_on: str, evidence, data_allowed: li
     if actor is not None:
         item["recorded_by"] = actor.account
         item["recorded_by_actor"] = actor.as_dict()
-    _save(path, item, delegated=delegated)
+    with ws._folder_lock(folder):
+        _save(path, item, delegated=delegated)
     return item
 
 
@@ -217,17 +227,20 @@ def _checked_org_data(workspace, org_data, orgs, data_allowed, delegated: bool) 
 def _update(workspace, client, presence, change, *, delegated: bool = False, model_id: str | None = None,
            env=None, ancestors=None, getuid=None, root_owner=None) -> dict:
     ws.require_writable(workspace)
-    _, path = _path(workspace, client)
+    folder, path = _path(workspace, client)
     # Looked at before the code is asked for: with nothing to change, the consultant types nothing.
     # A delegated call is first refused or allowed for who is calling (agent session, tier 2, delegate).
-    if not delegated and load_consent(workspace, client) is None:
+    if not delegated and not path.exists():
         raise ws.WorkspaceError("no consent record; run torque client consent record first")
     actor = _actor(workspace, presence, None, delegated, model_id, env, ancestors, getuid, root_owner)
-    item = load_consent(workspace, client)
-    if item is None:
-        raise ws.WorkspaceError("no consent record; run torque client consent record first")
-    change(item, actor)
-    _save(path, item, delegated=delegated)
+    with ws._folder_lock(folder):
+        item = load_consent(workspace, client)
+        if item is None:
+            raise ws.WorkspaceError("no consent record; run torque client consent record first")
+        if item.get("client") != ws.slug_for(client):
+            raise ws.WorkspaceError("the consent record belongs to another client")
+        change(item, actor)
+        _save(path, item, delegated=delegated)
     return item
 
 
@@ -243,13 +256,21 @@ def sign_off(workspace, client, reviewer: str, presence=None, *, delegated: bool
     if not isinstance(reviewer, str) or not reviewer.strip():
         raise ws.WorkspaceError("name the second reviewer")
 
+    warnings = []
+
     def apply(item, actor):
+        warnings.extend(agreement_problems(ws.load_client(workspace, client)[0], item))
         item["reviewer"] = {"name": reviewer.strip(), "signed_off_at": ws._now(),
                             **({"signed_off_by": actor.as_dict()} if actor else {})}
         if item.get("status") == "pending":
             item["status"] = "active"
-    return _update(workspace, client, presence, apply, delegated=delegated, model_id=model_id, env=env,
+    item = _update(workspace, client, presence, apply, delegated=delegated, model_id=model_id, env=env,
                    ancestors=ancestors, getuid=getuid, root_owner=root_owner)
+    # Diagnostics describe this inspection only, never the saved consent record.
+    item.pop("problems", None)
+    if warnings:
+        item["problems"] = warnings
+    return item
 
 
 def suspend(workspace, client, presence=None) -> dict:
@@ -270,11 +291,38 @@ def _orgs(consent: dict | None) -> list[dict]:
 def _signed_off(reviewer) -> bool:
     if not isinstance(reviewer, dict) or not isinstance(reviewer.get("name"), str) or not reviewer["name"].strip():
         return False
+    return ws._session_timestamp(reviewer.get("signed_off_at"))
+
+
+COPY_CHANGED = "the stored agreement copy differs from its recorded hash"
+
+
+def agreement_problems(folder: Path, item: dict | None) -> list[str]:
+    """Local inspection only. Connected access does not require the reader to hold the private copy.
+    Only COPY_CHANGED speaks against the consent; the others say what could not be looked at."""
+    if item is None:
+        return []
+    problems = []
+    if not ws._session_timestamp(item.get("recorded_at")):
+        problems.append("the agreement recording time (recorded_at) is missing or invalid")
+    evidence = item.get("evidence")
+    if not isinstance(evidence, dict):
+        return problems + ["the stored agreement reference is missing or invalid"]
+    relative, digest = evidence.get("path"), evidence.get("sha256")
+    if (not ws._relative_reference(relative) or relative.split("/")[:-1] != [EVIDENCE_DIR]
+            or ":" in relative):
+        return problems + ["the stored agreement copy has an invalid path"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return problems + ["the recorded agreement hash is missing or invalid"]
     try:
-        from datetime import datetime
-        return datetime.fromisoformat(str(reviewer.get("signed_off_at"))).utcoffset() is not None
-    except ValueError:
-        return False
+        copy = ws._inside(folder, folder / relative)
+        if ws._file_hash(copy) != digest:
+            problems.append(COPY_CHANGED)
+    except FileNotFoundError:
+        problems.append("the stored agreement copy is missing")
+    except (OSError, ValueError, RuntimeError):
+        problems.append("the stored agreement copy could not be checked")
+    return problems
 
 
 def consent_problems(consent: dict | None, client: str | None = None) -> list[str]:

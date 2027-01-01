@@ -3,6 +3,8 @@ are still refused, and a role may name an alias of its own (`cli_alias`).
 
 Before, any key containing the letters "sid" was refused as a credential field, so roles
 called inside_sales or president could not be used."""
+import json
+
 import pytest
 
 from jsc_qa import seed_validator as sv
@@ -18,6 +20,20 @@ def user(**extra):
 
 def seed(users, **extra):
     return {"schema_version": 1, "org_id_18": "00D000000000001AAA", "alias": "acme-sbx", "users": users, **extra}
+
+
+@pytest.mark.parametrize("reader", ["qa", "browser"])
+def test_editor_saved_test_users(tmp_path, monkeypatch, reader):
+    from jsc_browser_tests import login
+
+    path = tmp_path / "test-users.json"
+    data = seed({"standard": user(username="acme@example.com")})
+    path.write_bytes((json.dumps(data) + "\r\n").encode("utf-8-sig"))
+    path.chmod(0o600)
+    monkeypatch.setenv("TORQUE_TEST_USERS", str(path))
+    loaded = sv.load_seed(path) if reader == "qa" else login._seed_for("acme-sbx")
+    assert loaded == data
+    sv.validate_seed_schema(loaded)
 
 
 @pytest.mark.parametrize("role", ["inside_sales", "president", "residential_services", "outside_rep",

@@ -1324,3 +1324,61 @@
 {"tool": "Bash", "folder": "project", "command": "env - -S 'ls src'"}
 {"tool": "Bash", "folder": "project", "command": "env - PATH=/usr/bin ls -la"}
 {"tool": "Bash", "folder": "project", "command": "echo - -S 'sf org list'"}
+{"tool": "PowerShell", "folder": "", "command": "[System.IO.File]::ReadAllText('project/src/a.py')"}
+{"tool": "PowerShell", "folder": "", "command": "[System.IO.File]::WriteAllText('project/x.txt','hello')"}
+{"tool": "PowerShell", "folder": "", "command": "[Math]::Round(3.4)"}
+{"tool": "PowerShell", "folder": "", "command": "findstr /i foo project\\src\\a.py"}
+{"tool": "PowerShell", "folder": "", "command": "cmd /c \"dir /b project\""}
+{"tool": "PowerShell", "folder": "project", "command": "findstr /si foo *.py"}
+{"tool": "Bash", "folder": "", "command": "xcopy project/src out /s"}
+{"tool": "Bash", "folder": "", "command": "ruby -e 'puts %w[a b].join'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c '''print(1)'''"}
+{"tool": "Bash", "folder": "", "command": "for u in https://example.com; do open \"$u\"; done"}
+{"tool": "Bash", "folder": "", "command": "sed '1!d' project/src/a.py"}
+{"tool": "Bash", "folder": "", "command": "sed -n '$!p' project/src/a.py"}
+{"tool": "Bash", "folder": "", "command": "sed '1!s/e/x/' project/src/a.py"}
+{"tool": "Bash", "folder": "", "command": "ex project/src/a.py <<'E'\n%s/x/y/\nwq\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\n'''Notes for https://acme.my.salesforce.com'''\nimport requests\nprint(requests.get('https://api.example.com').status_code)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport requests\nprint('''see https://acme.my.salesforce.com''')\nrequests.get('https://api.example.com')\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport requests, textwrap\nfrom pathlib import Path\nPath('project/a.md').write_text(textwrap.dedent('''\\\n  https://acme.my.salesforce.com\n'''))\nrequests.get('https://api.example.com')\nE"}
+{"tool": "Bash", "folder": "", "command": "for u in a.md b.md; do open $u; done"}
+{"tool": "Bash", "folder": "", "command": "for p in 3000 3001; do curl http://localhost:$p/health; done"}
+{"tool": "Bash", "folder": "", "command": "for u in https://developer.salesforce.com/docs; do open $u; done"}
+{"tool": "Bash", "folder": "", "command": "echo https://example.com | xargs open"}
+{"tool": "Bash", "folder": "", "command": "ls *.md | xargs open"}
+{"tool": "Bash", "folder": "", "command": "echo a.txt | xargs cat"}
+{"tool": "Bash", "folder": "", "command": "for f in *.md; do open \"$f\"; done"}
+{"tool": "Bash", "folder": "", "command": "for i in 1 2 3; do curl -s https://api.example.com/$i; done"}
+{"tool": "Bash", "folder": "", "command": "echo see https://acme.my.salesforce.com"}
+{"tool": "Bash", "folder": "", "command": "echo 'https://acme.my.salesforce.com' > project/link.txt"}
+{"tool": "Bash", "folder": "", "command": "printf '%s\\n' a b | xargs -n1 echo"}
+{"tool": "Bash", "folder": "", "command": "git commit -m 'explain ~/.sfdx'"}
+{"tool": "Bash", "folder": "", "command": "git log --oneline | head"}
+{"tool": "Bash", "folder": "", "command": "ls -la project/.sf"}
+{"tool": "Bash", "folder": "", "command": "cat project/.sfdx/tools/x.json"}
+{"tool": "Bash", "folder": "", "command": "rm -rf project/.sf"}
+{"tool": "Bash", "folder": "", "command": "grep -rn '\\.sfdx' project"}
+{"tool": "Bash", "folder": "", "command": "cat .forceignore"}
+{"tool": "Bash", "folder": "", "command": "echo .sfdx/ >> project/.gitignore"}
+{"tool": "Bash", "folder": "", "command": "ls ~"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'print(\"%s\" % (1,))'"}
+{"tool": "Bash", "folder": "", "command": "ruby -e 'puts %w(a b c).size'"}
+{"tool": "Bash", "folder": "", "command": "ruby -e 'system(*%w[ls -l])'"}
+{"tool": "Bash", "folder": "", "command": "python3 -c 'import sh; print(sh.ls(\"-l\"))'"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom shutil import rmtree as r\nr('project/build')\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nprint(list(Path('project').rglob('*.py')))\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nfrom pathlib import Path\nprint(Path('project').parents[0].name)\nE"}
+{"tool": "Bash", "folder": "", "command": "python3 - <<'E'\nimport shutil\nshutil.rmtree(ignore_errors=True, path='project/build')\nE"}
+{"tool": "PowerShell", "folder": "", "command": "dir /b project"}
+{"tool": "PowerShell", "folder": "", "command": "findstr /in foo project\\src\\a.py"}
+{"tool": "PowerShell", "folder": "", "command": "copy project\\a.txt project\\b.txt"}
+{"tool": "PowerShell", "folder": "", "command": "del project\\a.txt"}
+{"tool": "PowerShell", "folder": "", "command": "[System.IO.Directory]::GetFiles('project','*.py','AllDirectories')"}
+{"tool": "PowerShell", "folder": "", "command": "[Net.WebClient]::new().DownloadString('https://example.com/x')"}
+{"tool": "PowerShell", "folder": "", "command": "Get-Content project\\a.txt"}
+{"tool": "PowerShell", "folder": "", "command": "[IO.Directory]::GetFiles('.')"}
+{"tool": "PowerShell", "folder": "", "command": "Get-ChildItem project -Recurse"}
+{"tool": "PowerShell", "folder": "", "command": "cd project; dir"}
+{"tool": "PowerShell", "folder": "", "command": "del project\\*.log"}
+{"tool": "PowerShell", "folder": "", "command": "dir project\\*.md"}
+{"tool": "PowerShell", "folder": "", "command": "cmd /c \"copy project\\a project\\b\""}

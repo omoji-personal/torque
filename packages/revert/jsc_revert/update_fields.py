@@ -5,9 +5,54 @@ import json
 import re
 from typing import NamedTuple
 
+from . import evidence_json
+
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SYSTEM = {"id", "attributes", "createddate", "createdbyid", "lastmodifieddate",
            "lastmodifiedbyid", "systemmodstamp"}
+
+
+def record_target_matches(operation: str, payload: dict, wrapper_command: str | None = None) -> bool:
+    """Check the target against any identity saved in a single-record snapshot."""
+    if operation not in ("data_record_create", "data_record_update", "data_record_delete"):
+        return True
+    obj, target = payload.get("object_api_name"), payload.get("record_id")
+    if not isinstance(obj, str) or not _FIELD.fullmatch(obj) or not isinstance(target, str) or not target:
+        return False
+    if operation == "data_record_create" and (payload.get("before_row") is not None
+            or payload.get("create_command_succeeded", True) is not True
+            or not re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", target)):
+        return False
+    def matches(identifier):
+        return identifier == target or (
+            isinstance(identifier, str) and {len(identifier), len(target)} == {15, 18}
+            and identifier[:15] == target[:15]
+        )
+
+    if isinstance(wrapper_command, str):
+        # Only recognize the arguments logged by the wrapper itself, before any supplied values.
+        prefix = wrapper_command.partition(" --values '")[0]
+        create = re.fullmatch(r"jsc data create -o .+ --sobject (\w+)", prefix)
+        if create and (operation != "data_record_create" or create[1].lower() != obj.lower()):
+            return False
+        logged = re.fullmatch(r"jsc data (update|delete) -o .+ --sobject (\w+) --record-id (\w+)(?: --use-tooling-api)?",
+                              prefix)
+        if logged and (operation != "data_record_" + logged[1]
+                       or logged[2].lower() != obj.lower() or not matches(logged[3])):
+            return False
+    for key in ("before_row", "after_row"):
+        row = payload.get(key)
+        if row is None:  # Older captures need not include both rows or their identifiers.
+            continue
+        if not isinstance(row, dict):
+            return False
+        if any(not matches(value) for name, value in row.items() if str(name).lower() == "id"):
+            return False
+        attributes = row.get("attributes", {})
+        if (not isinstance(attributes, dict) or not isinstance(attributes.get("type", obj), str)
+                or attributes.get("type", obj).lower() != obj.lower()):
+            return False
+    return True
 
 
 def parse_assignments(values: str) -> list[tuple[str, str]] | None:
@@ -79,10 +124,12 @@ def read_as_sf(values: str) -> dict | None:
             return None
         if "{" in token and "}" in token:
             try:
-                out[field] = json.loads(value)
+                out[field] = evidence_json.loads(value)
                 continue
-            except ValueError:
+            except json.JSONDecodeError:
                 pass
+            except ValueError:
+                return None
         out[field] = {"true": True, "false": False}.get(value.strip(_JS_TRIM).lower(), value)
     return out
 
@@ -120,6 +167,23 @@ def restore_assignments(selected: dict) -> Restore:
     return out
 
 
+def captures_values(row: dict | None, submitted: dict) -> bool:
+    """Check the fields available for review. An explicit null is still a captured value."""
+    if not isinstance(row, dict):
+        return False
+    values = {key.lower(): value for key, value in row.items()}
+    if len(values) != len(row):
+        return False
+    for key, value in submitted.items():
+        name = key.lower()
+        # A record query returns the lookup ID for a nested relationship assignment.
+        if isinstance(value, dict):
+            name = name[:-3] + "__c" if name.endswith("__r") else name + "id"
+        if name not in values or isinstance(values[name], (dict, list)):
+            return False
+    return True
+
+
 def parse_update_fields(values: str) -> list[str] | None:
     """Retain only explicit field names for a scoped recovery payload."""
     assignments = parse_assignments(values)
@@ -139,21 +203,23 @@ def parse_update_fields(values: str) -> list[str] | None:
 
 def requested_fields(payload: dict, wrapper_command: str | None = None) -> list[str] | None:
     """Prefer structured capture; support the exact legacy wrapper's terminal log format."""
-    if "fields_updated" in payload:
-        fields = payload["fields_updated"]
-        if not isinstance(fields, list) or not fields:
-            return None
-        if not all(isinstance(field, str) and _FIELD.fullmatch(field) for field in fields):
-            return None
-        return list(dict.fromkeys(fields))
+    logged = None
     # Historical data_update.run records raw values between one added outer pair.
     # Extract those bytes, not shell-tokenized prose and never a before/after diff:
     # the latter includes formula, system and automation changes.
     if isinstance(wrapper_command, str) and wrapper_command.startswith("jsc data update -o "):
         prefix, separator, suffix = wrapper_command.partition(" --values '")
         if separator and suffix.endswith("'") and " --record-id " in prefix and " --sobject " in prefix:
-            return parse_update_fields(suffix[:-1])
-    return None
+            logged = parse_update_fields(suffix[:-1])
+    if "fields_updated" not in payload:
+        return logged
+    fields = payload["fields_updated"]
+    if (not isinstance(fields, list) or not fields
+            or not all(isinstance(field, str) and _FIELD.fullmatch(field) for field in fields)):
+        return None
+    if logged and {s.lower() for s in logged} != {s.lower() for s in fields}:
+        return None
+    return list(dict.fromkeys(fields))
 
 
 def selected_before_values(payload: dict, wrapper_command: str | None = None) -> dict | None:

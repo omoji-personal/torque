@@ -11,7 +11,6 @@ from datetime import date
 import getpass
 import json
 import re
-import tempfile
 from pathlib import Path
 from uuid import uuid4
 
@@ -48,8 +47,7 @@ def ensure_private_rule(root: Path) -> None:
     ignore = ws._inside(root, root / ".gitignore")
     if not ignore.exists():
         return
-    text = ignore.read_text(encoding="utf-8")
-    lines = [line.strip() for line in text.splitlines()]
+    lines = ws._ignore_rules(ignore)
     if "*" in lines or PRIVATE_RULE in lines:
         return
     ws._append_ignore(ignore, [PRIVATE_RULE])
@@ -58,20 +56,18 @@ def ensure_private_rule(root: Path) -> None:
 def add_initiative(workspace: str | Path, name: str, owner: str | None = None) -> Path:
     root, _ = ws.load_workspace(workspace)
     ws.require_writable(root)
-    slug = ws.slug_for(name)
+    slug = ws.new_slug(name)
     if owner is not None and (not owner.strip() or any(c in owner for c in "\r\n\0")):
         raise ws.WorkspaceError("owner must be nonempty and on one line")
-    ensure_private_rule(root)
     with ws._client_creation_lock(root):
+        ws.require_writable(root)
+        ensure_private_rule(root)
         parent = ws._inside(root, root / "initiatives")
         parent.mkdir(mode=0o700, exist_ok=True)
         folder = ws._inside(root, parent / slug)
         if folder.exists():
             raise ws.WorkspaceError(f"initiative slug already exists: {slug}; no existing data was replaced")
-        staging = ws._inside(root, root / ".torque" / "client-staging")
-        staging.mkdir(mode=0o700, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=slug + "-", dir=staging) as temporary:
-            pending = Path(temporary)
+        with ws._registration_stage(root, slug) as pending:
             for directory in ("sessions", "changes", "artifacts", "context", "config", "state"):
                 (pending / directory).mkdir(mode=0o700)
             now = ws._now()
@@ -100,18 +96,35 @@ def load_initiative(workspace: str | Path, name: str) -> tuple[Path, dict, dict]
                + ", or create this one with "
                + ws.command_text(["torque", "initiative", "add", name.strip(), "--workspace", str(root)]) + ".")
     binding = ws._read_json(ws._inside(root, folder / "binding.json"), missing)
-    state = ws._read_json(ws._inside(root, folder / "state" / "engagement.json"))
     if (binding.get("schema") != "torque.binding/1" or binding.get("kind") != "initiative"
+            or not isinstance(binding.get("id"), str) or not binding["id"].strip()
             or binding.get("slug") != slug or not isinstance(binding.get("repositories"), list)):
         raise ws.WorkspaceError(f"invalid initiative binding: {folder / 'binding.json'}")
-    if (state.get("schema") != "torque.engagement/1" or state.get("state") not in LIFECYCLE
-            or not isinstance(state.get("name"), str) or not state["name"].strip()
-            or not isinstance(state.get("history"), list)):
-        raise ws.WorkspaceError(f"invalid initiative state: {folder / 'state' / 'engagement.json'}")
+    state = _read_state(folder)
+    ws._check_spelling(name, state["name"])
     config = {"kind": "initiative", "slug": slug, "name": state["name"], "id": binding.get("id"),
               "owner": state.get("owner"), "state": state["state"], "history": state["history"],
               "repositories": binding["repositories"], "created_at": state.get("created_at")}
     return folder, firm, config
+
+
+def _read_state(folder: Path) -> dict:
+    path = ws._inside(folder, folder / "state" / "engagement.json")
+    state = ws._read_json(path)
+    history = state.get("history")
+    owner = state.get("owner")
+    if (state.get("schema") != "torque.engagement/1"
+            or not isinstance(state.get("name"), str) or not state["name"].strip()
+            or ws.slug_for(state["name"]) != folder.name
+            or (owner is not None and not isinstance(owner, str))
+            or not ws._session_timestamp(state.get("created_at"))
+            or not isinstance(history, list) or not history
+            or any(not isinstance(item, dict) or item.get("state") not in LIFECYCLE
+                   or not ws._session_timestamp(item.get("at")) or not isinstance(item.get("by"), str)
+                   for item in history)
+            or history[-1]["state"] != state.get("state")):
+        raise ws.WorkspaceError(f"invalid initiative state: {path}")
+    return state
 
 
 def list_engagements(workspace: str | Path, kind: str | None = None) -> list[dict]:
@@ -124,11 +137,13 @@ def list_engagements(workspace: str | Path, kind: str | None = None) -> list[dic
                  for c in ws.list_clients(root)]
     if kind in (None, "initiative"):
         parent = ws._inside(root, root / "initiatives")
+        if parent.exists() and not parent.is_dir():
+            raise ws.WorkspaceError("initiatives is not a directory")
         if parent.is_dir():
             for child in sorted(parent.iterdir()):
                 ws._inside(root, child)
-                if child.is_dir() and (child / "binding.json").exists():
-                    config = load_initiative(root, child.name)[2]
+                if child.is_dir() and ws._inside(root, child / "binding.json").exists():
+                    config = load_initiative(root, ws._registered_slug(child))[2]
                     rows.append({"kind": "initiative", "slug": config["slug"], "name": config["name"],
                                  "state": config["state"], "owner": config["owner"]})
     return rows
@@ -156,7 +171,7 @@ def set_state(workspace: str | Path, name: str, state: str, *, reason: str | Non
     with ws._client_creation_lock(folder.parent.parent):
         ws.require_writable(folder.parent.parent)
         path = ws._inside(folder, folder / "state" / "engagement.json")
-        record = ws._read_json(path)
+        record = _read_state(folder)
         entry = {"state": state, "at": ws._now(), "by": _actor()}
         for key, value in (("reason", reason), ("review_date", review_date), ("outcome", outcome)):
             if value:

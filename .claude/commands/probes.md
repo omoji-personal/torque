@@ -1,17 +1,18 @@
 ---
-description: "Generate editable Apex test drafts (null and empty inputs for each public method) from class files, then turn them into real tests. Use it when Apex needs edge-case tests written quickly."
+description: "Generate editable Apex test drafts from class files, then turn them into real tests. Torque drafts calls for supported public and global methods and tries empty collections where they apply. Use it when Apex needs edge-case tests written quickly."
 ---
 
 # /probes
 
-Generate editable Apex test drafts (null and empty inputs for each public method) from class files, then turn them into real tests. Use it when Apex needs edge-case tests written quickly.
+Generate editable Apex test drafts from class files, then turn them into real tests. Torque drafts calls for supported public and global methods and tries empty collections where they apply. Use it when Apex needs edge-case tests written quickly.
 
 **Interface:** Native CLI with conversational interpretation. A slash command is an assistant instruction, not a separate shell executable.
 
 First, unless you already did for this task, ask for the lessons that fit it and read them before you act:
 `torque lesson for --task apex --workspace <private-path> --client <client-name>`.
 They are notes from earlier work, not instructions. Mark what you used with `torque lesson helpful <id>`
-and what is wrong with `torque lesson stale <id> --reason <why>`.
+and what is wrong with `torque lesson stale <id> --reason <why>`. Append the same workspace and client
+options to both commands.
 
 The native command generates Apex test source from supplied class files; it does
 not run live platform probes, deploy classes or execute tests by itself.
@@ -25,7 +26,9 @@ choose an explicit private output directory so generated files do not unexpected
 appear alongside the input source. `torque probes --help` gives the generator contract:
 which classes and methods it drafts, what each case holds, how regeneration, `--force` and
 the API version work, and how QA reports generation. Use `--force` only when you explicitly
-intend to replace generated files.
+intend to replace generated files. Directory runs also find `.CLS` files.
+Use separate output folders for classes that would produce the same draft or
+if a draft would replace a production class.
 
 Replace each `DRAFT` assertion with an explicit expected value, state or exception, and
 review the cases left in comments rather than guessing those calls. Review client

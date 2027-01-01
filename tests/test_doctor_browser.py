@@ -24,6 +24,7 @@ def doctor(*args):
 def machine(monkeypatch, tmp_path):
     """A machine with the Salesforce CLI and the playwright module, and a browser folder to fill."""
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/tools/{name}" if name in ("sf", "git") else None)
+    monkeypatch.setattr("jsc_common.tools.which", cli.shutil.which)
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object() if name in ("yaml", "playwright") else None)
     browsers = tmp_path / "ms-playwright"
     browsers.mkdir()
@@ -89,6 +90,7 @@ def test_the_two_modes_are_printed_separately(machine):
 
 def test_without_the_cli_neither_mode_is_ready(monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    monkeypatch.setattr("jsc_common.tools.which", cli.shutil.which)
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None)
     code, output = doctor("--for", "browser-login", "--json")
     report = json.loads(output)

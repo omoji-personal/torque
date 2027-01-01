@@ -12,9 +12,11 @@ Keep raw responses, snapshots, IDs, and client configuration outside this reposi
    permission set granting only that object's CRUD and the field's read/edit access.
    Verify those exact component names are absent before deploying.
 2. Validate with `torque deploy --workspace PRIVATE --client TEST --target-org ALIAS
-   --source-dir PATH --dry-run`. Capture the exact deployment ID from its snapshot. Run the MetaAPI
-   QA surface with that ID and an explicit manifest. Confirm `checkOnly=true`,
-   terminal success, and that validation created no object.
+   --source-dir PATH --dry-run`. Capture the exact deployment ID from its snapshot.
+   For the MetaAPI check, give `torque qa run` that ID with `--deploy-job-id` and repeat
+   `--deploy-component TYPE:FULL_NAME` for each expected component. If you prepared a
+   `package.xml` with those exact members, use `--deploy-manifest package.xml` instead
+   of listing them. Confirm `checkOnly=true`, terminal success, and that validation created no object.
 3. Deploy the same artifacts. Verify the separate job ID, `checkOnly=false`,
    expected component identities, and live metadata. A temporary client QA router
    may select only MetaAPI; label the resulting coverage as metadata-only.
@@ -24,9 +26,10 @@ Keep raw responses, snapshots, IDs, and client configuration outside this reposi
    recovery, then verify that the original label is restored.
 5. Observe field permissions and assignments for the actual intended user.
    Assign the new narrow permission set if needed, then query the exact
-   PermissionSetAssignment by user ID and permission-set name. Current Salesforce
-   CLI assignment output may contain names without assignment IDs; Torque reports
-   that capture gap. Do not repeat a successful assignment because IDs are missing.
+   PermissionSetAssignment by user ID and permission-set name. If the CLI returns
+   only names, Torque can still identify new IDs by comparing queries before and after
+   assignment. Check for an incomplete capture warning. Never repeat a successful
+   assignment just because IDs are missing.
 6. Create a synthetic row, update its text value, then make a separate later edit
    to its Name. Recover the value update. Verify the original value is restored
    and the later Name remains. Read-only/system fields may be present in the
@@ -61,12 +64,18 @@ torque recover run SNAPSHOT --org ALIAS --workspace PRIVATE --client TEST \
 - Preserve underlying command success separately from evidence capture. A create
   may have succeeded even when its snapshot is partial. Missing evidence is not
   an instruction to repeat a mutation.
+- Undo of a created record deletes that record. It first compares the record with the
+  copy read just after creation, and stops with its Id if the record changed or cannot
+  be compared. Review the record before using `--force`: it deletes the record together
+  with any later edits. Even with `--force`, missing fields needed for comparison
+  or another change between the last two reads stop the deletion.
 - Advisory field/FLS/assignment observations do not prove non-admin browser access,
   automation, or human acceptance. QA process exit alone is not proof of all
   surfaces passing. Inspect the report and its declared scope.
-- Record recovery does not undo automation. A later edit of the same field stops
-  it (exit 50, `--force` overwrites the newer value). Null and single-quote-containing before-values have documented recovery
-  limits. Permission-assignment automatic undo is not implemented.
+- Record recovery does not undo automation. For an update, Torque checks the fields it
+  will restore. A value different from both the saved result and the original value
+  stops recovery (exit 50). `--force` can overwrite that later edit. Nulls and text
+  containing single quotes have recovery limits. Assignment recovery is manual.
 
 ## Next representative scenario
 

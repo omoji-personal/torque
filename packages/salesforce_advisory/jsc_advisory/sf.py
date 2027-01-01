@@ -27,6 +27,9 @@ class AdvisorySafetyError(RuntimeError):
 class Unknown(RuntimeError):
     """A Salesforce fact could not be established; it is never an empty result."""
 
+    code = ""
+    unsupported_object = ""
+
 
 _API_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 def require_api_name(value: str, label: str = "API name") -> str:
@@ -92,7 +95,7 @@ class SfClient:
         if not (query_shape or describe_shape):
             raise AdvisorySafetyError(
                 "jsc-advisory may only execute its fixed `sf data query` and "
-                f"`sf sobject describe` JSON argv shapes; refused: sf {' '.join(args)}"
+                "`sf sobject describe` JSON argv shapes"
             )
 
     def run(self, args: Sequence[str], timeout: int = 120) -> dict:
@@ -101,19 +104,35 @@ class SfClient:
         self.invocations.append(Invocation(argv=argv, timeout=timeout))
         try:
             proc = run_tool(argv, capture_output=True, text=True, timeout=timeout)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            raise Unknown(f"{type(exc).__name__}: {str(exc)[:140]}") from exc
+        except (subprocess.TimeoutExpired, OSError, UnicodeError) as exc:
+            raise Unknown(f"Salesforce CLI failed ({type(exc).__name__})") from None
         try:
             payload = json.loads(proc.stdout)
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise Unknown(first_reason(proc.stderr, proc.stdout)) from exc
+        except (ValueError, TypeError, RecursionError):
+            raise Unknown("Salesforce CLI returned unreadable JSON") from None
         if not isinstance(payload, dict):
             raise Unknown("Salesforce returned a non-object JSON envelope")
-        if proc.returncode != 0 or payload.get("status") not in (0, None):
-            raise Unknown(
-                f"{payload.get('name', 'query failed')}: "
-                f"{str(payload.get('message') or first_reason(proc.stderr, proc.stdout))[:180]}"
-            )
+        if proc.returncode != 0 or ("status" in payload and (
+                type(payload["status"]) is not int or payload["status"] != 0)):
+            # CLI messages can contain query literals, whole rows or login details.
+            name = payload.get("name")
+            if name in ("INVALID_TYPE_FOR_OPERATION", "EXTERNAL_OBJECT_UNSUPPORTED_EXCEPTION",
+                        "INSUFFICIENT_ACCESS", "INVALID_FIELD", "MALFORMED_QUERY",
+                        "REQUEST_LIMIT_EXCEEDED", "INVALID_TYPE", "INVALID_SESSION_ID"):
+                # A quoted query can contain the same words. Keep the object from
+                # a direct answer for comparison only, never in the diagnostic.
+                message = payload.get("message")
+                match = None
+                if name in ("INVALID_TYPE", "INVALID_TYPE_FOR_OPERATION") and isinstance(message, str):
+                    match = re.match(r"entity type (['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1 does not support query\b", message)
+                reason = ": does not support query" if match else ""
+                error = Unknown(f"Salesforce CLI failed ({name}){reason}")
+                error.code = name
+                error.unsupported_object = match[2] if match else ""
+                raise error
+            if name == "NoOrgFound":
+                raise Unknown("No authorization information found for the selected org")
+            raise Unknown(f"Salesforce CLI query or describe failed (exit {proc.returncode})")
         if "result" not in payload:
             raise Unknown("Salesforce returned success without a result")
         return payload["result"]
@@ -137,24 +156,35 @@ class SfClient:
         )
         if not isinstance(result, dict):
             raise Unknown("Salesforce describe result was not an object")
+        name = result.get("name", sobject)
+        if not isinstance(name, str) or name.casefold() != sobject.casefold():
+            raise Unknown("Salesforce describe result did not match the requested object")
         return result
 
 
+def _check_page(result: dict) -> None:
+    if not isinstance(result, dict):
+        raise Unknown("Salesforce query result was not an object")
+    if result.get("done", True) is not True or result.get("nextRecordsUrl"):
+        raise Unknown("Salesforce query returned only part of the result")
+
+
 def records(result: dict) -> list[dict]:
+    _check_page(result)
     rows = result.get("records")
     if not isinstance(rows, list):
         raise Unknown("Salesforce query result omitted its records list")
-    if result.get("done", True) is not True or result.get("nextRecordsUrl"):
-        raise Unknown("Salesforce query returned only part of the result")
     if "totalSize" in result and total_size(result) != len(rows):
         raise Unknown("Salesforce query count differs from the records returned")
-    if any(not isinstance(row, dict) for row in rows):
+    if rows and not any(isinstance(row, dict) for row in rows):
         raise Unknown("Salesforce query returned an unreadable record")
-    return rows
+    # Keep the positions of bad rows so each caller can name the missing evidence.
+    return [row if isinstance(row, dict) else {} for row in rows]
 
 
 def total_size(result: dict) -> int:
+    _check_page(result)
     value = result.get("totalSize")
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise Unknown("Salesforce query result omitted its numeric totalSize")
+    if type(value) is not int or value < 0:
+        raise Unknown("Salesforce query result omitted a nonnegative integer totalSize")
     return value

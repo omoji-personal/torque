@@ -262,3 +262,52 @@ def test_demo_ships_breadth_scenarios(tmp_path, offline):
         text = (folder / "input.md").read_text(encoding="utf-8")
         assert "SYNTHETIC" in text
     assert sorted(Path(p).name for p in result["examples"]) == sorted(SCENARIOS)
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_demo_leaves_a_file_saved_in_the_destination_during_setup_alone(tmp_path, monkeypatch, offline, fail):
+    target = tmp_path / "practice"
+    evidence = demo._evidence
+
+    def second_window(client):
+        target.mkdir(exist_ok=True)
+        (target / "acme.md").write_text("Acme", encoding="utf-8")
+        if fail:
+            raise ws.WorkspaceError("interrupted")
+        return evidence(client)
+
+    monkeypatch.setattr(demo, "_evidence", second_window)
+    with pytest.raises(ws.WorkspaceError):
+        demo.create_demo(target)
+    assert (target / "acme.md").read_text(encoding="utf-8") == "Acme"
+    assert list(target.iterdir()) == [target / "acme.md"]
+
+
+def test_demo_reports_the_final_locations_even_for_older_readers(tmp_path, offline):
+    target = (tmp_path / "acme demo").resolve()
+    result = demo.create_demo(target)
+    assert result["workspace"] == str(target)
+    for path in [*(result[key] for key in ("client_root", "start_here", "project", "evidence", "handoff")),
+                 *result["examples"]]:
+        assert Path(path).exists() and target in Path(path).parents
+    records = [json.loads(p.read_text(encoding="utf-8"))
+               for p in (Path(result["client_root"]) / "sessions").glob("*.json")]
+    assert [r["evidence"]["path"] for r in records if r["evidence"]] == [result["evidence"]]
+
+
+def test_demo_does_not_remove_or_publish_a_replacement_staging_folder(tmp_path, monkeypatch, offline):
+    replaced = []
+
+    def interrupted(root, *args):
+        root.rename(tmp_path / "moved")
+        root.mkdir()
+        note = root / "acme.md"
+        note.write_text("Acme", encoding="utf-8")
+        replaced.append(note)
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(ws, "init_workspace", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        demo.create_demo(tmp_path / "practice")
+    assert replaced[0].read_text(encoding="utf-8") == "Acme"
+    assert not (tmp_path / "practice").exists()

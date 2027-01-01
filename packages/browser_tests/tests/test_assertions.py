@@ -33,6 +33,7 @@ def test_soql_assert_fail_on_no_rows():
 
 def test_vision_dispositions():
     import os
+    from unittest.mock import patch
     from jsc_browser_tests.assertions.vision_checks import vision_step, disposition_for
     assert vision_step("v", "GEMINI_UNAVAILABLE").status == "SKIP"
     assert vision_step("v", "MODELS_EXHAUSTED").status == "SKIP"
@@ -42,13 +43,12 @@ def test_vision_dispositions():
     assert vision_step("v", "WARN").status == "WARN"
     assert vision_step("v", "OK").status == "PASS"
     assert vision_step("v", "SOMETHING_UNEXPECTED").status == "WARN"   # unknown → flag, never silently pass
-    os.environ.pop("JSC_VISION_PROD_OK", None)
-    assert disposition_for("PRODUCTION-BLOCKED") == "SKIP"
-    os.environ["JSC_VISION_PROD_OK"] = "1"
-    try:
-        assert disposition_for("PRODUCTION-BLOCKED") == "PASS"
-    finally:
+    # A blocked picture was never looked at. Allowing production pictures does not turn it into a pass.
+    with patch.dict(os.environ):
         os.environ.pop("JSC_VISION_PROD_OK", None)
+        assert disposition_for("PRODUCTION-BLOCKED") == "SKIP"
+        os.environ["JSC_VISION_PROD_OK"] = "1"
+        assert disposition_for("PRODUCTION-BLOCKED") == "SKIP"
     # side_effects carries the raw vision status for evidence
     assert vision_step("v", "OK").side_effects["vision_status"] == "OK"
 

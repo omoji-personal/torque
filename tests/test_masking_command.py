@@ -158,6 +158,33 @@ def test_without_the_models_it_refuses_and_names_the_next_step(desk, monkeypatch
 
 # ---------------------------------------------------------------- restore
 
+@pytest.mark.parametrize("earlier", [False, True])
+def test_placeholder_with_extra_digits_respects_saved_run(desk, earlier):
+    run = desk.copy(desk.file("note.txt", NOTE))["run"]
+    if earlier:
+        path = desk.folder / "masked" / run / "private" / "replacements.json"
+        path.write_text(json.dumps({"schema": "torque.mask/1", "run": run, "documents": [],
+                                    "replacements": {"PERSON_001": NAME}}), encoding="utf-8")
+    answer = desk.file("answer.txt", "PERSON_00125 and PERSON_001")
+    code, out, err = desk.run("restore", answer, "--run", run, "--json")
+    assert code == 0, err
+    result = json.loads(out)
+    assert result["unknown_placeholders"] == (0 if earlier else 1)
+    expected = NAME + "25" if earlier else "PERSON_00125"
+    assert Path(result["restored"]).read_text(encoding="utf-8") == expected + " and " + NAME
+
+
+def test_restore_reads_an_earlier_replacements_file_with_utf8_signature(desk):
+    run_id = desk.copy(desk.file("acme.txt", NOTE))["run"]
+    path = desk.folder / "masked" / run_id / "private" / "replacements.json"
+    earlier = {"schema": "torque.mask/1", "run": run_id, "replacements": {"PERSON_001": "Acmé"}}
+    path.write_bytes((json.dumps(earlier, ensure_ascii=False) + "\r\n").encode("utf-8-sig"))
+    answer = desk.file("beta.txt", "PERSON_001", encoding="utf-8-sig")
+    code, out, err = desk.run("restore", answer, "--run", run_id, "--json")
+    assert code == 0, err
+    assert Path(json.loads(out)["restored"]).read_text(encoding="utf-8") == "Acmé"
+
+
 def test_an_answer_gets_its_values_back_in_a_private_file(desk):
     run = desk.copy(desk.file("note.txt", NOTE))["run"]
     answer = desk.file("answer.txt", "Dear PERSON_001, we wrote to EMAIL_001 and PERSON_009.")
@@ -221,6 +248,33 @@ def test_setup_loads_a_fixed_version_checks_it_and_loads_it_once(shelf, capsys):
     assert run(capsys, "setup", "--yes")[0] == 0 and len(asked) == 2
     assert run(capsys, "status")[0] == 0
     assert [name for name, _ in models.detectors()] == ["tiny"]
+
+
+@pytest.mark.parametrize("limit", ["length", "sharing"])
+def test_model_setup_in_a_deep_windows_home(shelf, monkeypatch, limit):
+    content, asked, folder = shelf
+    create, replace = os.open, os.replace
+    blocked = []
+
+    def short_path(name, flags, *args, **kwargs):
+        if limit == "length" and flags & os.O_CREAT and 230 + ws.windows_length(Path(name).name) >= 260:
+            raise OSError("path too long")
+        return create(name, flags, *args, **kwargs)
+
+    def busy(source, target):
+        if limit == "sharing" and not blocked:
+            blocked.append(target)
+            error = PermissionError("sharing violation")
+            error.winerror = 32
+            raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "open", short_path)
+    monkeypatch.setattr(os, "replace", busy)
+    models.download(lambda _: None)
+    assert len(asked) == len(content)
+    assert not list(folder.rglob("*.part"))
+    assert all((folder / "tiny" / name).read_bytes() == data for name, data in content.items())
 
 
 def test_a_download_with_other_content_is_thrown_away(shelf, capsys):
@@ -287,3 +341,112 @@ def test_torque_without_the_extra_loads_none_of_its_packages():
             "print([m for m in ('torch','gliner','gliner2','onnxruntime','transformers','torque.masking.models') "
             "if m in sys.modules])")
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("action", ["copy", "restore"])
+@pytest.mark.parametrize("link", [False, True])
+def test_mask_input_cannot_come_from_another_client(desk, action, link, tmp_path):
+    other = ws.add_client(desk.folder.parent.parent, "Beta")
+    source = other / "beta-private.txt"
+    source.write_text("PERSON_001", encoding="utf-8")
+    if link:
+        try:
+            (tmp_path / "alias").symlink_to(source)
+        except (OSError, NotImplementedError):
+            pytest.skip("file links unavailable")
+        source = tmp_path / "alias"
+    args = []
+    if action == "restore":
+        run_id = desk.copy(desk.file("note.txt", NOTE))["run"]
+        args = ["--run", run_id]
+    code, out, err = desk.run(action, str(source), *args)
+    assert code == 2 and "different client" in err
+    assert "beta-private" not in out + err
+    if action == "copy":
+        assert not (desk.folder / "masked").exists()
+    else:
+        assert not list((desk.folder / "masked").rglob("restored-*"))
+
+
+@pytest.mark.parametrize("damage", ["run", "schema", "type", "empty", "link"])
+def test_restore_requires_the_runs_own_intact_list(desk, damage, tmp_path):
+    run_id = desk.copy(desk.file("note.txt", NOTE))["run"]
+    private = desk.folder / "masked" / run_id / "private"
+    path = private / "replacements.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if damage == "link":
+        saved = path.rename(tmp_path / "replacements.json")
+        try:
+            path.symlink_to(saved)
+        except (OSError, NotImplementedError):
+            pytest.skip("file links unavailable")
+    else:
+        if damage in {"run", "schema"}:
+            record[damage] = "other"
+        else:
+            record["replacements"]["PERSON_001"] = None if damage == "type" else ""
+        path.write_text(json.dumps(record), encoding="utf-8")
+    code, out, err = desk.run("restore", desk.file("answer.txt", "PERSON_001"), "--run", run_id)
+    assert code == 2 and err and NAME not in out + err
+    assert not list(private.glob("restored-*"))
+
+
+def test_mask_does_not_treat_a_damaged_word_list_as_no_words(desk):
+    folder = desk.folder / "masked"
+    (folder / "words.txt").mkdir(parents=True)
+    code, out, err = desk.run("copy", desk.file("note.txt", "Acme"))
+    assert code == 2 and "words.txt" in err
+    assert not list(folder.glob("*/document-*.txt"))
+
+
+@pytest.mark.parametrize("which", ["answer", "list"])
+def test_restore_does_not_open_a_pipe(desk, which, monkeypatch):
+    run_id = desk.copy(desk.file("note.txt", NOTE))["run"]
+    answer = Path(desk.file("answer.txt", "PERSON_001"))
+    files = {"list": desk.folder / "masked" / run_id / "private" / "replacements.json", "answer": answer}
+    original = Path.stat
+
+    def stat_with_pipe(path, *args, **kwargs):
+        result = original(path, *args, **kwargs)
+        if path == files[which]:
+            return os.stat_result((stat.S_IFIFO, *result[1:]))
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_with_pipe)
+    code, _, err = desk.run("restore", str(answer), "--run", run_id)
+    assert code == 2 and err
+
+
+def test_interleaved_setups_keep_the_file_each_one_checked(shelf, capsys, monkeypatch):
+    _, _, folder = shelf
+    open_fake = models._open
+    second = []
+
+    def during_read(url, timeout):
+        response = open_fake(url, timeout)
+        read = response.read
+
+        def read_block(size):
+            if not second:
+                second.append(True)
+                models.download(lambda message: None)
+            return read(size)
+
+        response.read = read_block
+        return response
+
+    monkeypatch.setattr(models, "_open", during_read)
+    assert run(capsys, "setup", "--yes")[0] == 0
+    assert second and run(capsys, "status")[0] == 0
+    assert not list(folder.rglob("*.part"))
+
+
+def test_restore_never_chooses_between_duplicate_mappings(desk):
+    run_id = desk.copy(desk.file("note.txt", NOTE))["run"]
+    private = desk.folder / "masked" / run_id / "private"
+    path = private / "replacements.json"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('"PERSON_001":', '"PERSON_001":"Beta", "PERSON_001":'), encoding="utf-8")
+    code, out, err = desk.run("restore", desk.file("answer.txt", "PERSON_001"), "--run", run_id)
+    assert code == 2 and "Beta" not in out + err and NAME not in out + err
+    assert not list(private.glob("restored-*"))

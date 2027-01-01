@@ -12,11 +12,10 @@ Closes plan-v5 Closure 7 (16 operation_types backed by 8 distinct payload shapes
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
-from . import bundle
+from . import bundle, evidence_json
 
 
 SCHEMA_VERSION = 4
@@ -131,6 +130,8 @@ def validate_envelope(manifest: dict) -> None:
     for k in required:
         if k not in manifest:
             raise ManifestValidationError(f"missing required envelope key: {k}")
+    if not isinstance(manifest["snapshot_id"], str) or not manifest["snapshot_id"].strip():
+        raise ManifestValidationError("missing snapshot ID")
     if manifest["operation_type"] not in VALID_OPERATION_TYPES:
         raise ManifestValidationError(f"unsupported operation_type: {manifest['operation_type']}")
     status = manifest.get("snapshot_status")
@@ -143,6 +144,9 @@ def validate_envelope(manifest: dict) -> None:
     for key in ("payload", "phases", "revert_capabilities", "revert", "post_deploy_polling"):
         if key in manifest and not isinstance(manifest[key], dict):
             raise ManifestValidationError(f"expected a snapshot object for {key}")
+    for phase in ("pre_snapshot", "underlying_command", "post_finalize"):
+        if phase in manifest["phases"] and not isinstance(manifest["phases"][phase], dict):
+            raise ManifestValidationError(f"expected a phase object for {phase}")
 
 
 def save(snapshot_dir: Path, manifest: dict) -> Path:
@@ -156,7 +160,9 @@ def save(snapshot_dir: Path, manifest: dict) -> Path:
 def load(snapshot_dir: Path) -> dict:
     """Load manifest from <snapshot_dir>/manifest.json. Validates schema."""
     path = snapshot_dir / "manifest.json"
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if any(bundle.is_link(part) for part in (snapshot_dir.parent, snapshot_dir, path)):
+        raise ManifestValidationError("Snapshot manifest or directory is linked outside the snapshot path")
+    manifest = evidence_json.loads(path.read_text(encoding="utf-8-sig"))
     validate_envelope(manifest)
     return manifest
 
@@ -171,7 +177,8 @@ def _load_for_org(snapshot_dir: Path, org_id_short: str) -> dict:
 def load_by_id(org_id_short: str, alias: str, snapshot_id: str) -> tuple[Path, dict]:
     """Locate and load a snapshot by id, under any alias the org has had. Returns (snapshot_dir, manifest)."""
     short_hash = snapshot_id[:8]
-    candidates = sorted((d for org_d in bundle.org_dirs(org_id_short) for d in org_d.glob(f"*-{short_hash}")),
+    candidates = sorted((d for org_d in bundle.org_dirs(org_id_short) for d in org_d.iterdir()
+                         if d.name.endswith("-" + short_hash)),
                         key=lambda d: d.name, reverse=True)
     if not candidates:
         raise FileNotFoundError(f"no snapshot found for id {snapshot_id} (short_hash={short_hash}) for org "
@@ -186,13 +193,16 @@ def load_by_id(org_id_short: str, alias: str, snapshot_id: str) -> tuple[Path, d
         if isinstance(damaged, OSError) and not isinstance(damaged, FileNotFoundError):
             raise ManifestValidationError(f"cannot read snapshot manifest: {damaged}") from damaged
         raise damaged
-    match = next((pair for pair in found if pair[1]["snapshot_id"] == snapshot_id), None)
-    if match is None:
+    matches = [pair for pair in found if pair[1]["snapshot_id"] == snapshot_id]
+    if len(matches) > 1:
+        raise ManifestValidationError("Ambiguous snapshot ID. More than one saved copy matches.")
+    if not matches:
         raise ValueError(f"snapshot_id mismatch: dir contains {found[0][1]['snapshot_id']}, expected {snapshot_id}")
-    return match
+    return matches[0]
 
 
-def list_snapshots(org_id_short: str, alias: str, limit: int = 50) -> list[tuple[Path, dict]]:
+def list_snapshots(org_id_short: str, alias: str, limit: int = 50, *,
+                   unreadable: list[Path] | None = None) -> list[tuple[Path, dict]]:
     """List recent snapshots for an org, under any alias it has had. Returns [(dir, manifest), ...] newest first."""
     if limit <= 0:
         return []
@@ -205,9 +215,12 @@ def list_snapshots(org_id_short: str, alias: str, limit: int = 50) -> list[tuple
         if d.name.startswith("."):
             continue
         try:
-            manifest = _load_for_org(d, org_id_short)
-            out.append((d, manifest))
+            manifest = load(d)
+            if manifest["org"]["org_id_18"][:15] == org_id_short[:15]:
+                out.append((d, manifest))
         except (OSError, ValueError):
+            if unreadable is not None:
+                unreadable.append(d)
             continue
         if len(out) >= limit:
             break
@@ -225,7 +238,8 @@ def get_sf_cli_version() -> str:
     try:
         r = tool_launch.run(["sf", "--version"], capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=5)
         if r.returncode == 0:
-            return r.stdout.strip().split()[0] if r.stdout else ""
-    except (FileNotFoundError, subprocess.TimeoutExpired, UnicodeError):
+            parts = (r.stdout or "").split()
+            return parts[0] if parts else ""
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         pass
     return ""

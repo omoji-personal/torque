@@ -58,3 +58,57 @@ def test_doctor_uses_the_consent_it_read(tmp_path, monkeypatch):
     report = doctor_connected.report(root, "Acme", probe=lambda event: (2, ""))
     assert report["client"]["consent"] == original["status"]
     assert len(reads) == 1
+
+
+def test_approval_summary_counts_one_read_of_each_log(tmp_path, monkeypatch):
+    from torque import workspace as ws
+    root = ws.init_workspace(tmp_path / "firm", "Acme")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    ws.add_client(root, "Acme")
+    ws.add_client(root, "Beta")
+    seen = []
+
+    def changing(workspace, slug):
+        seen.append(slug)
+        return [{"kind": "approval_grant", "approver_kind": "ai" if seen.count(slug) == 1 else "human"},
+                {"kind": "approval_grant"}, {"kind": "approval_deny", "approver_kind": "ai"}]
+
+    monkeypatch.setattr(approval, "approval_log", changing)
+    report = doctor_connected.report(root, None, probe=lambda event: (2, ""))
+    assert report["approvals_by_kind"] == {"human": 0, "ai": 2, "unrecorded": 2}
+    assert sum(r["grants"] for r in report["approval_history"]["identities"] if r["kind"] == "ai") == 2
+    assert seen == ["acme", "beta"]
+
+
+def test_renamed_client_cannot_double_the_doctor_totals(tmp_path, monkeypatch):
+    import pytest
+    from torque import workspace as ws
+    root = ws.init_workspace(tmp_path / "firm", "Acme")
+    ws.add_client(root, "Acme")
+    folder = root / "clients/Acme!"
+    folder.mkdir()
+    (folder / "client.json").write_bytes((root / "clients/acme/client.json").read_bytes())
+    monkeypatch.setattr(approval, "approval_log", lambda *a: [{"kind": "approval_grant", "approver_kind": "ai"}])
+    for count in (doctor_connected.approvals_by_kind, doctor_connected.approval_history):
+        with pytest.raises(ws.WorkspaceError, match="folder"):
+            count(root)
+
+
+def test_unreadable_settings_layer_is_reported(tmp_path, monkeypatch):
+    from torque import workspace as ws
+    root = ws.init_workspace(tmp_path / "firm", "Acme")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    local = root / ".claude/settings.local.json"
+    for text in ("[", "null", '{"permissions": true}', '{"permissions": {}, "permissions": {}}'):
+        local.write_text(text, encoding="utf-8")
+        result = doctor_connected.report(root, None, probe=lambda event: (2, ""))
+        assert any("settings.local.json" in p for p in result["problems"])
+
+
+def test_sidecar_with_no_digest_cannot_match_unreadable_settings(tmp_path):
+    issues = doctor_connected._sidecar_problems(tmp_path, {}, "interactive", {}, "fix")
+    assert any("settings_sha256" in msg for msg in issues)

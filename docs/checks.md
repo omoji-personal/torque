@@ -1,6 +1,7 @@
 # Checks: before and after a deploy
 
-Three commands, read-only:
+These three commands leave org data and source files unchanged. When `check metadata`
+displays lessons, it can record `shown` events in the selected workspace.
 
 | Command | Reads | Calls an org |
 |---|---|---|
@@ -14,14 +15,25 @@ Three commands, read-only:
 sf project deploy start --source-dir force-app --target-org ALIAS --dry-run --json > dry-run.json
 torque check result dry-run.json                       # did the validation pass, and why not
 torque check metadata force-app --changed-from dry-run.json
-# fix, validate again, then deploy and confirm:
+```
+
+Review the validation and findings. Exit 0 from `check result` means the file was read.
+Check for `reported_success` and `check_only: true` with `torque check result dry-run.json --counts-only`.
+Fix issues and validate again. Deploy only after confirming the target and scope.
+
+```sh
 sf project deploy start --source-dir force-app --target-org ALIAS --json > deploy.json
 torque check result deploy.json --counts-only
+```
+
+Check for `reported_success` and `check_only: false` before comparing. The comparison
+also accepts validation files.
+
+```sh
 torque check deployed --target-org ALIAS --changed-from deploy.json
 ```
 
-Save JSON directly. A pipe can hide failure. Before comparing, check for `reported_success`
-and `check_only: false`. The comparison also accepts validation files.
+Save JSON directly. A pipe can hide failure.
 
 ## `torque check metadata`
 
@@ -30,8 +42,12 @@ A static check of Salesforce source format (`*.field-meta.xml`, `*.object-meta.x
 `*.recordType-meta.xml`, `*.customPermission-meta.xml`, `*.profile-meta.xml`, `*.flexipage-meta.xml`,
 `*.layout-meta.xml`, custom metadata records, settings and credential files, `*.cls`, `*.trigger`) and of
 Metadata API format where it is cheap (`objects/X.object` with its fields, validation rules and record
-types, `flows/X.flow`, `permissionsets/X.permissionset`, ...). Standard library only; no org, no network.
-A file that is not well-formed XML is one `file.unreadable` finding, never a crash.
+types, `flows/X.flow`, `permissionsets/X.permissionset`, ...). The check runs locally. It uses
+PyYAML for `torque-check.yml` and can run Code Analyzer. Malformed XML in a component it
+reads gives `file.unreadable`. This includes an unreadable Apex companion such as
+`Acme.cls-meta.xml`. Empty or invalid UTF-8 Apex source and a companion with the
+wrong type or no valid API version also give `file.unreadable`. A missing companion
+still leaves status and API version unchecked.
 
 ```
 torque check metadata [PATH ...] [--changed-from RESULT.json | --baseline DIR | --only Type:Name ...]
@@ -42,17 +58,20 @@ torque check metadata [PATH ...] [--changed-from RESULT.json | --baseline DIR | 
 
 A retrieved folder is mostly baseline (in the field record, 2,497 components sat in the deployed folders
 against 257 the agent authored), so the check needs to know which components are the change.
+Give each of `--baseline`, `--changed-from` and `--source-dir` a single nonempty path
+when you use it. Both metadata checks stop if they find a damaged `sfdx-project.json`.
+Fix the named file and retry. A project file is optional.
 
 | Option | In scope | Notes |
 |---|---|---|
 | `--changed-from RESULT.json` | components the result reports as Created, Changed or Failed | Recommended. Unchanged and Deleted are counted, not checked. Result entries with no file under PATH are listed. Read with the same tolerant reader as `torque check result`. |
-| `--baseline DIR` | new and changed components, by comparison with a copy retrieved before the change | A finding on a changed component says `inherited` (it was already there) or `new in this change`. Flow element descriptions count only elements new in this change. Needed for `page.sections-lost` and for an apiVersion that the change lowers. |
+| `--baseline DIR` | new and changed components, by comparison with a copy retrieved before the change | When Torque can tell, a finding on a changed component says `inherited` or `new in this change`. Standalone Code Analyzer findings have `inherited: null`. Flow descriptions count only new elements. A baseline is needed for `page.sections-lost` and for an apiVersion that the change lowers. |
 | `--only Type:Name` (repeatable) | the named components | Names not found are listed. |
 | a PATH that is a file (with or without folders) | every file and folder given | The project folder around them is read for context (field definitions, grants elsewhere). |
 | none | everything under PATH | The first line says so, with the counts and the three options above. |
 
 Field access is looked up in the permission sets and profiles that ship with the change: those in the
-result (any state but Deleted), those named with `--only` or given as files, or all of them under PATH for
+result (excluding Failed and Deleted), those named with `--only` or given as files, or all of them under PATH for
 `--baseline` and for no scope. A grant in a permission set under PATH that is not in the change is named in
 the action.
 
@@ -60,19 +79,22 @@ the action.
 
 Text: a first line with the scope and counts; findings grouped by component, most severe first, each with
 rule id, file, line, the problem and `Do:` the action; lessons from earlier work when the lessons package
-offers them; one line on Code Analyzer; for errors and warnings the change did not inherit, a line
-"Look at this first" that names them; a line with totals and what was not checked; a last line that
-counts the change ([below](#not-checked)).
+offers them. After the Code Analyzer summary, "Look at this first" names up to three rule
+and component pairs with errors or warnings not marked inherited. Totals and the limits
+of the check follow. The last line counts the change ([below](#not-checked)).
 
 `--json` prints the same as one object, schema version 1: [`check-metadata.schema.json`](check-metadata.schema.json).
 Every finding has `rule`, `severity` (`error`, `warning`, `note`), `source` (`torque` or `code-analyzer`),
-`component` (`type`, `name`, `status`: `new`, `changed`, `failed`, `unknown`), `file` (relative to `base`),
+`component` (`type`, `name`, `status`: `new`, `changed`, `failed`, `unknown`), `file` (relative to `base`
+when possible, otherwise absolute),
 `line`, `message`, `action`, `inherited` (`true`, `false`, or `null` when it cannot be told) and
 `confirmed_by` (the analyzer rules that reported the same problem).
 
-Exit codes: 0 the report completed, whatever it found; 1 `--fail-on` was met by a finding that is not
-inherited; 2 unusable input (missing path, unreadable result, bad `--only`, unknown rule, bad config);
-3 `--analyzer required` could not run on applicable files.
+The default exit is 0 for a completed report. Exit 1 means `--fail-on` matched a finding
+that was not marked inherited. Exit 2 means unusable input, such as a missing path,
+unreadable result, bad `--only`, unknown Torque rule or bad config. Torque accepts
+`code-analyzer:` rule names without validating them. Exit 3 means `--analyzer required`
+could not run on applicable files.
 
 ### Rules
 
@@ -95,18 +117,18 @@ inherited; 2 unusable input (missing path, unreadable result, bad `--only`, unkn
 | `flow.no-fault-path` | warning | Create, Update, Delete Records, actions and Apex plug-ins without a fault connector (an empty one counts as none); note for Get Records and Subflow | before-save flows are skipped (they have no fault paths); an element that runs only on another element's fault path (the handler) is not asked for its own |
 | `flow.work-in-loop` | error | Get, Create, Update, Delete Records, actions or subflows inside a loop body | an element is inside a loop when it can be reached from the loop's next-value connector without passing through the loop, and the loop can be reached again from it (every connector followed, fault connectors included). An element on a path that leaves the loop for good runs at most once and is not reported; Code Analyzer's DbInLoop does report it, so both can appear |
 | `flow.no-entry-conditions` | warning | a record-triggered flow with no filters and no filter formula in its Start element | |
-| `flow.reruns-on-every-update` | warning | an update-triggered flow with entry conditions and side effects (Create Records, actions, subflows, scheduled paths) that does not require the record to change to meet them, has no Is Changed start filter and no ISCHANGED, PRIORVALUE, ISNEW or `$Record__Prior` in its start filter formula, and has no decision condition that reads `$Record__Prior` (directly or through a formula) | only those elements count: a description, label or unused resource that mentions the prior value does not; a decision that checks the change another way, or one not on the side effect's path, is not told apart |
+| `flow.reruns-on-every-update` | warning | an update-triggered flow with entry conditions, no change check at Start and a scheduled path or reachable Create Records, action, Apex plug-in or subflow | The rule follows default paths. It looks for the change-to-meet setting, Is Changed set to true and references to ISCHANGED, PRIORVALUE, ISNEW or `$Record__Prior`. In filters and decision outcomes it checks AND, OR and numbered groups. An optional change test leaves that path open. A formula reference is a hint. Torque does not evaluate the formula. |
 | `flow.after-save-same-record` | note | an after-save flow whose only data change updates the triggering record | |
-| `flow.hard-coded-id` | warning | a 15 or 18 character record Id in a flow string value, formula, filter formula or text template; an 18 character one only with a valid case checksum; timestamps and strings of zeros are not Ids | the Id itself is not printed, only its key prefix; a 15 character Id must start with a digit, "a", "m0" or "kA" |
+| `flow.hard-coded-id` | warning | a possible record Id in a flow string value, formula, filter formula or text template. It needs a zero in position six, at least three digits and a valid case checksum for 18 characters. | The message shows the key prefix only. A 15-character match must start with a digit, `a`, `m0`, `kA` or `ka`. All-digit strings, `000` prefixes and timestamp patterns are skipped. |
 | `flow.api-version-behind` | note | apiVersion below the project's `sourceApiVersion`; error when the change lowers it below its baseline | another flow being newer is not a reason: a flow's version may be held back on purpose |
 | `flow.screen-action-without-trigger` | warning | a screen action no trigger in its screen runs and no screen component names (it deploys and never runs); note for a trigger event name other than `flow__screeninit` or `flow__screenfieldattributechange` | event names other than those two were not observed and may be valid |
 | `flow.default-names` | note | default or copied names and labels (Copy_1_of_..., Decision_1, myDecision, New Outcome) | |
 | `flow.active-in-source` | note | a flow file asks for Active (a sandbox activates on deploy; production only with "Deploy processes and flows as active"); once per report, on the first such flow | a Draft or Obsolete file gets no note |
-| `flow.system-mode-without-sharing` | note | `runInMode` SystemModeWithoutSharing and the description does not mention sharing or system mode | |
+| `flow.system-mode-without-sharing` | note | `runInMode` SystemModeWithoutSharing and the description does not mention sharing, system mode or system context | |
 | `flow.choice-compared-to-literal` | warning | a formula that compares a choice screen field to a text literal (a formula reads the choice's label, not its value) | decisions are not inspected |
 | `flow.lookup-missing-first-record-only` | warning | Get Records that stores output automatically without `getFirstRecordOnly` (the deploy fails) | |
 | `rule.hard-coded-id` | warning | a record Id in a validation rule formula | |
-| `rule.profile-or-user-literal` | note | a formula comparing `$Profile.Name`, `$User.*` or `$UserRole.*` to a literal | `OwnerId <> $User.Id` is not reported |
+| `rule.profile-or-user-literal` | note | a formula comparing `$Profile.Name` or selected user or role fields to a literal | With the field on the left, the rule checks user name, email, profile Id, Id, alias, first and last name, and role name or developer name. `OwnerId <> $User.Id` is not reported. |
 | `rule.no-error-message` | warning | a validation rule without an error message | |
 | `page.sections-lost` | warning | a Lightning page (labelled field sections and tabs) or layout (labelled sections) with fewer labels than its baseline | needs `--baseline` |
 | `name.case-collision` | warning | two components of one type, or two names inside a flow, that differ only by case | |
@@ -127,7 +149,8 @@ Those belong to review against the change record.
 folder so a `code-analyzer.yml` there applies, with `--rule-selector Recommended --rule-selector flow`: the
 flow engine's MissingFaultHandler, MissingDescription, UnreachableElement and UnusedResource rules are not
 tagged Recommended and a default run skips them. `SF_DISABLE_TELEMETRY=true` is set for the run unless
-you set it otherwise.
+you set it otherwise. If you run the adapter directly, give `--output-file` a new
+filename because it leaves an existing report alone and exits 2.
 
 Its findings are merged under their own ids (`code-analyzer:ENGINE:RULE`, severity 1 to 2 error, 3 warning,
 4 to 5 note). Where a Torque rule reports the same problem on the same file and element, it is reported once,
@@ -153,7 +176,8 @@ and continues. Required mode exits 3 unless no files apply. `off` skips analysis
 ### `torque-check.yml`
 
 Optional, in the project folder (found from the first PATH up to the folder holding `sfdx-project.json`).
-Every entry needs a reason.
+Every entry needs a reason. Give each field once. To ignore two paths, use two entries.
+An explicit field can override a shared YAML default.
 
 ```yaml
 ignore:
@@ -168,17 +192,18 @@ ignore:
 
 ### Not checked
 
-The report's last line counts the change: how many components it holds, how many were checked and
-the names of the rest with the reason: no rules for the type, deleted, no file in the folder, a file that
-could not be read, a Lightning component while Code Analyzer did not run, a page or layout without
-`--baseline`. `torque check deployed` and `torque qa run` end the same way; there a component whose
-activation or access could not be read is named too. An item that is not named was looked at. With
-`--json` it is under `coverage`. What only the baseline has is listed in the line above it, because a
-check cannot tell a deleted component from one that is not part of the change.
+The last line counts the change and says how many components were checked. It shows
+up to 10 names per reason for skipping a component. This includes missing files, types
+without rules, deletions, unreadable files, Lightning components without Code Analyzer
+and pages or layouts without a baseline. `check deployed` also lists gaps in activation
+or access checks. Use `--json` on either metadata check for the full list under
+`coverage.not_checked`. Components found only in the baseline are counted separately.
+`torque qa run` ends with a similar count of checks and prints a text report.
 
-Every report ends with the list. Always: grants made in Setup or as data records, assignments and what a
-user can really see; flow activation in the org; whether a description is right rather than present. Also,
-as they apply: unchanged components, components named in the scope with no file, types with no rules here (with
+The `Not checked` line comes just before coverage. In JSON, use `not_checked`. This list
+always includes grants made in Setup or as data records, assignments, actual user access,
+flow activation and the quality of descriptions and help text. It can also include
+unchanged components, missing files and types with no rules here (with
 the number of files, for a folder as for a deploy result; with `--baseline`, the new and changed files),
 lost page sections without a baseline, inherited problems without a baseline, and Code Analyzer's rules
 when it did not run.
@@ -186,16 +211,20 @@ when it did not run.
 ## `torque check result`
 
 ```
-torque check result RESULT.json [--json]
+torque check result RESULT.json [--json] [--counts-only]
 ```
 
-One screen from a saved deploy, validate or dry-run result: status, deploy id, check-only or real, the
-target org as the file states it (deploy results usually do not), counts of components created, changed,
-unchanged, deleted and failed, each component failure (type, name, problem, line), each test failure (class,
-method, message), coverage warnings, and the next step: for a failed check-only run, fix and validate again;
-for a successful one, `torque check metadata --changed-from` the same file, then deploy; for a deploy still
-queued, `sf project deploy report --job-id ID --target-org ALIAS --json` to a file; for a result with only
-unchanged or deleted components, to confirm the deletions in the org, because there is nothing to compare.
+The report shows the status, deploy ID, target org and whether the job was check-only
+or real, when the file gives them. It counts components created, changed, unchanged,
+deleted and failed. It lists reported component failures (type, name, problem, line),
+test failures (class, method, message) and coverage warnings.
+
+The next step depends on the result. Fix reported validation failures and validate again.
+After a successful validation, run `torque check metadata --changed-from RESULT.json`
+and review the findings before deploying. For a queued job, save
+`sf project deploy report --job-id ID --target-org ALIAS --json` to a file.
+If a successful real deploy lists only unchanged or deleted components, confirm each
+deletion in the org. There is nothing to compare.
 
 The file can also be `deploy-report.json` or `underlying-result.json` from the folder of a deploy that ran
 through `torque deploy`. `check deployed --changed-from` reads the same files.
@@ -224,19 +253,25 @@ A failed job can list only some changes.
 An unchanged local parent can be extra. A missing server flag alone cannot cancel an
 explicit change. An escaped name (`A%2FB`) and the plain one (`A/B`) are the same component, in
 every list and in the org's answer; if one of them failed, the component failed. A matching path
-cannot replace a different component identity. Automatic scope rejects ambiguous JSON, conflicting
-components, duplicate or ambiguous names and conflicting counts. A missing job ID or
-deployment type can hide test count conflicts even when component totals are checked.
-An empty list needs an explicit zero total and consistent counts.
+cannot replace a different component identity. Automatic scope rejects ambiguous JSON,
+unreadable component rows, conflicting components, multiple local definitions for a
+reported component and conflicting counts. Repeated entries with the same name and state
+can count once. An empty test result (`null`) is accepted when the total and completed
+test counts are both zero. Torque compares test totals even when the job ID or
+deployment type is missing. For a saved command, a failed
+exit or a mismatch between the requested and returned job IDs rules out a success report.
 
 It reads what saved results look like in practice: a UTF-8 byte-order mark, UTF-16 from a Windows PowerShell
 redirect, CLI warning lines before the JSON (stderr merged into the file), text after it, and the result with
-or without the CLI's `{"status": ..., "result": ...}` envelope. A result with totals but no per-component
-list prints the totals it states (in total, deployed, failed; in `--json` under `declared`, with the other
-states `null`, never 0) and the `sf project deploy report` command that saves the full list;
-`--changed-from` refuses such a file (exit 2), since the change cannot be told from it. Exit 0 when the file was read, whatever the
-deploy outcome; exit 2 with the likely cause when it was not (no such file, empty, human-readable output, a
-CLI error instead of a result, JSON that is not a deploy result). No org call.
+or without the CLI's `{"status": ..., "result": ...}` envelope. If a file has only totals,
+look for `declared` in `--json`. Unknown counts are `null`. Save the full component list
+with `sf project deploy report` before using `--changed-from`. Without a list that option
+normally gives exit 2. An explicit zero total with no deployments or failures can give zero
+counts and an empty scope for `check metadata`.
+
+`check result` exits 0 when it reads the file, whatever the deploy outcome. It exits 2
+for a missing or empty file, human-readable output, a CLI error without a deploy result
+or unrelated JSON. It makes no org call.
 
 ## `torque check deployed`
 
@@ -258,11 +293,13 @@ After a deploy, read-only:
   compared: custom objects, fields, validation rules, record types, flows, permission sets and groups, custom
   permissions, profiles, Lightning pages, layouts, custom metadata records, Apex classes and triggers. See
   [What the comparison establishes](#what-the-comparison-establishes).
-- **Flows:** the active and the latest version through the flow definition (the route of
-  `torque advisory flow`: Tooling `FlowDefinition` and `FlowDefinitionView`, plus the version numbers), and
-  whether the latest version, the one a deploy creates, is the active one.
-- **New and changed fields** list permission sets and profiles granting read or edit (`FieldPermissions`),
-  each `--as-permission-set`, and any field without grants.
+- **Flows:** Torque checks activation with `torque advisory flow`'s two sources, Tooling
+  `FlowDefinition` and standard `FlowDefinitionView`. Torque names the latest version
+  as active only when the name matches regardless of case, the active and latest
+  version IDs and numbers agree, and both sources confirm activation.
+- **New and changed fields** that Torque checks for field-level security list permission sets
+  and profiles granting read or edit (`FieldPermissions`), each `--as-permission-set` and
+  any such field without grants. Required and master-detail fields are among those skipped.
 - **Validation rules:** active or not (Tooling `ValidationRule`).
 
 Every call goes through Torque's launcher with an argument list (`sf.cmd` on Windows), names `--target-org`,
@@ -273,6 +310,7 @@ Exit 3 indicates that no successful read was confirmed after trying. Check the r
 Each CLI batch has its own temporary folder. Only a completed, successful response supplies
 files for comparison, and only for the members requested in that batch. A partial report
 can have successful reads and gaps. Check scope, errors and per-component results.
+If Torque cannot remove the temporary folder, the report names its location.
 This check cannot establish user access, permission assignments or business acceptance.
 
 ### What the comparison establishes
@@ -325,20 +363,27 @@ Rules:
 5. Order: the Metadata API writes top-level elements in its own order, so that order is not compared; the
    order of same-tag siblings below it (picklist values, decision outcomes) is.
 
-Also normalised, each with a corpus row: a leaf present on one side only with a default value (false, 0,
-empty), and an element holding only such leaves; a number written with or without trailing zeros after the
-point (`0` and `0.0`, `62` and `62.0`; `007` and `7` stay different); the case of an API name in a key or
-reference (`Thing__c.kind__c` and `Thing__c.Kind__c`) and URL encoding in a record type's picklist value
-names; leading and trailing whitespace of an XML value (a known limit: `" Approved "` and `"Approved"`
-compare equal). On a layout, the order of sections and related lists is compared (it is what users see).
+Torque ignores a default leaf (false, 0 or empty) present on only one side, or an element
+holding only such leaves. It also ignores trailing decimal zeros (`0` and `0.0`, `62` and
+`62.0`, but `007` and `7` stay different). `stringValue` keeps literal text, even `0` or
+`false`. Torque ignores case in API name keys and decodes record type picklist value
+names. It trims XML values, so `" Approved "` and `"Approved"` compare equal. On a layout,
+the order of sections and related lists counts.
+An exception is a custom metadata value explicitly typed as a string. Torque keeps its
+spaces and numeric spelling, distinguishes a null from an empty string and reports a
+difference without printing either value.
 For standard and custom objects in source format, name fields, record types and validation rules separately.
 
 Read `compared_version` for each flow. An older active version gives `could-not-compare`.
+If the IDs and numbers disagree or a version is missing from an otherwise successful
+activation check, `latest_is_active` is unknown and the report explains the gap.
 If version information is unavailable, even `same` describes only the retrieved copy.
-When the latest is active or none is active, Torque compares the latest. Queries use
-the project's namespace (`NamespacePrefix = null` without one).
+When the latest is active or none is active, Torque compares the latest. The version-number
+query uses the project's namespace (`NamespacePrefix = null` without one). The activation
+lookups match by name alone. If several definitions share a name, check the version IDs
+and namespace separately before relying on the result.
 
-The mutation corpus (`tests/test_check_mutations.py`, 68 pairs, the same pairs through the baseline scope),
+The mutation corpus (`tests/test_check_mutations.py`, 71 pairs, the same pairs through the baseline scope),
 in short:
 
 | Mutation | Flow | Object | Field | Rule | Permission set or profile | Class |

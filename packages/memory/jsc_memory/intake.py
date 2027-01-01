@@ -13,7 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
+
+from jsc_common.workspace import direct_entry
 
 from . import lesson as record
 from . import scrubber, storage, vocab
@@ -60,8 +63,8 @@ def structure(text: str) -> dict:
         end = marks[index + 1].start() if index + 1 < len(marks) else len(text)
         value = record.one_line(text[mark.end():end]).strip(" ;*").rstrip(".")
         name = _LABELS[mark.group(1).lower()]
-        if value and name not in parts:
-            parts[name] = value
+        if value:
+            parts[name] = ". ".join(filter(None, (parts.get(name), value)))
     lead = record.one_line(text[:marks[0].start()]).strip(" ;*")
     return {**parts, **({"lead": lead} if lead else {})}
 
@@ -204,7 +207,8 @@ def _again(same: Lesson, new: Lesson, folder: Path, reference: str, day: str, ma
         linked = entry.get("ref", "") if str(entry.get("ref", "")).startswith("session ") else ""
         return entry.get("date") == day or bool(reference and linked and reference == linked)
 
-    if any(same_occasion(entry) for entry in same.evidence):
+    dated = [same.created, *(entry.get("date") for entry in same.evidence)]
+    if not any(dated) or max(filter(None, dated)) >= day or any(same_occasion(entry) for entry in same.evidence):
         return Added(same, same.path, "duplicate", masked=masked,
                      notes=["This lesson is already saved; nothing was added."])
     same.evidence.append(record.evidence_entry("second-occurrence", reference, day))
@@ -285,6 +289,12 @@ def _antigravity_files(scopes: Scopes) -> tuple[list[Path], dict, list[str]]:
     found: list[Path] = []
     skipped = {"other engagements": 0, "links": 0, "written by Torque": 0}
     for place in places:
+        if not direct_entry(place):
+            skipped["links"] += 1
+            continue
+        if scopes.foreign(place):
+            skipped["other engagements"] += 1
+            continue
         if place.is_file():
             paths, more = [place], {}
         elif place.is_dir():
@@ -297,14 +307,14 @@ def _antigravity_files(scopes: Scopes) -> tuple[list[Path], dict, list[str]]:
             skipped[name] += number
         for path in paths:
             try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
+                text = path.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError as exc:
+                raise LessonError("A rule could not be read. Harvest date unchanged.") from exc
             if ours.get(os.path.normcase(str(path))) == text:
                 skipped["written by Torque"] += 1
             else:
                 found.append(path)
-    return sorted(found), skipped, [str(place) for place in places]
+    return sorted(found, key=lambda p: p.as_posix()), skipped, [str(place) for place in places]
 
 
 def _harvest_state(workspace: Path) -> Path:
@@ -328,7 +338,10 @@ def _walk(scopes: Scopes, folder: Path) -> tuple[list[Path], dict]:
     is checked again by where it resolves to before it is opened."""
     skipped = {"other engagements": 0, "links": 0}
     found: list[Path] = []
-    for top, folders, names in os.walk(folder):
+    def failed(exc):
+        raise LessonError("A folder could not be listed. Harvest date unchanged.") from exc
+
+    for top, folders, names in os.walk(folder, onerror=failed):
         real = os.path.realpath(top)
         # A symbolic link or a junction resolves somewhere other than where it is listed.
         linked = lambda name: os.path.normcase(os.path.realpath(Path(top, name))) != os.path.normcase(
@@ -353,10 +366,29 @@ def _walk(scopes: Scopes, folder: Path) -> tuple[list[Path], dict]:
                 skipped["other engagements"] += 1
             else:
                 found.append(path)
-    return sorted(found), skipped
+    return sorted(found, key=lambda p: p.as_posix()), skipped
 
 
-def harvest(scopes: Scopes, host: str, given: str | None = None, since: str | None = None) -> dict:
+def _harvest_history(path: Path) -> dict:
+    try:
+        state = json.loads(storage._checked(path).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (ValueError, RecursionError) as exc:
+        raise LessonError("Cannot read harvest.json. Check it before trying again.") from exc
+    if not isinstance(state, dict):
+        raise LessonError("Invalid harvest.json. Check it before trying again.")
+    for host in HOSTS:
+        if host in state:
+            row = state[host]
+            seen = row.get("seen", 0) if isinstance(row, dict) else None
+            if type(seen) not in (float, int) or not 0 <= seen <= time.time():
+                raise LessonError("Invalid harvest time in harvest.json. Check it before trying again.")
+    return state
+
+
+def harvest(scopes: Scopes, host: str, given: str | None = None, since: str | None = None,
+            *, display_limit: int | None = None) -> dict:
     """The files in a host's own memory that changed since the last harvest, as pointers:
     name, type, one-line description, path. It copies nothing: a host's memory mixes
     clients, so a note enters a scope only through `torque lesson add --from-file PATH`
@@ -370,12 +402,15 @@ def harvest(scopes: Scopes, host: str, given: str | None = None, since: str | No
         raise LessonError(f"{folder} lies in the folder of another client or initiative; a host's memory is not "
                           "kept there, and a lesson command does not read there.")
     state_path = _harvest_state(scopes.workspace)
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        state = {}
-    state = state if isinstance(state, dict) else {}
-    earlier = state.get(host) if isinstance(state.get(host), dict) else {}
+    if folder is not None and not direct_entry(folder):
+        raise LessonError("A harvest does not follow a linked starting folder.")
+    state = _harvest_history(state_path)
+    earlier = state.get(host, {})
+    origin = str(folder.resolve()) if folder else None
+    scope = str(scopes.engagement) if scopes.engagement else None
+    if earlier.get("dir") != origin or earlier.get("scope") != scope:
+        earlier = {}
+    started = time.time()
     last, seen = earlier.get("at"), earlier.get("seen")
     report = {"host": host, "dir": str(folder) if folder else None, "since": since or (last or None),
               "files": [], "copied": 0, "found": False, "note": hint}
@@ -400,32 +435,37 @@ def harvest(scopes: Scopes, host: str, given: str | None = None, since: str | No
         cutoff = datetime.fromisoformat(record._day(since, "--since")).replace(tzinfo=timezone.utc).timestamp()
     else:
         cutoff = float(seen) if isinstance(seen, (int, float)) else 0.0
-    started = time.time()
     files = []
     if folder is not None:
         paths, skipped = _walk(scopes, folder)
     for path in paths:
         try:
-            if path.name == "MEMORY.md" or not path.is_file():
+            if path.name == "MEMORY.md":
                 continue
+            if path.is_symlink() or scopes.foreign(path) or not path.is_file():
+                raise LessonError("A note changed during the harvest. Harvest date unchanged.")
             modified = path.stat().st_mtime
             if modified < cutoff:
                 continue
-            with open(path, encoding="utf-8", errors="replace") as stream:
+            with open(path, encoding="utf-8-sig") as stream:
                 meta, body = host_note(stream.read(64 * 1024))
-        except OSError:
-            continue
+        except (OSError, UnicodeError) as exc:
+            raise LessonError("A note could not be read. Harvest date unchanged.") from exc
         first = next((line.strip(" #*-") for line in body.splitlines() if line.strip(" #*-")), "")
         files.append({"name": _shown(meta.get("name") or (path.parent.name if path.name == "SKILL.md" else path.stem)),
-                      "type": meta.get("type") or (path.stem.split("_", 1)[0] if "_" in path.stem else ""),
+                      "type": _shown(meta.get("type") or (path.stem.split("_", 1)[0] if "_" in path.stem else "")),
                       "description": _shown(meta.get("description") or first)[:160],
                       "modified": datetime.fromtimestamp(modified, timezone.utc).date().isoformat(),
                       "path": str(path)})
     report.update(files=files, found=True, skipped=skipped)
     # `seen` is the moment this listing began: a file changed after it shows up next time.
-    state[host] = {"at": storage.now(), "seen": started, "dir": str(folder) if folder else None, "files": len(files)}
-    storage._private_dir(state_path.parent)
-    storage._atomic_write(state_path, json.dumps(state, indent=2) + "\n")
+    if display_limit is None or len(files) <= display_limit:
+        with storage.transaction(scopes.workspace):
+            state = _harvest_history(state_path)
+            if state.get(host, {}).get("seen", 0) <= started:
+                state[host] = {"at": storage.now(), "seen": started, "dir": origin, "scope": scope,
+                               "files": len(files)}
+                storage._atomic_write(state_path, json.dumps(state, indent=2) + "\n")
     return report
 
 
@@ -441,18 +481,33 @@ def _v1_records(engagement: Path, problems: list) -> list[dict]:
     """The lessons of the earlier JSON store (state/memory/lessons), as they were written."""
     folder = engagement / "state" / "memory" / "lessons"
     found: list[dict] = []
-    files = [*sorted((folder / "_review_queue").glob("*.json")), folder / "active.json",
-             *sorted((folder / "_archive").glob("*.json"))]
-    for path in files:
-        if not path.is_file():
-            continue
+    def entries(subfolder):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            paths = storage._checked(folder / subfolder).iterdir()
+            return sorted((p for p in paths if p.name.endswith(".json")), key=lambda p: p.name)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            problems.append({"path": subfolder, "reason": "linked or unreadable legacy folder"})
+            return []
+
+    files = [*entries("_review_queue"), folder / "active.json", *entries("_archive")]
+    for path in files:
+        try:
+            if not stat.S_ISREG(storage._checked(path).stat().st_mode):
+                continue
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            if path != folder / "active.json":
+                problems.append({"path": path.relative_to(engagement).as_posix(), "reason": "legacy file disappeared"})
+            continue
+        except (OSError, ValueError, RecursionError):
             problems.append({"path": path.relative_to(engagement).as_posix(), "reason": "not readable JSON"})
             continue
         for item in data if isinstance(data, list) else [data]:
-            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+            if (isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+                    and all(item.get(k) is None or isinstance(item[k], str)
+                            for k in ("title", "full_text", "short", "state"))):
                 found.append(item)
             else:
                 problems.append({"path": path.relative_to(engagement).as_posix(), "reason": "not a lesson record"})
@@ -470,19 +525,28 @@ def migrate(scopes: Scopes) -> dict:
               "old_store": str(scopes.engagement / "state" / "memory" / "lessons")}
     states = {"review_pending": "candidate", "active": "active", "archive": "retired"}
     with storage.transaction(scopes.engagement):
-        taken = storage.taken_ids(folder)
-        prior = {e.get("ref", "").split(", marked")[0] for x in storage.load(scopes, only=scopes.kind) for e in x.evidence}
-        for old in _v1_records(scopes.engagement, problems):
+        taken = storage.readable_ids(scopes) | shipped_ids()
+        prior = {e.get("ref", "").split(", marked")[0]: x
+                 for x in storage.load(scopes, only=scopes.kind) for e in x.evidence}
+        # Only previously saved references can have been shortened before 2.0.0a30.
+        legacy = prior.copy()
+        # Keep the same file name for the same lesson when IDs share a prefix.
+        # Break ties on the record itself so conflicting copies are reported consistently.
+        records = _v1_records(scopes.engagement, problems)
+        for old in sorted(records, key=lambda row: (row["id"], json.dumps(row, sort_keys=True))):
             day = _day_of(old.get("captured_at")) or record.today()
             suffix = re.sub(r"[^a-z0-9]", "", old["id"].lower())[:16].ljust(4, "0")
             identifier = f"L-{day.replace('-', '')}-{suffix}"
-            if identifier in taken or f"earlier store, lesson {old['id'][:16]}" in prior:
-                report["already"] += 1
-                continue
+            reference = f"earlier store, lesson {old['id']}"
+            if identifier in taken:
+                identifier = record.new_id(day, taken)
             text = str(old.get("full_text") or old.get("short") or "").strip()
             title = re.sub(r"^\[[a-z_]+\]\s*", "", str(old.get("title") or "")).strip()
             if not (text or title):
                 problems.append({"path": f"v1 lesson {old['id'][:12]}", "reason": "it holds no text"})
+                continue
+            if len(text.encode("utf-8")) > storage.MAX_BYTES:
+                problems.append({"path": "v1 lesson", "reason": "too large to import"})
                 continue
             parts = structure(text)
             helpful = old.get("helpful_count") if type(old.get("helpful_count")) is int else 0
@@ -491,7 +555,7 @@ def migrate(scopes: Scopes) -> dict:
                 state=states.get(old.get("state"), "candidate"), when=parts.get("when", ""), do=parts.get("do", ""),
                 because=parts.get("because", ""), source="harvested", created=day, review_by=record.later(record.today()),
                 body=parts.get("lead", "") if parts else text,
-                evidence=[record.evidence_entry("session", f"earlier store, lesson {old['id'][:16]}"
+                evidence=[record.evidence_entry("session", reference
                                                 + (f", marked helpful {helpful} times" if helpful else ""), day)])
             if item.state == "active":
                 item.last_verified = _day_of(old.get("last_seen"))
@@ -503,7 +567,22 @@ def migrate(scopes: Scopes) -> dict:
                 problems.append({"path": f"v1 lesson {old['id'][:12]}",
                                  "reason": "not imported: " + ", ".join(found.refused) + " in its text"})
                 continue
-            storage.save(item, folder)
+            if not item.title:
+                problems.append({"path": "v1 lesson", "reason": "no usable title"})
+                continue
+            saved = prior.get(reference) or legacy.get(f"earlier store, lesson {old['id'][:16]}")
+            if saved:
+                if (saved.when, saved.do, saved.because, saved.body) != (item.when, item.do, item.because, item.body):
+                    problems.append({"path": saved.id, "reason": "old and imported text differ. Check both copies."})
+                else:
+                    report["already"] += 1
+                continue
+            try:
+                storage.save(item, folder)
+            except LessonError as exc:
+                problems.append({"path": "v1 lesson", "reason": str(exc)})
+                continue
             taken.add(identifier)
+            prior[reference] = item
             report["imported"].append({"id": identifier, "state": item.state, "title": item.title})
     return report

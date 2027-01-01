@@ -41,7 +41,7 @@ def _process_ancestors(limit: int = MAX_ANCESTORS) -> list[tuple[int, str]]:
         try:
             out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True,
                                  text=True, timeout=2).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, UnicodeError):
             return chain + [(-1, "<unknown>")]
         parts = out.split(None, 1)
         if len(parts) != 2 or not parts[0].isdigit():

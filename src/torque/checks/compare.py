@@ -166,6 +166,8 @@ def _nk(node) -> str:
 
 def _text(node) -> str:
     """A leaf's value for comparing: 0 and 0.0 (or 65 and 65.0) are one number; an API name's case does not count."""
+    if node.setting_type() == "string":
+        return node.text
     t = node.text.strip()
     if node.tag == "stringValue":
         return t
@@ -183,12 +185,12 @@ def _defaultish(node) -> bool:
     """A leaf with a default value, or an element holding only such leaves: it carries nothing."""
     if node.children:
         return all(_defaultish(c) for c in node.children)
-    return node.tag != "stringValue" and node.text.strip().lower() in DEFAULTISH
+    return not node.setting_type() and node.tag != "stringValue" and node.text.strip().lower() in DEFAULTISH
 
 
 def _fp(node) -> tuple:
     """Content of an element for matching, default-valued leaves left out (rule: a default leaf on one side only)."""
-    return (node.tag, _text(node) if not node.children else "",
+    return (node.tag, node.setting_type(), _text(node) if not node.children else "",
             tuple(_fp(c) for c in node.children if not _defaultish(c)))
 
 
@@ -197,8 +199,9 @@ def retrieved_key(typ: str, key: str) -> list[tuple[str, str]]:
     is defined on Activity."""
     key = component_name(typ, key).lower()
     out = [(typ, key)]
-    if typ == "CustomField" and key.split(".", 1)[0] in ("task", "event"):
-        out.append((typ, "activity." + key.split(".", 1)[1]))
+    obj, _, field = key.partition(".")
+    if typ == "CustomField" and obj in ("task", "event") and field:
+        out.append((typ, "activity." + field))
     return out
 
 
@@ -293,8 +296,11 @@ class _Run:
             self.diff(f"{label}: source revokes it; the org still grants {', '.join(_grants(b))}")
             return
         if not a.children and not b.children:
-            if _text(a) != _text(b):
-                self.diff(f"{label}: source {_short(a.text)!r}, org {_short(b.text)!r}")
+            if a.setting_type() != b.setting_type() or _text(a) != _text(b):
+                if self.type == "CustomMetadata":
+                    self.diff(f"{label}: values differ (not shown)")
+                else:
+                    self.diff(f"{label}: source {_short(a.text)!r}, org {_short(b.text)!r}")
             return
         if not a.children or not b.children:
             self.diff(f"{label}: differs")
@@ -310,7 +316,8 @@ class _Run:
             if sx:
                 self.diff(f"{label}: only in source")
             if sy:
-                self.diff(f"{label}: only in org" + (f" ({_short(sy[0].text)!r})" if not sy[0].children else "")
+                show = self.type != "CustomMetadata" and not sy[0].children
+                self.diff(f"{label}: only in org" + (f" ({_short(sy[0].text)!r})" if show else "")
                           if len(sy) == 1 else f"{label}: {len(sy)} only in org")
             return
         if len(x) == 1 and len(y) == 1 and _nk(x[0]) == _nk(y[0]):

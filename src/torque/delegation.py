@@ -56,7 +56,10 @@ def _account(uid: int | None) -> str:
     if uid is None:
         return os.environ.get("USERNAME") or os.environ.get("USER") or "unknown"
     import pwd
-    return pwd.getpwuid(uid).pw_name
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        raise ws.WorkspaceError(f"cannot identify the current OS account for uid {uid}") from None
 
 
 def human_actor() -> Actor:
@@ -152,7 +155,7 @@ def _read_protected_config(root: Path) -> tuple[dict, os.stat_result]:
         path = ws._inside(root, root / ws.CONFIG)
     except ws.WorkspaceError as exc:
         raise Refusal("not-delegated", str(exc)) from None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
@@ -175,8 +178,8 @@ def _read_protected_config(root: Path) -> tuple[dict, os.stat_result]:
         if fd is not None:
             os.close(fd)
     try:
-        config = json.loads(text)
-    except ValueError:
+        config = json.loads(text, object_pairs_hook=ws._unique_json_object)
+    except (ValueError, RecursionError):
         raise Refusal("not-delegated", f"invalid workspace configuration: {path}") from None
     try:
         ws._validate_config(config, path)
@@ -252,10 +255,10 @@ def delegated_actor(workspace, role, *, model_id=None, require_tier2=True, getui
     return actor
 
 
-def setup_steps(root: Path) -> list[dict]:
+def setup_steps(root: Path, client: str | None = None) -> list[dict]:
     """Who performed each recorded workspace setup step, and how: naming the
     delegates, setting the AI access mode, writing the permission rules, and
-    each client's consent record and sign-off. Each row is {"step", "at",
+    the selected client's consent record and sign-off (all clients if omitted). Each row is {"step", "at",
     "kind", "account", "uid", "model", "via"}; a step done before a16
     recorded no actor and is not listed.
 
@@ -269,20 +272,25 @@ def setup_steps(root: Path) -> list[dict]:
     for step, actor, at in (("delegates", config.get("delegates_changed_by"), config.get("delegates_changed_at")),
                             ("ai-access", config.get("ai_access_changed_by"), config.get("ai_access_changed_at"))):
         if isinstance(actor, dict):
-            steps.append({"step": step, "at": at, **actor})
+            steps.append({**actor, "step": step, "at": at})
     sidecar = permissions.load_sidecar(root) or {}
     if isinstance(sidecar.get("written_by"), dict):
-        steps.append({"step": "permissions", "at": sidecar.get("written_at"), **sidecar["written_by"]})
-    for folder in sorted((root / "clients").iterdir()) if (root / "clients").is_dir() else []:
+        steps.append({**sidecar["written_by"], "step": "permissions", "at": sidecar.get("written_at")})
+    clients = root / "clients"
+    folders = [clients / ws.slug_for(client)] if client else (sorted(clients.iterdir()) if clients.is_dir() else [])
+    for folder in folders:
         try:
-            item = consent.load_consent(root, folder.name)
+            slug = ws._registered_slug(folder)
+            item = consent.load_consent(root, slug)
         except (OSError, ws.WorkspaceError):
             continue
-        if item and isinstance(item.get("recorded_by_actor"), dict):
-            steps.append({"step": f"consent-record:{folder.name}", "at": item.get("recorded_at"),
-                          **item["recorded_by_actor"]})
-        reviewer = item.get("reviewer") if item else None
+        if not item or item.get("client") != slug:
+            continue
+        if isinstance(item.get("recorded_by_actor"), dict):
+            steps.append({**item["recorded_by_actor"], "step": f"consent-record:{slug}",
+                          "at": item.get("recorded_at")})
+        reviewer = item.get("reviewer")
         if isinstance(reviewer, dict) and isinstance(reviewer.get("signed_off_by"), dict):
-            steps.append({"step": f"consent-sign-off:{folder.name}", "at": reviewer.get("signed_off_at"),
-                          **reviewer["signed_off_by"]})
+            steps.append({**reviewer["signed_off_by"], "step": f"consent-sign-off:{slug}",
+                          "at": reviewer.get("signed_off_at")})
     return steps

@@ -43,7 +43,7 @@ class LightningButton:
                 f"lightning-button:has(button:text-is({label!r}))"
             ).first
             # Fallback: ARIA-role match (handles slotted text)
-            self._fallback = page.get_by_role("button", name=label).first
+            self._fallback = page.get_by_role("button", name=label, exact=True).first
 
     async def click(self, *, timeout: int = DEFAULT_TIMEOUT_MS) -> StepResult:
         """Scroll-into-view + click the inner <button> (UTAM .compose path)."""

@@ -13,7 +13,7 @@ pick up the work tomorrow, even with a different assistant.
 
 [Install and demo in short](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
-**Status** · 2.0.0a29, development alpha. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
+**Status** · 2.0.0a30, development alpha. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
 
 ## What would you ask Salesforce to do?
 
@@ -88,6 +88,8 @@ Only the Git diff and Torque checks were run on the sample below.
 
 Record the decision once with `torque session add`. A new session can read it with
 `torque context`. Another reviewer can use `torque handoff` without the original chat.
+If a record cannot be read, the handoff names it. Check those warnings before relying
+on a result or assuming a client has no open work.
 
 **Does the workspace change what AI produces?** In a [small exercise](docs/validation-alpha22.md)
 with Codex and Antigravity, **0 of 5** runs in an earlier Torque workspace included
@@ -116,6 +118,9 @@ test effective user access or compare competing products.
   but Torque does not check its tool calls. [Host comparison](docs/hosts.md).
 - **Review data handling.** Workspace files stay local. The assistant can send
   what it reads to its provider. [Review the data boundaries](SECURITY.md).
+- **Check the agreement copy.** Consent sign-off, `torque client consent show`
+  and `torque doctor` with a selected client report a missing or changed copy.
+  These warnings leave connected access unchanged.
 
 Choose a local recipe per session with `torque workflows show session-resume --workspace . --host codex`
 (also `claude` or `agy`). Share progress through session records: use `--resolves ID`
@@ -130,18 +135,18 @@ In short, with [uv](https://docs.astral.sh/uv/getting-started/installation/) (Ma
 Python it needs):
 
 ```sh
-uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a29/torque_salesforce-2.0.0a29-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
 ```
 
 Or with [pipx](https://pipx.pypa.io/stable/installation/) and Python 3.10 or newer:
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a29/torque_salesforce-2.0.0a29-py3-none-any.whl
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
 ```
 
 Both install the last release into a folder of its own. If the terminal does not find `torque` afterwards, run
-`uv tool update-shell` or `pipx ensurepath` and open a new one. Then make a practice folder with fictional files
-and go into it:
+`uv tool update-shell` or `pipx ensurepath` and open a new one. Start outside the Torque source
+folder. Use a new folder name for the demo. These commands create it and take you into it.
 
 ```sh
 torque demo torque-demo
@@ -177,7 +182,7 @@ original service request and four more scenarios, see [the demo guide](docs/demo
 
 ### Install a pinned release instead
 
-The release tag `v2.0.0a29` includes the demo with the training folders above.
+The release tag `v2.0.0a30` includes the demo with the training folders above.
 For a fixed starting point, compare the printed
 commit with the revision you expect. See [installation](docs/installation.md)
 for [Windows steps](docs/installation.md#windows) and wheel verification.
@@ -185,7 +190,7 @@ for [Windows steps](docs/installation.md#windows) and wheel verification.
 ```sh
 git clone https://github.com/omoji-personal/torque.git
 cd torque
-git checkout --detach v2.0.0a29
+git checkout --detach v2.0.0a30
 git rev-parse HEAD
 python3 -m venv .venv
 .venv/bin/python -m pip install .
@@ -210,9 +215,9 @@ Follow the [getting started guide](docs/getting-started.md).
 Open the private workspace in your assistant. The Torque block in its `AGENTS.md` tells the
 agent how to start, record, build and check (`CLAUDE.md` imports it for Claude Code;
 `torque workspace upgrade` refreshes the block and never changes your text outside it). Torque works
-with any assistant that reads `AGENTS.md` and can run commands. The gate runs as a Claude
-Code hook, which `init` wires (`--no-hook` skips it), and as an
-[Antigravity hook](docs/ai-access.md#wiring-the-antigravity-hook).
+with any assistant that reads `AGENTS.md` and can run commands. By default `init` wires the
+Claude Code hook and the [Antigravity hook](docs/ai-access.md#wiring-the-antigravity-hook).
+`--no-hook` skips both.
 Claude Code has live tests for guarded reads in connected mode. Antigravity has
 offline tests for connected mode ([hosts](docs/hosts.md)). Antigravity reads
 `.agents/` only, so the workspace also gets the rules, recipes (as skills and slash
@@ -249,6 +254,10 @@ records until reopened). `torque engagement list --workspace . [--kind client|in
 shows both kinds.
 Concurrent initiative lifecycle updates retain each history entry.
 
+New clients and initiatives need a folder name that works on Windows, macOS
+and Linux. If a name would produce a reserved Windows name such as `con`, add
+another word. [Existing registrations keep their names](docs/engagement-records.md#clients-and-initiatives).
+
 Creating `.torque/maintenance` pauses core record/configuration writes, new delegated
 package commands through `torque` (except help), and direct revert wrapper admission in
 every workspace mode. It does not cancel work already admitted or stop every direct
@@ -261,16 +270,16 @@ removing the flag resumes admission. The workflow updater remains available. See
 | Work | Interface |
 | --- | --- |
 | Discovery, architecture, Flow review, migration planning, training, release notes | 54 conversational workflows (guided and native), including all 42 original command mappings |
-| Resume and hand over work | Private client context, append-only session/change records, captured evidence and Markdown/JSON handoffs. `torque session add` records what a check rested on (`--check`, `--as-user`, `--in-org`, `--not-covered`), several `--evidence` files, a `--corrects` link and a `--change` link, or all of it from `--input FILE`; `torque context` leads with where things stand and says what it left out; `torque handoff --since/--change` is written for the task in hand; see [engagement records](docs/engagement-records.md) |
-| Org and metadata investigation | `torque advisory`; use current official Salesforce CLI, skills and MCP tools alongside it |
-| Check a change before and after a deploy | `torque check metadata` (field access, descriptions, fragile flows, hard-coded Ids, profiles, managed components, with Salesforce Code Analyzer merged in when installed), `torque check result` (a saved deploy result on one screen) and `torque check deployed` (what landed in the org); the first two also run in build-only mode; see [checks](docs/checks.md) |
+| Resume and hand over work | `torque session add` keeps the basis for a check (`--check`, `--as-user`, `--in-org`, `--not-covered`), a reference and hash for each `--evidence` file and links to corrections and changes (`--corrects`, `--change`). It can also read `--input FILE`. `torque context` starts with where things stand. `torque handoff` produces Markdown or JSON. See [engagement records](docs/engagement-records.md). |
+| Org and metadata investigation | `torque advisory` lists incomplete evidence and impact checks. `receipt --strict` exits 3 for an incomplete report, including a field from a different object. Use current official Salesforce CLI, skills and MCP tools alongside it. |
+| Check a change before and after a deploy | `torque check metadata` checks field access, descriptions, fragile flows, hard-coded Ids, profiles and managed components. It includes Salesforce Code Analyzer findings when the analyzer runs. `torque check result` summarizes a saved deploy result. Both run in build-only mode. `torque check deployed` compares supported components with the org and flags conflicting Flow version readings. See [checks](docs/checks.md). |
 | Salesforce practice | Eight [skills](docs/skills.md): the build standard (descriptions, simplest option first, access with every field), flows, the delivery lifecycle, architecture, SOQL and Code Analyzer review, plus NPSP (with PMM and Outbound Funds) and Nonprofit Cloud, including NPSP to Nonprofit Cloud migration |
 | Deploy, data operations and scoped recovery | `torque deploy`, `torque data`, `torque org`, `torque recover` |
 | QA, debug logs, browser flows and probes | `torque qa`, `logs`, `browser`, `probes`; coverage and limits depend on the configured adapter |
-| Sign a browser in without a password | `torque browser login` sends a browser tab (or a scripted browser) through the Salesforce front door with the CLI's existing authorization; the sign-in address never reaches the session, and the agent then checks the page's user. One live host-tab run so far: see [browser sign-in](docs/browser-sign-in.md) |
-| Lessons from earlier work | `torque session add --learned`, `torque lesson for`, a lessons block in `torque context` and before `torque deploy` and `torque data`; `torque lesson review` and `promote`; see [lessons](docs/lessons.md) |
-| Hide personal details from an AI (optional) | `torque mask copy` writes a copy of a text with names and numbers replaced, on your own computer; `torque mask restore` puts them back into the answer. Needs an extra install and two free language models; a person still reads every copy ([guide](docs/masking.md)) |
-| Meeting preparation and prompt contracts | Optional `torque meeting` and `ai-regression`; live model-provider behavior remains experimental |
+| Sign a browser in without a password | `torque browser login` uses existing CLI access. It prints a local address for a tab and sends the sign-in address to the browser. Check the user on the page. For scripts, `--storage-state` saves a private session file. One live host-tab run so far: see the [browser sign-in guide](docs/browser-sign-in.md). |
+| Lessons from earlier work | `torque session add --learned` saves what a session taught. By default, a new lesson waits for review before `torque context`, `torque deploy` or `torque data` shows it, though `torque lesson for` can show it sooner as a hint. See [lesson review and promotion](docs/lessons.md). |
+| Hide personal details from an AI (optional) | `torque mask copy` replaces details it detects on your computer. It can miss some. Review every copy. `torque mask restore` puts saved values back and counts unknown placeholders. Masking needs an extra install and two free language models. See the [guide](docs/masking.md). |
+| Meeting preparation and prompt contracts | Optional `torque meeting` prepares pictures, counts and the timeline together before replacing a meeting. Live model-provider behavior in meeting analysis and `ai-regression` remains experimental. |
 
 ## Optional workspace controls
 
@@ -288,6 +297,9 @@ or an automated reviewer) grants non-production writes instead, so a session can
 unattended, and every decision records who made it. The
 catalogue's `qa-token-*` entries only manage legacy QA skip records kept for compatibility;
 no workflow depends on them.
+
+If recording an approval use stops halfway, the approval counts as used. Retrying
+can finish the activity log. A repair never starts the action.
 
 Extensible tools such as Git, linters and search tools with preprocessors require review
 in connected mode. Run untrusted project tooling in an isolated account or container
@@ -319,14 +331,21 @@ scripts. Recovery is scoped; it is not a universal undo or Salesforce backup.
 
 For a metadata recovery bundle, use `torque deploy --metadata Type:Name` with
 explicit `--target-org`, `--workspace` and `--client` values; repeat `--metadata`
-for each component. Manifest-only, source-directory and dry-run deploys do not
-capture a complete before-state. Bulk update/upsert bundles include a separate
-`replay.csv` with record IDs and null markers for reviewed manual recovery. Use
-`--line-ending LF` when replaying it with `sf data update bulk`; relationship
-columns and automation effects need the review described in
-[package migration](docs/package-migration.md). Deploys save an asynchronous job
-ID and queue the job before waiting (33 minutes by default), so interrupted waits
-can be resolved by exact-job polling. Temporary deployment projects stay at short
+for each component. Undo covers [these component kinds](docs/package-migration.md#recovery-and-local-state-safety).
+Manifest-only, source-directory and dry-run deploys do not capture a complete before-state. For a mix of new and existing components with complete
+records from before and after, undo restores the saved versions and leaves the new
+components in place (exit 21 on success).
+For bulk updates and upserts, `replay.csv` holds captured values for existing rows,
+with record IDs and null markers for manual recovery. An upsert
+that finds no existing rows creates no replay file. Some older bundles also lack it.
+If Torque cannot match a completed upsert's updated IDs to its backup, check the
+job results before recovery. Do not resubmit a successful write.
+Before replaying a file, review relationship columns, skipped literal `#N/A` text
+and automation effects as described in
+[package migration](docs/package-migration.md). Use `--line-ending LF` with `sf data update bulk`.
+For a pending deploy, Torque saves the job ID
+when returned and tries to queue it before waiting (33 minutes by default). `--async` skips the
+wait. If you see a queue warning, check the exact job by ID. Temporary deployment projects stay at short
 private paths until the job is terminal. Completion without a captured after-state
 requires manual recovery review.
 
@@ -339,8 +358,13 @@ changes are serialized. See
 [package safety and limits](docs/package-migration.md#recovery-and-local-state-safety).
 
 `torque doctor --for salesforce` checks local dependencies without contacting an
-org. After installing a newer version, `torque workspace upgrade PATH --check`
-previews workflow updates; applying them preserves local customizations.
+org. In a connected workspace, `torque doctor --workspace PATH --client NAME --live`
+also compares approved org identities with the client's agreement. The JSON field
+`org_calls` tells you whether Torque attempted a lookup, even if it failed.
+
+After installing a newer version, `torque workspace upgrade PATH --check`
+previews workflow updates. An ordinary upgrade keeps customized recipes but replaces edits
+inside the Torque block in `AGENTS.md`. Keep your instructions outside that block.
 [Workspace upgrades](docs/workspace-upgrades.md).
 
 ## Test records
@@ -355,6 +379,7 @@ previews workflow updates; applying them preserves local customizations.
 - [A dropped line during a deploy and slow answers from the org](docs/validation-alpha27.md)
 - [Build-only mode reads a command to the end](docs/validation-alpha28.md)
 - [Repairs from a review of the whole code](docs/validation-alpha29.md)
+- [Backups, partial undo and a second review of the code](docs/validation-alpha30.md)
 
 ## Product direction
 

@@ -31,15 +31,17 @@ Marks used in this skill:
 Two read-only commands answer most first questions:
 
 ```sh
-torque advisory flow --target-org ALIAS --api-name Flow_Api_Name
+torque advisory flow --target-org ALIAS --api-name Flow_Api_Name --json
 torque advisory impact --target-org ALIAS --sobject Object__c
 ```
 
 The first reports whether the flow has an active version, read from `FlowDefinition` and
-`FlowDefinitionView`. The second lists active Apex triggers, record-triggered flows,
-validation rules and workflow rules on the object and prints what it does not cover. Process
-Builder processes, scheduled flows and managed-package automation can be missing from it:
-look for those yourself (`references/build-checklist.md`, step 1).
+`FlowDefinitionView`. Check for one match in each and compare the Tooling `active_version_id`
+with the intended version. The second previews updates by default. It looks for matching
+active Apex triggers, record-triggered flows, validation rules and workflow rules (details for
+up to 25 workflow rules). Repeat with `--operation insert` or `--operation delete` as needed.
+Read the gaps. Check Process Builder, schedules and managed packages separately
+(`references/build-checklist.md`, step 1).
 
 ## The standard for every flow
 
@@ -51,19 +53,20 @@ look for those yourself (`references/build-checklist.md`, step 1).
 | 4 | Give every record-triggered flow entry conditions. An update flow runs only when the field that matters changed [DG-RT]. | `[check: flow.no-entry-conditions, flow.reruns-on-every-update]`. Analyzer: `TriggerEntryCriteria`. |
 | 5 | Set the trigger order on every record-triggered flow you add, then rerun the paths that already worked on the object. | By hand: `triggerOrder` in the file [LFS]; Flow Trigger Explorer shows the order. |
 | 6 | Put no Get, Create, Update, Delete or action inside a loop. Collect in the loop, write once after it [TH-FLOW]. | `[check: flow.work-in-loop]`. Analyzer: `DbInLoop`. |
-| 7 | Add a fault path to every data element, action and subflow. It must do the three jobs below. A before-save flow runs no actions [DG-RT]; whether its Get Records offers a fault path, read in Flow Builder. | `[check: flow.no-fault-path]` `faultConnector` on each [SAMPLE-FLOW]; before-save flows are skipped. Analyzer: `MissingFaultHandler`. |
+| 7 | Add a fault path to every data element, action and subflow. It must do the three jobs below. A before-save flow runs no actions [DG-RT]; whether its Get Records offers a fault path, read in Flow Builder. | `[check: flow.no-fault-path]` checks `faultConnector` [SAMPLE-FLOW]. It skips before-save flows and elements it identifies as fault handlers. Analyzer: `MissingFaultHandler`. |
 | 8 | Hard-code no record Id, org URL, user name or profile name. Look up by DeveloperName, or read custom metadata, a custom label or an input variable. | `[check: flow.hard-coded-id]` Ids in values, filters, formulas and templates. Analyzer: `HardcodedId` (Ids only). By hand: search the file for host names and user names. |
 | 9 | Leave the running context at its default unless a requirement says otherwise. A flow that runs in system context without sharing says why in its description. | `[check: flow.system-mode-without-sharing]` `runInMode` [LFS]. |
-| 10 | Describe the flow and every element and resource. Flow description: purpose, trigger and entry conditions, outcome, where it is launched, story or ticket. Never a version number. | `[check: doc.description-missing, doc.flow-elements-undescribed, doc.description-names-version]`. Analyzer: `MissingDescription`. |
+| 10 | Describe the flow and every element and resource. Flow description: purpose, trigger and entry conditions, outcome, where it is launched, story or ticket. Never a version number. | `[check: doc.description-missing, doc.flow-elements-undescribed, doc.description-names-version]`. With a baseline, Torque checks element descriptions only on new names. Check resources by hand. Analyzer: `MissingDescription`. |
 | 11 | Follow the org's naming convention. Where none exists, propose one and use it everywhere. No default or "Copy of" names. | `[check: flow.default-names]`. Analyzer: `DefaultCopy`. By hand: the file name against the agreed pattern. |
 | 12 | New flows carry the current API version. Do not lower a flow's version; treat raising it as a change to test. | `[check: flow.api-version-behind]` `apiVersion` against the project's and the baseline's. |
 | 13 | Test every path: each outcome, bad input, 200 records, a repeat save, the fault path, and as the intended user. | Test results name the user, the org, the flow version and what was not tested. |
 | 14 | Change an existing flow without touching its other logic: retrieve it from the target org first, edit only your elements, never regenerate the whole flow. | The diff against the retrieved baseline shows only your change. |
-| 15 | Deploy deliberately. Afterwards read which version is active and say so. | `torque advisory flow` after the deploy; the active version is the intended one. |
+| 15 | Deploy deliberately. Afterwards read which version is active and say so. | Run `torque advisory flow` with `--json` as above. Compare the active ID with the intended one. |
 
-Run the checks on the change with `torque check metadata PATH --changed-from dry-run.json`:
-it runs Code Analyzer with `--rule-selector Recommended --rule-selector flow` and merges the
-findings. `MissingFaultHandler` and `MissingDescription` are not tagged Recommended, so a
+Save the dry-run JSON as `dry-run.json`. Run `torque check metadata PATH --changed-from dry-run.json`.
+For version changes, run a separate `torque check metadata PATH --baseline DIR` with the prior files.
+Torque tries Code Analyzer on eligible files with `--rule-selector Recommended --rule-selector flow`.
+Check whether it ran before relying on merged findings. `MissingFaultHandler` and `MissingDescription` are not tagged Recommended, so a
 default analyzer run skips them. Without Torque, and for reading results: skill
 `salesforce-code-analyzer-review`.
 
@@ -92,8 +95,9 @@ case: `references/gotchas.md`.
   formula that compares a choice field to text sees the label, not the value (both
   field-reported, with checks in `references/gotchas.md`).
 - Do not run a system-context flow for guest users on a public site [DG-FORMS].
-- Test it in a browser as the user. Sign the browser in with `torque browser login`
-  (see `torque browser login --help`); do not type a password or paste a sign-in address.
+- Test it in a browser as the user. Run `torque browser login --target-org ALIAS --workspace W --client NAME`.
+  Open the printed local address in the tab and check the user. Never type a password or
+  paste the Salesforce sign-in address.
 
 ## Activation and versions
 

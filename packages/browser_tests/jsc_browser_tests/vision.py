@@ -35,7 +35,6 @@ from jsc_common.workspace import external_ai_disabled, workspace_root, state_dir
 from jsc_common.models import DEFAULT_GEMINI_MODELS, GEMINI_TRUST_MESSAGE, after_others, gemini_models
 
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -46,16 +45,21 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from torque.workspace import is_link
+
+from .sf_client import read_evidence
+
 try:  # the shared launcher finds gemini where Windows installs it as a batch file
-    from jsc_common.tools import run as run_tool
+    from jsc_common.tools import run as run_tool, which as which_tool
 except ImportError:
     run_tool = subprocess.run
+    which_tool = shutil.which
 
 
 # The models to try come from jsc_common.models (TORQUE_GEMINI_MODELS overrides the default).
 DEFAULT_MODEL_CHAIN = DEFAULT_GEMINI_MODELS
 DEFAULT_TIMEOUT_S = 90
-STAGING_TTL_S = 3600  # 1h — staging_gc() removes anything older
+STAGING_TTL_S = 3600  # Remove stale staging copies after one hour.
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"  # codex-R1-P2-04: magic-bytes check before staging
 PROMPT_INJECTION_SAFE_RE = re.compile(r"[^A-Za-z0-9._\-]")
@@ -99,18 +103,25 @@ class VisionAnalysisResult:
 
 
 def gemini_available() -> bool:
-    return not external_ai_disabled() and shutil.which("gemini") is not None
+    return not external_ai_disabled() and which_tool("gemini") is not None
 
 
 def staging_gc() -> int:
     """Remove staged .png files older than STAGING_TTL_S. Returns count."""
-    if not state_dir("vision-staging").exists():
+    try:
+        folder = state_dir("vision-staging")
+        if not folder.is_dir() or folder != workspace_root() / "state" / "vision-staging":
+            return 0
+        files = list(folder.glob("*.png"))
+    except (ValueError, OSError, RuntimeError):
         return 0
     now = time.time()
     removed = 0
     # Every version's names: up to alpha 24 a copy was named after its flow, profile and step.
-    for png in state_dir("vision-staging").glob("*.png"):
-        if png.is_symlink():
+    for png in files:
+        if png.is_symlink() or not re.fullmatch(
+            r"(?:frame-[a-f0-9]{32}|[A-Za-z0-9._-]{1,80}-[a-f0-9]{12})\.png", png.name
+        ):
             continue
         try:
             if now - png.stat().st_mtime > STAGING_TTL_S:
@@ -179,12 +190,14 @@ def _stage_screenshot(src_abs: Path, *, flow_name: str, profile: str, step_name:
     # codex-R1-P2-04: magic-bytes check
     if not _is_real_png(resolved):
         return None
-    state_dir("vision-staging").mkdir(parents=True, exist_ok=True, mode=0o700)
-    # Never truncate the random suffix or put input labels in temporary filenames.
-    dst = state_dir("vision-staging") / f"frame-{uuid.uuid4().hex}.png"
     try:
+        folder = state_dir("vision-staging")
+        if folder != workspace_root() / "state" / "vision-staging":
+            return None
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        dst = folder / f"frame-{uuid.uuid4().hex}.png"
         fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
         return None
     try:
         with os.fdopen(fd, "wb") as out, resolved.open("rb") as source:
@@ -302,11 +315,13 @@ def _parse_response(raw: str) -> tuple[str, list[VisionFinding], str]:
     if start == -1 or end == -1 or end <= start:
         return "PARSE_FAIL", [], f"no JSON object in response (got {len(raw)} chars)"
 
+    if raw[:start].rstrip().endswith("[") or raw[end + 1:].strip() not in ("", "```"):
+        return "PARSE_FAIL", [], "expected one JSON object"
     candidate = raw[start : end + 1]
     try:
-        payload = json.loads(candidate)
-    except json.JSONDecodeError as e:
-        return "PARSE_FAIL", [], f"json decode error: {e}"
+        payload = read_evidence(candidate)
+    except ValueError:
+        return "PARSE_FAIL", [], "invalid or ambiguous JSON response"
 
     # The prompt requires an object with a status and a findings list. A response
     # without them is not a review: it must not count as one with nothing found.
@@ -347,6 +362,10 @@ def _parse_response(raw: str) -> tuple[str, list[VisionFinding], str]:
         # but the review is incomplete, not clean.
         return "PARSE_FAIL", parsed, f"{discarded} finding(s) were malformed and discarded"
 
+    if any(f.severity == "P0" for f in parsed):
+        status = "ERROR"
+    elif status == "OK" and any(f.severity in ("P1", "P2") for f in parsed):
+        status = "WARN"
     return status, parsed, "ok"
 
 
@@ -471,7 +490,7 @@ def _analyze_staged(src, staged, flow_name, profile, step_name, models, timeout_
     )
 
 
-_FILENAME_PROFILE_RE = re.compile(r"^[a-z0-9]+_(?P<profile>[a-z0-9_]+?)_[a-z0-9_]+$", re.IGNORECASE)
+_FILENAME_PROFILE_RE = re.compile(r"^smoke_(?P<profile>[a-z0-9_-]+)_home$", re.IGNORECASE)
 
 
 def _profile_from_filename(stem: str, default: str) -> str:
@@ -502,16 +521,36 @@ def analyze_run_screenshots(
     from the filename when available (closes R1 codex-R1-P2-08).
     """
     rd = Path(run_dir)
-    if not rd.exists() or not rd.is_dir():
+    if is_link(rd) or not rd.is_dir():
         return []
+    # The short command saves the manifest one level above the run folder.
+    # Only derive a child from a run ID, never follow paths from a saved report.
+    from .diagnostics import artifact_child
+    profiles = {}
+    manifest = rd / "manifest.json"
+    if not is_link(manifest) and manifest.is_file():
+        try:
+            data = read_evidence(manifest.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict):
+                cells = data.get("cells")
+                if isinstance(cells, list):
+                    profiles = {c["artifact_dir"]: c["profile"] for c in cells
+                                if isinstance(c, dict) and isinstance(c.get("artifact_dir"), str)
+                                and isinstance(c.get("profile"), str) and c["profile"].strip()}
+                runid = data.get("runid")
+                if isinstance(runid, str) and runid:
+                    nested = artifact_child(rd, runid)
+                    if not is_link(nested) and nested.is_dir():
+                        rd = nested
+        except (OSError, ValueError, RuntimeError):
+            pass  # Older runs can still be reviewed from the supplied folder.
     results: list[VisionAnalysisResult] = []
-    shots = list(rd.glob("*.png"))
-    for cell in rd.iterdir():
-        if re.fullmatch(r"c[0-9]+", cell.name) and cell.is_dir() and not cell.is_symlink():
-            shots.extend(cell.glob("*.png"))
-    for png in sorted(path for path in shots if path.is_file()):
+    folders = [rd, *(p for p in rd.iterdir() if re.fullmatch(r"c[0-9]+", p.name) and not is_link(p) and p.is_dir())]
+    shots = (p for folder in folders for p in folder.iterdir()
+             if p.suffix.lower() == ".png" and not is_link(p) and p.is_file())
+    for png in sorted(shots, key=lambda p: p.relative_to(rd).as_posix()):
         step = png.stem
-        per_shot_profile = _profile_from_filename(step, default=profile)
+        per_shot_profile = profiles.get(png.parent.name) or _profile_from_filename(step, default=profile)
         results.append(
             analyze_screenshot(
                 png,

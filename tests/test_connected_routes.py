@@ -116,7 +116,8 @@ B = lambda cmd: K("Bash", {"command": cmd})
     ("env sf apex run -o acme-prod", [("org_write", "acme-prod")]),
     # A read with a variable set for it keeps its route (and so its data class) and is asked about.
     ("HOME=/tmp/x sf data query -q x -o acme-prod", [("read", "acme-prod"), ("unverifiable", "acme-prod")]),
-    ("env HOME=/tmp/x sf apex run -o acme-prod", [("unverifiable", "acme-prod")]),
+    # A write keeps its route too: the two together are refused, so a yes cannot replace the approval.
+    ("env HOME=/tmp/x sf apex run -o acme-prod", [("org_write", "acme-prod"), ("unverifiable", "acme-prod")]),
     ("xargs sf apex run -o acme-prod", [("unverifiable", None), ("org_write", "acme-prod")]),
     ("script -q /dev/null torque approval grant req-1", [("unverifiable", None), ("admin", None)]),
     ("find . -name x -exec sf apex run -o acme-prod \\;", [("unverifiable", None), ("org_write", "acme-prod")]),

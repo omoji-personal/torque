@@ -480,3 +480,28 @@ def test_a_trigger_switched_off_since_the_baseline_is_a_change(tmp_path):
     code_pair(tmp_path, "before"), code_pair(tmp_path, "now", status="Inactive")
     [c] = scope.with_baseline([str(tmp_path / "now")], str(tmp_path / "before")).everything
     assert c.status == "changed"
+
+
+@pytest.mark.parametrize("settings", ["", "<ApexTrigger>", "<Flow/>", "<ApexTrigger/>"])
+def test_bad_companion_does_not_turn_a_trigger_into_code_only(tmp_path, settings):
+    from pathlib import Path
+    code = code_pair(tmp_path, "source")
+    Path(code.path + "-meta.xml").write_text(settings, encoding="utf-8")
+    [source] = components.read_file(code.path)
+    org = code_pair(tmp_path, "org")
+    assert compare.compare(source, org, RETRIEVED).status == "could-not-compare"
+    assert "-meta.xml" in source.error
+    assert compare.compare(code_pair(tmp_path, "alone", settings=False), org, RETRIEVED).status == "same"
+
+
+@pytest.mark.parametrize("data", [b"\xff", b"", b" \r\n"])
+def test_damaged_code_is_not_evidence_of_a_match(tmp_path, data):
+    from pathlib import Path
+    pair = []
+    for side, content in (("source", data), ("org", data.replace(b"\xff", b"\xfe"))):
+        code = code_pair(tmp_path, side)
+        Path(code.path).write_bytes(content)
+        pair.extend(components.read_file(code.path))
+    assert compare.compare(*pair, RETRIEVED).status == "could-not-compare"
+    sc = scope.with_baseline([str(tmp_path / "source")], str(tmp_path / "org"))
+    assert sc.unchanged == 0 and sc.in_scope[0].error

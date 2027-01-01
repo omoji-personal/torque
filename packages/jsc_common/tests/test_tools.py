@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -79,17 +80,34 @@ def test_run_passes_an_ordinary_command_on_unchanged(monkeypatch):
     assert seen == [((argv,), {"capture_output": True, "timeout": 5})]
 
 
-def test_text_output_is_read_as_utf8_on_windows_unless_stated(monkeypatch):
+@pytest.mark.parametrize("system,preferred,expected", [
+    ("posix", "UTF-8", None), ("posix", "ANSI_X3.4-1968", "utf-8"),
+    ("nt", "UTF-8", "utf-8"), ("nt", "cp1252", "utf-8"),
+])
+def test_text_output_is_read_as_utf8_on_windows_unless_stated(monkeypatch, system, preferred, expected):
+    monkeypatch.setattr(tools, "os", SimpleNamespace(name=system, path=os.path, pathsep=os.pathsep, fspath=os.fspath))
+    monkeypatch.setattr(tools.locale, "getpreferredencoding", lambda _: preferred)
     seen = {}
     monkeypatch.setattr(subprocess, "run", lambda *args, **options: seen.update(options))
     tools.run(["missing-tool"], text=True, env={"PATH": ""})
-    # Elsewhere the locale already gives UTF-8; Windows would use the ANSI code page.
-    assert seen.get("encoding") == ("utf-8" if os.name == "nt" else None)
+    assert seen.get("encoding") == expected
     tools.run(["missing-tool"], text=True, encoding="cp1252", errors="strict", env={"PATH": ""})
     assert (seen["encoding"], seen["errors"]) == ("cp1252", "strict")
     seen.clear()
     tools.run(["missing-tool"], capture_output=True, env={"PATH": ""})
     assert "encoding" not in seen
+
+
+@pytest.mark.skipif(os.name != "nt", reason="batch files are a Windows matter")
+@pytest.mark.parametrize("ext", [".bat", ".cmd"])
+def test_quoted_path_and_percent_in_batch_name(tmp_path, ext):
+    echo = touch(tmp_path / "echo.py", "import json, sys\nsys.stdout.buffer.write(json.dumps(sys.argv[1:]).encode())\n")
+    batch = touch(tmp_path / "Acmé %OS%" / ("echo-args" + ext), '@echo off\r\n"%ACME_PY%" "%ACME_ECHO%" %*\r\n')
+    env = {**os.environ, "PATH": f'"{batch.parent}"', "OS": "Windows_NT",
+           "ACME_PY": sys.executable, "ACME_ECHO": str(echo)}
+    done = tools.run(["echo-args", *AWKWARD], capture_output=True, text=True, timeout=120, env=env)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == AWKWARD
 
 
 @pytest.mark.skipif(os.name != "nt", reason="batch files are a Windows matter")

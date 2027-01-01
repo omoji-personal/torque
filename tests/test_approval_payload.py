@@ -154,6 +154,16 @@ def test_a_body_file_that_is_missing_is_named_at_the_request(setup):
         approve(setup, REST + " --body @absent.json", {})
 
 
+def test_a_missing_file_does_not_hide_a_missing_component(tmp_path):
+    (tmp_path / "force-app").mkdir()
+    (tmp_path / "sfdx-project.json").write_text(
+        json.dumps({"packageDirectories": [{"path": "force-app"}]}), encoding="utf-8")
+    argv = "sf project deploy start -m Flow:Acme --post-destructive-changes absent.xml".split()
+    problems = approval.payload_problems(argv, tmp_path)
+    assert any("absent.xml does not exist" in s for s in problems)
+    assert any("Flow:Acme has no file" in s for s in problems)
+
+
 @pytest.mark.parametrize("command,changed", [
     ("sf data update record -s Account -i 001000000000001AAA -v Name=A", "data/notes.txt"),    # a command word
     ("sf project deploy start -m Flow:Other --results-dir out", "out/results.json"),            # where it writes
@@ -284,7 +294,6 @@ def test_a_replacement_that_is_not_a_regular_file_is_refused(setup, no_waiting, 
         approve(setup, SOURCE, {"sfdx-project.json": json.dumps(config)})
 
 
-@posix_only
 def test_an_approval_reads_a_linked_forceignore(setup):
     (setup[3] / "shared-ignore").write_text("a", encoding="utf-8")
     (setup[3] / ".forceignore").symlink_to("shared-ignore")
@@ -294,12 +303,11 @@ def test_an_approval_reads_a_linked_forceignore(setup):
     assert not use()[0]
 
 
-@posix_only
 def test_a_delegated_approver_is_not_led_outside_by_a_package_folder(setup):
     outside = setup[3].parent / "outside"
     outside.mkdir()
     (outside / ".forceignore").write_text("", encoding="utf-8")
-    (setup[3] / "linked").symlink_to(outside)
+    (setup[3] / "linked").symlink_to(outside, target_is_directory=True)
     (setup[3] / "sfdx-project.json").write_text(
         json.dumps({"packageDirectories": [{"path": "force-app"}, {"path": "linked"}]}), encoding="utf-8")
     [problem] = approval.payload_root_problems(SOURCE.split(), setup[3])
@@ -451,3 +459,95 @@ def test_a_package_entry_of_the_wrong_kind_is_passed_over(setup, project):
     assert setup[3] / SRC / "classes/A.cls" in approval.payload_files(VERSION.split(), setup[3])
     _, found = approval._package_version(VERSION.split(), setup[3])
     assert found is isinstance(project["packageDirectories"][0]["package"], str)
+
+
+@pytest.mark.parametrize("source", ["cwd", "direct", "plan", "replacement", "project"])
+def test_request_for_acme_does_not_collect_beta_files(setup, source):
+    root, cid, _, project = setup
+    beta = root / "clients/beta"
+    foreign = beta / "contacts.json"
+    foreign.write_text("[]", encoding="utf-8")
+    argv = ["sf", "data", "import", "tree", "--files", str(foreign)]
+    if source == "cwd":
+        project = beta
+        argv = ["sf", "data", "import", "tree", "--files", "contacts.json"]
+    elif source == "plan":
+        argv = ["sf", "data", "import", "tree", "--plan", "plan.json"]
+        (project / "plan.json").write_text(json.dumps([{"sobject": "Contact", "files": [str(foreign)]}]),
+                                            encoding="utf-8")
+    elif source in ("replacement", "project"):
+        argv = ["sf", "project", "deploy", "start", "-d", "force-app"]
+        cfg = {"packageDirectories": [{"path": "force-app"}], "replacements": [{"replaceWithFile": str(foreign)}]}
+        if source == "project":
+            cfg = {"packageDirectories": [{"path": str(beta)}]}
+            argv = ["sf", "project", "deploy", "start"]
+        (project / "sfdx-project.json").write_text(json.dumps(cfg), encoding="utf-8")
+    with pytest.raises(ws.WorkspaceError, match="another client"):
+        approval.create_request(root, "Acme", cid, "acme-sbx", argv=[*argv, "-o", "acme-sbx"],
+                                resolve=ORGS.get, cwd=project)
+    assert not approval.list_requests(root, "Acme")
+
+
+def _deploy(setup, folder, cwd=None):
+    root, cid, _, project = setup
+    return approval.create_request(root, "Acme", cid, "acme-sbx", resolve=ORGS.get, cwd=cwd or project,
+                                   argv=["sf", "project", "deploy", "start", "-d", str(folder), "-o", "acme-sbx"])
+
+
+@pytest.mark.parametrize("place", ["clients", "initiatives", "CLIENTS", ".", "..", "clients/beta", "other", "other/clients"])
+def test_request_refuses_a_folder_that_holds_other_clients(setup, place):
+    root = setup[0]
+    folder = root / place
+    if place.startswith("other"):
+        other = ws.init_workspace(root.parent / "other", "Beta")
+        ws.add_client(other, "Beta")
+        folder = root.parent / place
+    (root / "initiatives").mkdir(exist_ok=True)
+    if not folder.is_dir():
+        pytest.skip("names differ by case here")
+    for parent in {folder, *([folder / "beta"] if (folder / "beta").is_dir() else [])}:
+        (parent / "A.cls").write_text("x", encoding="utf-8")
+    with pytest.raises(ws.WorkspaceError, match="another client"):
+        _deploy(setup, folder)
+    assert not approval.list_requests(root, "Acme")
+
+
+def test_the_clients_own_folder_and_a_plain_folder_named_clients_can_be_approved(setup):
+    root, _, _, project = setup
+    for folder in (root / "clients/acme/force-app/classes", project / "clients/classes"):
+        folder.mkdir(parents=True)
+        (folder / "A.cls").write_text("x", encoding="utf-8")
+        assert _deploy(setup, folder)["payload_digest"]
+
+
+def test_a_linked_package_folder_is_bound_by_its_content(setup, tmp_path):
+    root, cid, _, project = setup
+    shared = tmp_path / "shared" / "classes"
+    shared.mkdir(parents=True)
+    (shared / "A.cls").write_text("x", encoding="utf-8")
+    try:
+        (project / "shared-app").symlink_to(shared.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("links unavailable")
+    (project / "sfdx-project.json").write_text(json.dumps({"packageDirectories": [{"path": "shared-app"}]}),
+                                               encoding="utf-8")
+    req = approval.create_request(root, "Acme", cid, "acme-sbx", resolve=ORGS.get, cwd=project,
+                                  argv=["sf", "project", "deploy", "start", "-o", "acme-sbx"])
+    before = approval.payload_digest(req["payload_argv"], project)[0]
+    assert before == req["payload_digest"]
+    (shared / "A.cls").write_text("y", encoding="utf-8")
+    assert approval.payload_digest(req["payload_argv"], project)[0] != before
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_request_does_not_include_another_workspace_under_the_clients_folder(setup, relative):
+    root, cid, _, project = setup
+    copied = ws.init_workspace(root / "clients/acme/artifacts/copy", "Beta")
+    beta = ws.add_client(copied, "Beta")
+    source = beta / "records.json"
+    source.write_text("[]", encoding="utf-8")
+    argv = ["sf", "data", "import", "tree", "--files", source.name if relative else str(source), "-o", "acme-sbx"]
+    with pytest.raises(ws.WorkspaceError, match="another client"):
+        approval.create_request(root, "Acme", cid, "acme-sbx", argv=argv, resolve=ORGS.get,
+                                cwd=beta if relative else project)
+    assert not approval.list_requests(root, "Acme")

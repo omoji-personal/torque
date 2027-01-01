@@ -29,7 +29,8 @@ def query_backend(records, calls, *, omit=None):
     def run(command, **kwargs):
         calls.append(command)
         if command[1:3] == ['sobject', 'describe']:
-            return 0, json.dumps({'result': {'fields': [{'name': name, 'type': 'string'} for name in fields]}}), ''
+            return 0, json.dumps({'result': {'fields': [{'name': name, 'type': 'string', 'deprecatedAndHidden': False}
+                                                         for name in fields]}}), ''
         query = command[command.index('--query') + 1]
         selected = query.split(' FROM ')[0].removeprefix('SELECT ').split(',')
         ids = set(re.findall(r"'([A-Za-z0-9]+)'", query))
