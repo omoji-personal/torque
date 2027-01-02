@@ -40,6 +40,9 @@ options to both commands.
    - `could-not-compare` or `not-in-org` gives no comparison. If the latest flow is inactive,
      check which version should run. Activate it only if intended and authorized, then recheck.
 
+   Exit 3 means that the org could not be read, or that something in the change could not. The last
+   line names it. Read it again or look at it in the org before calling the deploy verified.
+
    Exit 2 with "No comparable components were selected" means no org read was attempted. Check for
    missing local files, an empty result or only unchanged, deleted, failed or unsupported items.
    Confirm each deletion in the org itself.

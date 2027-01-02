@@ -18,7 +18,9 @@ given or the current documentation. field-reported = seen in real client work.
 With Torque, save the dry-run JSON as `dry-run.json` first. Run
 `torque check metadata PATH --changed-from dry-run.json`. It looks for local files for
 components reported as Created, Changed or Failed. It tries the analyzer on eligible flow,
-Apex and component files, merges findings and says when the analyzer did not run.
+Apex and component files and merges findings. When the analyzer broke off or one of its
+engines did not start, it names it with the reason and ends with exit 3. When it is not
+installed, the last line says that only Torque's own rules ran.
 To run the analyzer directly, use this command.
 
 ```sh

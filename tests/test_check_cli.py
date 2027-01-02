@@ -71,21 +71,23 @@ def test_text_report_first_and_last_lines(tmp_path, no_analyzer):
     lines = out.strip().splitlines()
     assert code == 0 and lines[0].startswith("Scope: everything under")
     # no change scope: a field without a grant may not be new, so it is a warning, not an error (Gemini F-12)
-    assert lines[-2].startswith("Totals: 0 error(s)") and "Not checked:" in lines[-2]
-    assert re.fullmatch(r"Coverage: \d+ components in scope, all checked\.", lines[-1]), lines[-1]
+    assert lines[-3].startswith("Totals: 0 error(s)") and "Not checked:" in lines[-3]
+    assert re.fullmatch(r"Coverage: \d+ components in scope, all checked\.", lines[-2]), lines[-2]
+    assert lines[-1] == "Torque's own rules only, Code Analyzer is not installed."
     assert "Code Analyzer: not installed, so its rules did not run" in out
     assert "sf plugins install code-analyzer" in out
     assert out.index("access.field-without-grant") < out.index("flow.no-fault-path")   # most severe first
 
 
-def test_the_last_line_names_what_the_change_holds_and_the_check_did_not_look_at(tmp_path, no_analyzer):
+def test_the_coverage_line_names_what_the_change_holds_and_the_check_did_not_look_at(tmp_path, no_analyzer):
     t = e10_project(tmp_path)
     extra = t.root / "force-app/main/default/reports/Sales"
     extra.mkdir(parents=True)
     (extra / "Monthly.report-meta.xml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<Report xmlns="http://soap.sforce.com/2006/04/metadata">\n'
         "    <name>Monthly</name>\n</Report>\n", encoding="utf-8")
-    last = lambda *options: run("check", "metadata", str(t.root), *options)[1].strip().splitlines()[-1]
+    last = lambda *options: next(line for line in reversed(run("check", "metadata", str(t.root), *options)[1].splitlines())
+                                 if line.startswith("Coverage: "))
     # A folder: the file of a type without rules is named as it is written.
     assert last().endswith("Not checked: Report:Sales/Monthly (no rules for this type)."), last()
     # A deploy result: also what has no file here and what the deploy deleted.
@@ -186,9 +188,10 @@ def test_docs_name_every_rule():
     assert not missing
 
 
-def coverage(*args):
-    code, out, err = run("check", "metadata", *map(str, args), "--json")
-    assert code == 0, err
+def coverage(*args, code=0):
+    """`code` 3: something asked for was not looked at."""
+    got, out, err = run("check", "metadata", *map(str, args), "--json")
+    assert got == code, err
     found = json.loads(out)
     validate(found, SCHEMA)
     return found["coverage"], found
@@ -228,7 +231,7 @@ def test_file_open_denied_is_also_reported_on_windows(tmp_path, monkeypatch):
         return original(name, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", denied)
-    seen, _ = coverage(tmp_path, "--analyzer", "off")
+    seen, _ = coverage(tmp_path, "--analyzer", "off", code=3)
     assert seen["not_checked"] == [{"name": "Monthly.report-meta.xml", "why": "the file could not be read"}]
 
 
@@ -239,7 +242,7 @@ def test_an_unreadable_file_of_a_type_without_rules_is_named(tmp_path):
     try:
         if os.access(path, os.R_OK):
             pytest.skip("this user reads every file")
-        seen, _ = coverage(tmp_path, "--analyzer", "off")
+        seen, _ = coverage(tmp_path, "--analyzer", "off", code=3)
     finally:
         path.chmod(0o600)
     assert seen["not_checked"] == [{"name": "Monthly.report-meta.xml", "why": "the file could not be read"}]
@@ -264,7 +267,7 @@ def test_each_item_is_counted_once_under_its_full_name(tmp_path):
     names = lambda *args: [item["name"] for item in coverage(*args, "--analyzer", "off")[0]["not_checked"]]
     assert sorted(names(tmp_path)) == ["ListView:Account.All", "ListView:Contact.All", "Report:Sales/Monthly"]
     assert sorted(names(tmp_path, report.parent)) == sorted(names(tmp_path))                    # one path inside another
-    twice = coverage(tmp_path, "--only", "CustomField:A.B__c", "--only", "customfield:a.b__c", "--analyzer", "off")[0]
+    twice = coverage(tmp_path, "--only", "CustomField:A.B__c", "--only", "customfield:a.b__c", "--analyzer", "off", code=3)[0]
     assert twice["in_change"] == 1
     for asked in ("Report:Monthly", "Report:Sales/Monthly"):
         assert coverage(tmp_path, "--only", asked, "--analyzer", "off")[0]["not_checked"] == [
@@ -308,6 +311,7 @@ def test_unusable_check_config_is_reported_without_copying_its_contents(tmp_path
 def test_a_new_layout_has_no_baseline_to_check(tmp_path):
     before = Tree(tmp_path / "before")
     after = Tree(tmp_path / "after")
+    metadata_file(before.root / "layouts/Account-Other.layout-meta.xml", "Layout")
     metadata_file(after.root / "layouts/Account-Acme.layout-meta.xml", "Layout")
     seen, _ = coverage(after.root, "--baseline", before.root, "--analyzer", "off")
     assert seen["checked"] == 0

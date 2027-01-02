@@ -9,6 +9,7 @@ from jsc_common.coverage import closing_line
 
 from . import analyzer, config, rules, scope as scopes
 from .components import find_project
+from .gaps import gap
 from .model import Finding
 
 SCHEMA_VERSION = 1
@@ -90,15 +91,19 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
     others = sc.left_out(ignored_components)
     left = _not_looked_into(in_scope, sc, run) + others
     total = len(in_scope) + len(others)
+    gaps = _gaps(in_scope, sc, paths) + run.gaps()
     return {
         "schema_version": SCHEMA_VERSION,
         "command": "torque check metadata",
         "base": Path(base).as_posix(),
         "scope": _scope(sc, in_scope, ignored_components, paths, base),
         "analyzer": {"mode": analyzer_mode, "status": run.status, "detail": run.detail,
-                     "rule_selectors": list(analyzer.SELECTORS) if run.status == "ran" else [],
+                     "rule_selectors": list(analyzer.SELECTORS) if run.status in ("ran", "partial") else [],
                      "targets": run.targets, "findings": run.violations, "reported_once_with_torque": run.merged,
-                     "versions": run.versions, "summary": run.line()},
+                     "versions": run.versions, "engines_not_run": dict(sorted(run.not_run.items())),
+                     "findings_without_a_file": run.unplaced, "summary": run.line()},
+        "complete": not gaps,
+        "gaps": gaps,
         "findings": [_finding(f, base) for f in kept],
         "totals": _totals(kept),
         "ignored": {"config": Path(cfg.path).as_posix() if cfg.path else None, "rules": sorted(ignored),
@@ -111,6 +116,24 @@ def check(paths: list[str], *, changed_from: str | None = None, baseline: str | 
     }
 
 
+ORIGINAL = "its original in the baseline could not be read, so what it lost could not be compared"
+
+
+def _gaps(in_scope, sc, paths) -> list[dict]:
+    """What the scope asked for and no rule, or no comparison, could look at."""
+    if sc.nothing_there:
+        return [gap(", ".join(paths), "no Salesforce metadata file found there",
+                    "Give the folder or files that hold the metadata, such as force-app.")]
+    fix = "Correct the file or retrieve it again, then check again."
+    unreadable = [f"{c.type}:{c.name}" for c in in_scope if c.error] + sc.unreadable
+    here = {f"{c.type}:{c.name}" for c in in_scope}
+    return ([gap(name, scopes.UNREADABLE, fix) for name in unreadable]
+            + [gap(name, ORIGINAL, "Retrieve the original again, or compare the two files yourself.")
+               for name in sc.originals_unreadable if name in here]
+            + [gap(name, scopes.NO_FILE, "Check the name, and give the folder that holds its file.")
+               for name in sc.missing])
+
+
 def _not_looked_into(in_scope, sc, run) -> list[tuple[str, str]]:
     """The components in scope whose content no rule read, each with the reason."""
     out = []
@@ -118,7 +141,10 @@ def _not_looked_into(in_scope, sc, run) -> list[tuple[str, str]]:
         why = None
         if c.error:
             why = scopes.UNREADABLE
-        elif c.type in scopes.BUNDLE_TYPES.values() and run.status != "ran":
+        elif f"{c.type}:{c.name}" in sc.originals_unreadable:
+            why = ORIGINAL
+        elif c.type in scopes.BUNDLE_TYPES.values() and (run.status not in ("ran", "partial")
+                                                         or "eslint" in run.not_run):
             why = "only Code Analyzer reads this type, and it did not run"
         elif c.type in ("FlexiPage", "Layout") and sc.mode != "baseline":
             why = "read only against a --baseline"
@@ -141,6 +167,7 @@ def _scope(sc, in_scope, ignored_components, paths, base) -> dict:
         "not_found": sc.not_found, "deleted": sc.deleted,
         "types_without_rules": dict(sorted(sc.unsupported.items())),
         "unreadable_files": sum(1 for c in in_scope if c.error) + len(sc.unreadable),
+        "originals_unreadable": sc.originals_unreadable,
         "deploy_result": ({"id": sc.result.id, "status": sc.result.status, "check_only": sc.result.check_only}
                           if sc.result else None),
     }
@@ -182,6 +209,8 @@ def _not_checked(sc, ctx, run) -> list[str]:
                "(`torque check deployed` reads the org's grants)")
     out.append("flow activation in the org (`torque check deployed`)")
     out.append("whether descriptions and help text are right, only that they are there")
-    if run.status not in ("ran", "not-applicable"):
+    if run.status not in ("ran", "partial", "not-applicable"):
         out.append("Code Analyzer's rules")
+    elif run.not_run:
+        out.append(f"the rules of Code Analyzer's engines {', '.join(sorted(run.not_run))}")
     return out + ctx.not_checked

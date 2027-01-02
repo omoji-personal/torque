@@ -18,7 +18,8 @@ access. The fix is then a small change like any other.
    a description on each component and help text on fields users fill in. For fields that take
    field permissions, include the permission set grant in the same change. Check the page users open.
 5. Check the files: `torque check metadata <project-folder> --only <Type:Name>` (one `--only` per
-   component). Fix each error and warning, or record why one does not apply.
+   component). Fix each error and warning, or record why one does not apply. On exit 3, name
+   what the last line says was not checked.
 6. Validate from the project folder, writing the result to a file:
 
    ```sh
@@ -45,7 +46,7 @@ access. The fix is then a small change like any other.
    before continuing. Do not deploy again to get a file.
    Run `torque check result <result>`. After confirming a successful real deploy, run
    `torque check deployed --target-org <org-alias> --changed-from <result>` from the submitted project.
-   Add `--as-permission-set <permission-set>` to check a field grant.
+   Add `--as-permission-set <permission-set>` to check a field grant. Exit 3 names what was not read.
    `same` describes containment. Test the behaviour separately. See `/verify-change`.
 9. Test as the intended user with `torque browser login --target-org <org-alias> --workspace <private-path> --client <client-name> --as-alias <user-alias>`.
    Open the local address in the browser and check the user's identity. With `--as-user <username>`

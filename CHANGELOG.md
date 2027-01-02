@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.0.0a31 - a check that did not fully run no longer ends as success, 2027-01-01 (not published to a package index)
+
+A small version for one kind of fault: `torque check metadata` and `torque check deployed` could end with exit 0
+although a part of the check had not run. Nothing else changes. If a script of yours takes every exit but 0 for a
+failure, it can stop now where it went on before.
+
+- **Code Analyzer without Java or Python.** When one of its engines could not start, 2.0.0a30 threw away what the other
+  engines had found, could say "No findings in scope" and ended with 0. Without Java 11 that concerned pmd, cpd and sfge,
+  without Python the flow engine. Now the findings stay, the report names each engine with the reason, and the exit is 3.
+  Install what is missing, or switch the engines off in `code-analyzer.yml`. An installed analyzer that breaks off or
+  writes no usable report also ended with 0 and now gives 3. The report names the engines that ran.
+- **Code Analyzer stays optional.** When it is not installed the exit is as before, and the last line says that only
+  Torque's own rules ran. `--analyzer required` gives exit 3, `--analyzer off` leaves it out on purpose.
+- **`check metadata` ends with 3** also when a file in scope or its original in the `--baseline` cannot be read, when a
+  component named with `--only` or in the deploy result has no file, and when there is no metadata under the path.
+  With a broken original a lost grant went unnoticed before.
+- **`check deployed` ends with 3** when the org answered but something in the change could not be read: a component the
+  retrieve did not return, a flow's active version, field access, a validation rule's state, or a component with no
+  local file. Differences and components the org does not have are answers and do not change the exit.
+- **Unusable input, exit 2:** for both checks the report of a deploy that is not finished, for `check metadata` a
+  `--baseline` folder without any metadata.
+- **The report says what is missing.** The last line names each gap, the reason and what to do. The JSON has `complete`
+  and `gaps`. When nothing was in the change the report says "Nothing was checked" instead of "No findings".
+- **Known, repaired in the next version:** `torque logs` can give 100/100 for a log that was cut off, and reads at most
+  ten logs even with a higher `--limit`, without saying so. The browser test `smoke_login` can pass on an error page, or
+  when the user of the page could not be confirmed. Look at the page and the log yourself until then.
+
 ## 2.0.0a30 - backups, partial undo and checks before and after a deploy, 2026-12-31 (not published to a package index)
 
 - **Deploys.** With `--metadata`, production deploys stop (exit 10) if the backup reports a problem, omits a

@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 
-from . import deploy_result, metadata, report, rules
+from . import deploy_result, gaps, metadata, report, rules
 
 METADATA_HELP = """\
 Read Salesforce metadata files before a deploy and report what a careful admin would fix:
@@ -25,11 +25,16 @@ Scope (a retrieved folder is mostly baseline, so say what the change is):
 Code Analyzer (--analyzer): auto runs `sf code-analyzer run` on the in-scope flow, Apex and
 Lightning component files with the rule selectors Recommended and flow (the flow rules for
 missing fault paths and descriptions are outside its default run) and merges its findings; a
-problem both report is shown once. When it is not installed the report says so and continues.
-With no applicable files, even required mode skips analysis. Use off to skip it explicitly.
+problem both report is shown once. It is optional: when it is not installed the report says so and
+continues. When it breaks off, or one of its engines does not start (pmd, cpd and sfge need Java 11
+or newer, flow needs Python), the report says so, shows what the other rules found, and ends with
+exit 3. Use off to leave it out on purpose. With no applicable files it does not run.
 
-Exit: 0 when the report completes, whatever it found; 1 when --fail-on is met by a finding that is
-not inherited; 2 unusable input; 3 --analyzer required could not run on applicable files.
+Exit: 0 when the check is complete, whatever it found; 1 when --fail-on is met by a finding that is
+not inherited; 2 unusable input, also a deploy that is not finished; 3 when something asked for was
+not looked at: a file or its original that cannot be read, a named component without a file, no
+metadata at all, the analyzer or part of it, or with --analyzer required when it is not installed.
+The last line names it. With --analyzer required 3 comes before 1, otherwise 1 before 3.
 A torque-check.yml next to the project may list ignored rules or paths, each with a reason.
 
 Rules (severity, what is inspected):
@@ -80,13 +85,18 @@ def _metadata(parsed, out, err) -> int:
         err.write(f"torque check metadata: {exc}\n")
         return 2
     out.write((json.dumps(rep, indent=2, ensure_ascii=False) if parsed.json else report.metadata_text(rep)) + "\n")
-    if parsed.analyzer == "required" and rep["analyzer"]["status"] not in ("ran", "not-applicable"):
-        err.write(f"torque check metadata: --analyzer required: {rep['analyzer']['summary']}\n")
+    levels = {"never": (), "error": ("error",), "warning": ("error", "warning")}[parsed.fail_on]
+    met = any(f["severity"] in levels and not f["inherited"] for f in rep["findings"])
+    if met and (rep["complete"] or parsed.analyzer != "required"):
+        return 1
+    if not rep["complete"]:
+        left = rep["gaps"]
+        if parsed.analyzer == "required" and any(g["name"] == "Code Analyzer" for g in left):
+            err.write(f"torque check metadata: --analyzer required: {rep['analyzer']['summary']}\n")
+            left = [g for g in left if g["name"] != "Code Analyzer"]
+        if left:
+            err.write(f"torque check metadata: {gaps.error_line(left)}\n")
         return 3
-    if parsed.fail_on != "never":
-        levels = ("error",) if parsed.fail_on == "error" else ("error", "warning")
-        if any(f["severity"] in levels and not f["inherited"] for f in rep["findings"]):
-            return 1
     return 0
 
 

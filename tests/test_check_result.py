@@ -346,10 +346,14 @@ def test_conflicting_evidence_cannot_select_the_first_scope(tmp_path, case):
 
 
 def test_failed_job_with_clear_details_still_supports_offline_troubleshooting(tmp_path):
+    from check_fixtures import create_task, start, Tree
     path = tmp_path / "failed.json"
     path.write_text(json.dumps(DEPLOY_FAILED), encoding="utf-8")
-    code, _, err = run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")
-    assert code == 0 and not err
+    t = Tree(tmp_path)
+    t.apex("ShiftService", "public with sharing class ShiftService { }")
+    t.flow("Gift_Thank_You_Task", start() + create_task())
+    code, out, err = run("check", "metadata", str(tmp_path), "--changed-from", str(path), "--analyzer", "off")
+    assert code == 0 and not err and "Flow Gift_Thank_You_Task (failed)" in out
 
 
 def test_zero_components_is_distinct_from_missing_evidence(tmp_path):

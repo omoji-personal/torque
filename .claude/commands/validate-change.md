@@ -42,7 +42,11 @@ options to both commands.
    loops, entry conditions, hard-coded Ids, API versions, profiles and managed components.
    It merges Code Analyzer results when the analyzer runs successfully on eligible files. Fix errors and warnings
    in the files, or record why one does not apply (an entry with a reason in `torque-check.yml`),
-   then validate again. Include gaps from both `Not checked` and the final `Coverage` line.
+   then validate again. Include gaps from both `Not checked` and the `Coverage` line.
+   Exit 3 means that something was not checked: a file, a component without a file, or part of Code
+   Analyzer. The last line names it with the reason and what to do. Do that and check again, or tell
+   the consultant what was not checked. Use `--analyzer off` only when the consultant decides to do
+   without the analyzer. If it is not installed, the last line says that only Torque's own rules ran.
    Claim Code Analyzer coverage only when the report confirms it ran. In a build-only workspace the
    consultant runs the dry-run; run `torque check metadata` there on its own line from `project/`
    (or name `project/force-app`), without `cd ... &&`, a pipe or a redirection, and read the report

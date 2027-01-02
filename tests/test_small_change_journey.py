@@ -59,7 +59,9 @@ def test_a_small_change_walked_from_context_to_the_session_record(tmp_path, monk
     assert code == 0, err
 
     # 5: the files, scoped to the component; findings are reported and the report completes (exit 0).
-    project = e10_project(tmp_path / "project").root
+    tree = e10_project(tmp_path / "project")
+    tree.permset("Shift_User", fields=["Shift__c.Hours__c"])      # the validation in step 6 names it
+    project = tree.root
     code, out, err = run("check", "metadata", project, "--only", "CustomField:Shift__c.Hours__c", "--analyzer", "off")
     assert code == 0, err
     assert "doc.description-missing" in out and "Shift__c.Hours__c" in out

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "torque check metadata --json",
   "type": "object",
-  "required": ["schema_version", "command", "base", "scope", "analyzer", "findings", "totals", "ignored",
+  "required": ["schema_version", "command", "base", "scope", "analyzer", "complete", "gaps", "findings", "totals", "ignored",
                "not_checked", "coverage", "lessons"],
   "properties": {
     "schema_version": {"type": "integer", "enum": [1]},
@@ -12,7 +12,7 @@
       "type": "object",
       "required": ["mode", "source", "paths", "components_read", "files_read", "in_scope", "by_status",
                    "unchanged_not_checked", "outside_the_change", "ignored_by_config", "not_found", "deleted",
-                   "types_without_rules", "unreadable_files", "deploy_result"],
+                   "types_without_rules", "unreadable_files", "originals_unreadable", "deploy_result"],
       "properties": {
         "mode": {"type": "string", "enum": ["changed-from", "baseline", "only", "files", "all"]},
         "source": {"type": ["string", "null"]},
@@ -28,24 +28,34 @@
         "deleted": {"type": "array", "items": {"type": "object", "required": ["type", "name"]}},
         "types_without_rules": {"type": "object"},
         "unreadable_files": {"type": "integer"},
+        "originals_unreadable": {"type": "array", "items": {"type": "string"}},
         "deploy_result": {"type": ["object", "null"]}
       }
     },
     "analyzer": {
       "type": "object",
       "required": ["mode", "status", "detail", "rule_selectors", "targets", "findings", "reported_once_with_torque",
-                   "versions", "summary"],
+                   "versions", "engines_not_run", "findings_without_a_file", "summary"],
       "properties": {
         "mode": {"type": "string", "enum": ["auto", "off", "required"]},
-        "status": {"type": "string", "enum": ["ran", "not-installed", "failed", "off", "not-applicable"]},
+        "status": {"type": "string", "enum": ["ran", "partial", "not-installed", "failed", "off", "not-applicable"]},
         "detail": {"type": "string"},
         "rule_selectors": {"type": "array", "items": {"type": "string"}},
         "targets": {"type": "integer"},
         "findings": {"type": "integer"},
         "reported_once_with_torque": {"type": "integer"},
         "versions": {"type": "object"},
+        "engines_not_run": {"type": "object", "description": "engine: why it did not run"},
+        "findings_without_a_file": {"type": "integer"},
         "summary": {"type": "string"}
       }
+    },
+    "complete": {"type": "boolean", "description": "false when there is a gap; the exit is then 3, or 1 when --fail-on matches"},
+    "gaps": {
+      "type": "array",
+      "description": "what the check was asked to look at and could not",
+      "items": {"type": "object", "required": ["name", "why", "do"],
+                "properties": {"name": {"type": "string"}, "why": {"type": "string"}, "do": {"type": "string"}}}
     },
     "findings": {
       "type": "array",

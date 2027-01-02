@@ -139,7 +139,8 @@ torque check metadata force-app --changed-from dry-run.json
 Save the result directly so a pipe cannot hide the exit code. `check result` summarizes it.
 `--changed-from` checks Created, Changed and Failed components. If you saved a baseline,
 run `torque check metadata force-app --baseline ../before` to check for lost grants.
-Fix or explain each error and warning, then validate again ([checks](checks.md)).
+Fix or explain each error and warning, then validate again ([checks](checks.md)). Exit 3 means that
+something was not checked. The last line says what, such as the Apex rules without Java, and what to do.
 
 ## 5. Deploy, then check what landed
 
@@ -158,7 +159,8 @@ after a successful deploy.
 torque check deployed --target-org sample-sandbox --changed-from deploy.json --as-permission-set Membership_Staff
 ```
 
-Here `check deployed` compares only Created and Changed components. Exit 0 confirms a read.
+Here `check deployed` compares only Created and Changed components. Exit 0 means they
+were all read, exit 3 that something could not be read.
 `same` means the submitted content is there. `unexplained-additions` means it is there
 with extra settings to review. Check the other results and field grants ([checks](checks.md)).
 Test the user's access separately. Live tests of this command covered Developer Edition only.

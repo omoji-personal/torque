@@ -22,6 +22,7 @@ from . import compare, rules, scope as scopes
 from .components import find_project, read_tree
 from .config import ConfigError
 from .deploy_result import ResultError, _first_object, plain_name
+from .gaps import error_line, gap, line as gap_line
 from .rules_access import needs_grant
 
 try:  # the shared launcher finds sf where Windows installs it as a batch file
@@ -355,11 +356,37 @@ def _api_note(project, comps) -> str | None:
             "not be seen")
 
 
-def _not_settled(rows: list[dict], flows: list[dict], access: list[dict], vrules: list[dict]) -> list[tuple[str, str]]:
+def _unread(flows: list[dict], access: list[dict], vrules: list[dict]) -> dict[tuple[str, str], str]:
+    """The components whose state or access the org did not give, each with the message that says so."""
+    return ({("Flow", f["name"]): f["message"] for f in flows
+             if f.get("latest_is_active") is None and f.get("status") != "NOT_FOUND"}
+            | {("CustomField", a["name"]): a["message"] for a in access if a.get("rows") is None}
+            | {("ValidationRule", r["name"]): r["message"] for r in vrules if r["message"].startswith("could not read")})
+
+
+def _gaps(comps, rows: list[dict], unread: dict[tuple[str, str], str], sc) -> list[dict]:
+    """What this command compares and could not read, here or in the org. A difference, a component the org does not
+    have and a type this command does not compare are answers, not gaps; so is a flow whose latest version is known
+    not to be the active one."""
+    broken = [f"{c.type}:{c.name}" for c in comps if c.error] + sc.unreadable
+    out = []
+    for row in rows:
+        if row["comparison"] == "not-in-org" or f"{row['type']}:{row['name']}" in broken:
+            continue
+        why = unread.get((row["type"], row["name"]))
+        if (not why and row["comparison"] == "could-not-compare" and row["type"] in RETRIEVABLE
+                and "compared_version" not in row):
+            why = row.get("reason") or "; ".join(row["differences"][:1])
+        if why:
+            out.append(gap(f"{row['type']}:{row['name']}", why.rstrip("."),
+                           "Run the check again with a login that can read it, or look at it in the org."))
+    return (out + [gap(name, scopes.UNREADABLE, "Correct the file, then check again.") for name in broken]
+            + [gap(name, scopes.NO_FILE, "Check the name, and give the folder that holds its file with --source-dir.")
+               for name in sc.missing])
+
+
+def _not_settled(rows: list[dict], unread: dict[tuple[str, str], str]) -> list[tuple[str, str]]:
     """The components whose comparison, or whose state or access in the org, is unknown in whole or in part."""
-    unread = ({("Flow", f["name"]) for f in flows if f.get("latest_is_active") is None and f.get("status") != "NOT_FOUND"}
-              | {("CustomField", a["name"]) for a in access if a.get("rows") is None}
-              | {("ValidationRule", r["name"]) for r in vrules if r["message"].startswith("could not read")})
     out = []
     for row in rows:
         why = None
@@ -455,7 +482,9 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
     counts = {k: sum(1 for r in rows if r["comparison"] == k) for k in STATUSES}
     others = ([(f"{c.type}:{c.name}", "failed to deploy") for c in failed]
               + sc.left_out(ruleless="this command does not compare this type"))
-    left = _not_settled(rows, flows, access, vrules) + others
+    unread = _unread(flows, access, vrules)
+    left = _not_settled(rows, unread) + others
+    gaps = _gaps(comps, rows, unread, sc)
     total = len(rows) + len(others)
     return {
         "schema_version": 1, "command": "torque check deployed", "label": LABEL, "target_org": target_org,
@@ -469,6 +498,8 @@ def check(target_org: str, *, changed_from: str | None = None, source_dir: str |
         "totals": {**counts, "flows_latest_not_active": sum(1 for f in flows if f.get("latest_is_active") is False),
                    "fields_without_grants": sum(1 for a in access if a.get("rows") == 0),
                    "inactive_validation_rules": sum(1 for r in vrules if r["active"] is False)},
+        "complete": bool(reached) and not gaps,
+        "gaps": gaps,
         "org_reached": reached,
         "read_attempted": attempted,
         "api_version_note": _api_note(project, comps),
@@ -562,6 +593,8 @@ def text(rep: dict) -> str:
                  f"validation rule(s). Not checked: {'; '.join(rep['not_checked'])}.")
     lines.append(f"\"same\" means {rep['meaning']['same']}.")
     lines.append(rep["coverage"]["line"])
+    if rep["gaps"]:
+        lines.append(gap_line(rep["gaps"]))
     return "\n".join(lines)
 
 
@@ -578,7 +611,10 @@ def register(actions) -> None:
             "each new field in the org (and whether each --as-permission-set does); whether each validation rule\n"
             "is active. Read-only: it retrieves and queries through the Salesforce CLI with --target-org on every\n"
             f"call and changes nothing in the org. Status: {LABEL}.\n\n"
-            "Exit 0 after a confirmed read, 2 for unusable or empty scope, 3 when no read succeeded."))
+            "Exit 0 when everything was read, whatever the comparison found; 2 for unusable or empty scope, also a\n"
+            "deploy that is not finished; 3 when no read succeeded or something in the change could not be read: a\n"
+            "component the retrieve did not return, a flow's active version, field access, a validation rule's state,\n"
+            "or a component with no local file. The report names it."))
     p.add_argument("--target-org", required=True, dest="target_org")
     what = p.add_mutually_exclusive_group()
     what.add_argument("--changed-from", metavar="RESULT.json", help="the saved deploy result; Created and Changed "
@@ -606,5 +642,8 @@ def run(parsed, out, err) -> int:
         err.write("torque check deployed: no successful read confirmed"
                   + (f" ({rep['retrieve']['errors'][0]})" if rep["retrieve"]["errors"] else "")
                   + ". Check the retrieve errors and CLI login before retrying.\n")
+        return 3
+    if rep["gaps"]:
+        err.write(f"torque check deployed: {error_line(rep['gaps'])}\n")
         return 3
     return 0

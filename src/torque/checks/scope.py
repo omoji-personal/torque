@@ -12,12 +12,13 @@ READ_TYPES = ({t for _, t in SOURCE_SUFFIXES} | {t for _, t in MDAPI_SUFFIXES} |
               | set(BUNDLE_TYPES.values()))
 GRANT_TYPES = ("PermissionSet", "Profile")
 UNREADABLE = "the file could not be read"
+NO_FILE = "no file under the checked folder"
 STATE_STATUS = {"Created": "new", "Changed": "changed", "Unchanged": "unchanged", "Failed": "failed"}
 
 
 def _without_rules(paths: list[str], before: str | None = None) -> dict:
     """The files of types with no rules here, as Scope keeps them: `Type:Name` of each, with a baseline of the new and
-    changed ones; the names of those that could not be read; and what only the baseline has."""
+    changed ones; the names of those that could not be read; what only the baseline has; whether there was any."""
     names, old_names = {}, {}
     unreadable: list = []
     old = without_rules([before], READ_TYPES, old_names) if before else {}
@@ -35,7 +36,8 @@ def _without_rules(paths: list[str], before: str | None = None) -> dict:
     for key in old:
         if key not in found:
             missing.extend(dict.fromkeys(name for _, name in old_names[key]))
-    return {"ruleless": changed, "unreadable": unreadable, "baseline_only": missing}
+    return {"ruleless": changed, "unreadable": unreadable, "baseline_only": missing,
+            "other_files": bool(found or unreadable)}
 
 
 class ScopeError(ValueError):
@@ -57,7 +59,20 @@ class Scope:
     ruleless: list[str] = field(default_factory=list)       # `Type:Name` in the change, of a type with no rules here
     unreadable: list[str] = field(default_factory=list)     # file names, of a type that cannot be told
     baseline_only: list[str] = field(default_factory=list)  # `Type:Name` with no file under PATH; why cannot be told
+    originals_unreadable: list[str] = field(default_factory=list)   # readable here, its original in the baseline is not
+    other_files: bool = False                   # metadata files of types with no rules are there, changed or not
     result: deploy_result.DeployResult | None = None
+
+    @property
+    def missing(self) -> list[str]:
+        """What the scope names and the folder does not have. What the deploy left unchanged is no part of the change."""
+        return [f"{item['type']}:{item['name']}" for item in self.not_found if item.get("state") != "Unchanged"]
+
+    @property
+    def nothing_there(self) -> bool:
+        """No metadata file at all under the paths given, so there was nothing a rule could have looked at."""
+        return (self.mode in ("all", "files", "baseline") and not self.other_files
+                and not (self.in_scope if self.mode == "files" else self.everything))
 
     @property
     def unsupported(self) -> Counter:
@@ -69,8 +84,7 @@ class Scope:
         unchanged is no part of the change, with or without a file here."""
         label = lambda item: f"{item['type']}:{item['name']}"
         return ([(name, UNREADABLE) for name in self.unreadable]
-                + [(label(item), "no file under the checked folder") for item in self.not_found
-                   if item.get("state") != "Unchanged"]
+                + [(name, NO_FILE) for name in self.missing]
                 + [(name, ruleless) for name in self.ruleless]
                 + [(label(item), "deleted") for item in self.deleted]
                 + [(f"{c.type}:{c.name}", "ignored by the configuration") for c in ignored])
@@ -86,6 +100,10 @@ class Scope:
 
 def changed_from(paths: list[str], result_path: str) -> Scope:
     result = deploy_result.read(result_path)
+    if result.assessment() == "pending":
+        raise ScopeError(f"The deploy in {result_path} is not finished, so the file does not say yet what changed. Get "
+                         f"the final report with `sf project deploy report --job-id {result.report_id()} --target-org "
+                         "ALIAS --json`.")
     if (result.ambiguous_json or result.conflicting_components or result.totals_disagree()
             or result.assessment() == "conflicting_counts" or (result.detail and result.invalid_component_rows())):
         raise ScopeError("The file has ambiguous JSON or inconsistent counts, names or states. Give one unambiguous "
@@ -141,6 +159,10 @@ def with_baseline(paths: list[str], baseline_dir: str) -> Scope:
         previous = index.setdefault(b.key, b)
         if previous is not b and (b.error or previous.error or previous.fingerprint() != b.fingerprint()):
             raise ScopeError(f"Conflicting baseline definitions for {b.ref}. Select one baseline folder.")
+    if not base and not without_rules([baseline_dir], READ_TYPES):
+        raise ScopeError(f"--baseline {baseline_dir} has no Salesforce metadata file, so there is nothing to compare "
+                         "with. Give the folder retrieved before the change, or leave --baseline out when all "
+                         "of it is new.")
     scope = Scope("baseline", baseline_dir, everything, [], [c for c in everything if c.type in GRANT_TYPES],
                   baseline=base, **_without_rules(paths, baseline_dir))
     here = {c.key for c in everything}
@@ -151,6 +173,8 @@ def with_baseline(paths: list[str], baseline_dir: str) -> Scope:
             c.status = "new"
         elif c.error or b.error:
             c.status = "unknown"
+            if not c.error:
+                scope.originals_unreadable.append(f"{c.type}:{c.name}")
         elif b.fingerprint() == c.fingerprint():
             c.status = "unchanged"
             scope.unchanged += 1

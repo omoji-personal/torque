@@ -13,7 +13,7 @@ pick up the work tomorrow, even with a different assistant.
 
 [Install and demo in short](#install-and-try-the-offline-demo) · [See where Torque fits](#where-torque-fits) · [Read the test records](#test-records)
 
-**Status** · 2.0.0a30, development alpha. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
+**Status** · 2.0.0a31, development alpha. [Install it in one line](#install-and-try-the-offline-demo). [What has been tested, and how](docs/validation.md).
 
 ## What would you ask Salesforce to do?
 
@@ -135,13 +135,13 @@ In short, with [uv](https://docs.astral.sh/uv/getting-started/installation/) (Ma
 Python it needs):
 
 ```sh
-uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a31/torque_salesforce-2.0.0a31-py3-none-any.whl
 ```
 
 Or with [pipx](https://pipx.pypa.io/stable/installation/) and Python 3.10 or newer:
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a31/torque_salesforce-2.0.0a31-py3-none-any.whl
 ```
 
 Both install the last release into a folder of its own. If the terminal does not find `torque` afterwards, run
@@ -182,7 +182,7 @@ original service request and four more scenarios, see [the demo guide](docs/demo
 
 ### Install a pinned release instead
 
-The release tag `v2.0.0a30` includes the demo with the training folders above.
+The release tag `v2.0.0a31` includes the demo with the training folders above.
 For a fixed starting point, compare the printed
 commit with the revision you expect. See [installation](docs/installation.md)
 for [Windows steps](docs/installation.md#windows) and wheel verification.
@@ -190,7 +190,7 @@ for [Windows steps](docs/installation.md#windows) and wheel verification.
 ```sh
 git clone https://github.com/omoji-personal/torque.git
 cd torque
-git checkout --detach v2.0.0a30
+git checkout --detach v2.0.0a31
 git rev-parse HEAD
 python3 -m venv .venv
 .venv/bin/python -m pip install .
@@ -380,6 +380,7 @@ inside the Torque block in `AGENTS.md`. Keep your instructions outside that bloc
 - [Build-only mode reads a command to the end](docs/validation-alpha28.md)
 - [Repairs from a review of the whole code](docs/validation-alpha29.md)
 - [Backups, partial undo and a second review of the code](docs/validation-alpha30.md)
+- [Checks that did not fully run no longer end as success](docs/validation-alpha31.md)
 
 ## Product direction
 

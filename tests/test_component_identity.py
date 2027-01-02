@@ -139,15 +139,16 @@ def test_totals_that_agree_still_select_the_scope(tmp_path, layouts, missing):
     assert outcome(path, tree) == ("incomplete", [(PLAIN, "Changed")], 0, 0)
 
 
-@pytest.mark.parametrize("files,failed,over", [
-    ([], True, {"status": "Failed", "success": False, "numberComponentsDeployed": 3, "numberComponentErrors": 1}),
-    ([local(PLAIN, "Changed")], False, {"status": "InProgress", "success": False, "done": False,
-                                        "numberComponentsDeployed": 1})])
-def test_a_failed_or_running_job_keeps_its_partial_list(tmp_path, layouts, files, failed, over):
+def test_a_failed_job_keeps_its_partial_list_and_a_running_one_gives_no_scope(tmp_path, layouts):
+    """The list of a running job can still grow, so a check of it would leave out what comes later (found in 2.0.0a30)."""
     tree, _org = layouts
     failure = {"fullName": PLAIN, "componentType": "Layout", "problem": "Made-up problem"}
-    path = report(tmp_path, files, [], [failure] if failed else [], numberComponentsTotal=5, **over)
-    assert outcome(path, tree)[1] == [(PLAIN, "Failed" if failed else "Changed")]
+    path = report(tmp_path, [], [], [failure], numberComponentsTotal=5, status="Failed", success=False,
+                  numberComponentsDeployed=3, numberComponentErrors=1)
+    assert outcome(path, tree)[1] == [(PLAIN, "Failed")]
+    path = report(tmp_path, [local(PLAIN, "Changed")], [], [], numberComponentsTotal=5, status="InProgress",
+                  success=False, done=False, numberComponentsDeployed=1)
+    assert outcome(path, tree) == ("pending", "stopped")
 
 
 @pytest.mark.parametrize("rows,comparable", [

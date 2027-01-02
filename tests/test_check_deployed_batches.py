@@ -116,7 +116,7 @@ def test_what_could_not_be_checked_is_listed(tmp_path, many):
                                ("CustomLabels", "CustomLabels", "Changed"), ("CustomField", "Shift__c.Old__c", "Deleted")])
     args = ("check", "deployed", "--target-org", "practice", "--source-dir", str(tree.root), "--changed-from", result)
     code, out, err = run(*args)
-    assert code == 0, err
+    assert code == 3 and "Shift__c.Gone__c" in err and "CustomLabels" not in err     # only the file that is not here is a gap
     assert "1 same" in out or "same: 1" in out or "same" in out
     for missing in ("Shift__c.Gone__c", "CustomLabels", "Shift__c.Old__c"):
         assert missing in out, out

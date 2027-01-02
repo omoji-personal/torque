@@ -81,7 +81,8 @@ Text: a first line with the scope and counts; findings grouped by component, mos
 rule id, file, line, the problem and `Do:` the action; lessons from earlier work when the lessons package
 offers them. After the Code Analyzer summary, "Look at this first" names up to three rule
 and component pairs with errors or warnings not marked inherited. Totals and the limits
-of the check follow. The last line counts the change ([below](#not-checked)).
+of the check follow, then a line that counts the change ([below](#not-checked)). If the check is not
+complete, or Code Analyzer is not installed, the last line says so.
 
 `--json` prints the same as one object, schema version 1: [`check-metadata.schema.json`](check-metadata.schema.json).
 Every finding has `rule`, `severity` (`error`, `warning`, `note`), `source` (`torque` or `code-analyzer`),
@@ -90,11 +91,25 @@ when possible, otherwise absolute),
 `line`, `message`, `action`, `inherited` (`true`, `false`, or `null` when it cannot be told) and
 `confirmed_by` (the analyzer rules that reported the same problem).
 
-The default exit is 0 for a completed report. Exit 1 means `--fail-on` matched a finding
-that was not marked inherited. Exit 2 means unusable input, such as a missing path,
-unreadable result, bad `--only`, unknown Torque rule or bad config. Torque accepts
-`code-analyzer:` rule names without validating them. Exit 3 means `--analyzer required`
-could not run on applicable files.
+Exit 0 means the check is complete, whatever it found. Exit 1 means `--fail-on` matched
+a finding that was not marked inherited. Exit 2 means unusable input, such as a missing path,
+unreadable result, a deploy that is not finished, a `--baseline` folder without metadata, bad
+`--only`, unknown Torque rule or bad config. Torque accepts `code-analyzer:` rule names without
+validating them.
+
+Exit 3 means that something you asked for was not looked at. The report shows what the other
+rules found, and its last line names each gap, the reason and what to do. In the JSON,
+`complete` is `false` and `gaps` lists them (`name`, `why`, `do`). These are gaps:
+
+- a file in scope that cannot be read, or one whose original in the baseline cannot be read, so
+  a lost grant could not be seen
+- a component named with `--only` or in the deploy result that has no file under PATH
+- no metadata file at all under PATH
+- Code Analyzer, or one of its engines, that did not run on files it applies to ([below](#code-analyzer))
+
+If `--fail-on` matches as well, the exit is 1, or 3 with `--analyzer required`. Types without
+rules, deleted and unchanged components and ignored paths are no gaps. If nothing else is in the
+change, the exit is 0 and the report says "Nothing was checked".
 
 ### Rules
 
@@ -169,9 +184,29 @@ then says "severity N, so error"), and `--fail-on` reads that severity:
 | regex AvoidOldSalesforceApiVersions | `flow.api-version-behind` |
 | pmd ApexSharingViolations, ApexUnitTestClassShouldHaveAsserts, ApexUnitTestShouldNotUseSeeAllDataTrue | `code.no-sharing-declaration`, `code.test-without-assert`, `code.see-all-data` |
 
-Ignoring a Torque rule also drops its analyzer twin. When the analyzer is not installed the report says so
-in one line, with how to install it (`sf plugins install code-analyzer`; the flow engine needs Python 3.10+),
-and continues. Required mode exits 3 unless no files apply. `off` skips analysis.
+Ignoring a Torque rule also drops its analyzer twin. The analyzer is optional. When it is not installed the
+report says how to install it (`sf plugins install code-analyzer`; the flow engine needs Python 3.10+) and ends
+with "Torque's own rules only, Code Analyzer is not installed." The exit stays 0, or is 3 with
+`--analyzer required`.
+
+When the analyzer is installed but does not run, or one of its engines does not start or breaks off, the exit
+is 3. The findings of the other engines stay, and the report names the engine and the reason. Without
+Java 11 or newer these are pmd, cpd and sfge, so most Apex rules; without Python it is flow. Install what is
+missing, or switch the engines off in the project's `code-analyzer.yml`, which makes the run complete again:
+
+```yaml
+engines:
+  pmd:
+    disable_engine: true
+  cpd:
+    disable_engine: true
+  sfge:
+    disable_engine: true
+```
+
+The report's Code Analyzer line names the engines that ran. Rules of an engine that is not named there were not checked.
+
+`--analyzer off` leaves the analyzer out on purpose. The report then lists its rules under "Not checked", and the exit is 0.
 
 ### `torque-check.yml`
 
@@ -192,7 +227,7 @@ ignore:
 
 ### Not checked
 
-The last line counts the change and says how many components were checked. It shows
+The `Coverage` line counts the change and says how many components were checked. It shows
 up to 10 names per reason for skipping a component. This includes missing files, types
 without rules, deletions, unreadable files, Lightning components without Code Analyzer
 and pages or layouts without a baseline. `check deployed` also lists gaps in activation
@@ -303,10 +338,16 @@ After a deploy, read-only:
 - **Validation rules:** active or not (Tooling `ValidationRule`).
 
 Every call goes through Torque's launcher with an argument list (`sf.cmd` on Windows), names `--target-org`,
-and only retrieves or queries. It never calls `sf org display`. Exit 0 means the report
-completed with evidence of a read. Exit 2 indicates unusable input or no comparable scope.
+and only retrieves or queries. It never calls `sf org display`. Exit 0 means everything this
+command compares was read, whatever the comparison found. Exit 2 indicates unusable input, a
+deploy that is not finished or no comparable scope.
 When no read was attempted, JSON includes `read_attempted: false` and `org_reached: null`.
-Exit 3 indicates that no successful read was confirmed after trying. Check the retrieval errors.
+Exit 3 indicates that no successful read was confirmed after trying, or that something in the
+change could not be read: a component the retrieve did not return, a flow's active version,
+field access, a validation rule's state, or a component with no local file. The last line names
+each one, the reason and what to do; in the JSON, `complete` is `false` and `gaps` lists them.
+A difference, a component the org does not have and a type this command does not compare are
+answers, so they do not change the exit. Check the retrieval errors.
 Each CLI batch has its own temporary folder. Only a completed, successful response supplies
 files for comparison, and only for the members requested in that batch. A partial report
 can have successful reads and gaps. Check scope, errors and per-component results.

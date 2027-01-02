@@ -987,6 +987,8 @@ def test_result_and_coverage_examples_match_the_terminal(tmp_path, capsys):
     }}), encoding="utf-8")
     assert cli.main(["check", "result", str(data)]) == 0
     assert len(capsys.readouterr().out.splitlines()) > len(errors)
+    from check_fixtures import Tree
+    Tree(tmp_path / "project").permset("Acme_Reader")
     assert cli.main(["check", "metadata", str(tmp_path), "--analyzer", "off"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "Not checked:" in lines[-2] and "Coverage" in lines[-1]

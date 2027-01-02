@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from . import gaps
+
 ALTERNATIVES = ("--changed-from RESULT.json (recommended: the components a dry-run reports as Created or Changed), "
                 "--baseline DIR or --only Type:Name")
 
@@ -81,13 +83,23 @@ def metadata_text(report: dict) -> str:
     lines += ["", report["analyzer"]["summary"], *_look_first(report["findings"])]
     t = report["totals"]
     inherited = f", {t['inherited']} inherited" if t["inherited"] else ""
+    own_only = report["analyzer"]["status"] == "not-installed"
     if not report["findings"]:
-        verdict = "No findings in scope."
+        if not report["coverage"]["checked"] and not s["originals_unreadable"]:
+            verdict = "Nothing was checked."
+        elif not report["complete"]:
+            verdict = "The rules that ran found nothing, but the check is not complete."
+        else:
+            verdict = "No findings from Torque's own rules." if own_only else "No findings in scope."
     else:
         verdict = (f"Totals: {t['error']} error(s), {t['warning']} warning(s), {t['note']} note(s) in "
                    f"{t['components']} component(s){inherited}.")
     lines.append(f"{verdict} Not checked: {'; '.join(report['not_checked'])}.")
     lines.append(report["coverage"]["line"])
+    if own_only:
+        lines.append("Torque's own rules only, Code Analyzer is not installed.")
+    if report["gaps"]:
+        lines.append(gaps.line(report["gaps"]))
     return "\n".join(lines)
 
 

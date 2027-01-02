@@ -208,7 +208,7 @@ def test_changed_activation_between_flow_reads_prevents_a_verdict(world, monkeyp
     monkeypatch.setattr(fake, "query", changed)
     code, out, err = run("check", "deployed", "--target-org", "sandbox", "--only", "Flow:Gift_Thank_You_Task",
                          "--source-dir", str(t.root), "--json")
-    assert code == 0, err
+    assert code == 3 and "Flow:Gift_Thank_You_Task" in err
     report = json.loads(out)
     [state], [row] = report["flows"], report["components"]
     assert state["latest_is_active"] is None and state["undetermined"]
@@ -582,7 +582,7 @@ def test_other_kinds_of_access_are_compared_as_access(tmp_path, monkeypatch, sec
 
 
 def last_line(out):
-    return out.strip().splitlines()[-1]
+    return next(line for line in reversed(out.splitlines()) if line.startswith("Coverage: "))
 
 
 def test_an_item_whose_state_or_access_was_not_read_is_not_counted_as_checked(world, monkeypatch):

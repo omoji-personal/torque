@@ -26,7 +26,8 @@ options to both commands.
    fault paths, data elements inside a loop, missing entry conditions, repeated updates, hard-coded
    Ids, choice fields compared to text in formulas, screen actions without a trigger and undescribed
    elements. On changed flows, matching built-in findings from the baseline show as inherited.
-   Include Code Analyzer results when it ran. Then read the logic for what no check sees.
+   Include Code Analyzer results when it ran, and name what the last line says was not checked (exit 3).
+   Then read the logic for what no check sees.
 3. Explain purpose, entry conditions, trigger timing, screen path, decisions, variables,
    subflows, formulas, data changes and external actions, tying each statement to an element.
 4. Review bulk behavior, recursion, transaction boundaries, nulls, permissions and running

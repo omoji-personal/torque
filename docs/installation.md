@@ -16,11 +16,11 @@ checksums when the release publishes them ([verify a release wheel](#verify-a-re
 GitHub release into an environment of its own and put `torque` on your PATH. Use one of them:
 
 ```sh
-uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
+uv tool install https://github.com/omoji-personal/torque/releases/download/v2.0.0a31/torque_salesforce-2.0.0a31-py3-none-any.whl
 ```
 
 ```sh
-pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl
+pipx install https://github.com/omoji-personal/torque/releases/download/v2.0.0a31/torque_salesforce-2.0.0a31-py3-none-any.whl
 ```
 
 If a new terminal does not find `torque`, run `uv tool update-shell` or `pipx ensurepath` once and open another.
@@ -29,14 +29,14 @@ With uv from winget on Windows this is always needed.
 To create just the demo with uv, start outside the Torque checkout. This runs Torque once.
 
 ```sh
-uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl torque demo torque-demo
+uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a31/torque_salesforce-2.0.0a31-py3-none-any.whl torque demo torque-demo
 ```
 
 Then run `cd torque-demo`. Unless you installed Torque, use the same `uvx --from` prefix
 and wheel address for each Torque command in `START-HERE.md`. The first one becomes
 
 ```sh
-uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a30/torque_salesforce-2.0.0a30-py3-none-any.whl torque --version
+uvx --from https://github.com/omoji-personal/torque/releases/download/v2.0.0a31/torque_salesforce-2.0.0a31-py3-none-any.whl torque --version
 ```
 
 The address names one version. For a newer release, use the address of its wheel
@@ -58,7 +58,7 @@ python3 -m venv .venv
 
 Python 3.10+ is required. The core dependency is PyYAML. macOS, Linux, and Windows
 are all exercised by the CI matrix (`.github/workflows/validate.yml`); see the
-[alpha 30 validation record](validation-alpha30.md) for what was tested this time,
+[alpha 31 validation record](validation-alpha31.md) for what was tested this time,
 and the [alpha 20 record](validation-alpha20.md) for earlier Windows limitations.
 The demo path must be new and outside the checkout.
 

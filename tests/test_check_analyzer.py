@@ -283,9 +283,21 @@ def test_an_ignored_flow_rule_keeps_the_analyzers_apex_finding_and_twins_are_nam
     assert f["confirmed_by"] == ["code-analyzer flow:MissingDescription"]
 
 
+@pytest.mark.parametrize("damage", [{"locations": []}, {"locations": [{}]}, {"resources": 1}])
+def test_a_finding_without_a_usable_file_is_counted_and_the_others_stay(tmp_path, damage):
+    t = e10_project(tmp_path)
+    report = flow_report(t)
+    report["violations"][-2].update(damage)               # the unused resource, which only the analyzer reports
+    r = t.check(analyzer_mode="auto", runner=saved_by(report))
+    a = r["analyzer"]
+    assert a["status"] == "partial" and a["findings"] == 5 and a["findings_without_a_file"] == 1
+    assert "1 finding(s) in its report could not be placed in a file" in a["summary"]
+    assert r["complete"] is False and not hits(r, "code-analyzer:flow:UnusedResource")
+    assert any(f["confirmed_by"] for f in r["findings"])
+
+
 @pytest.mark.parametrize("damage", [
-    {"locations": [None]}, {"locations": []}, {"locations": 1}, {"locations": [{}]},
-    {"primaryLocationIndex": 2}, {"resources": 1}, {"severity": 0}, {"severity": 6},
+    {"locations": [None]}, {"locations": 1}, {"primaryLocationIndex": 2}, {"severity": 0}, {"severity": 6},
     {"runDir": ["acme"]},
 ])
 def test_unusable_analyzer_locations_are_not_a_successful_run(tmp_path, damage):
@@ -322,3 +334,152 @@ def test_no_temporary_analyzer_folder_still_reports_local_rules(tmp_path, monkey
     r = t.check(analyzer_mode="auto", runner=lambda *a, **kw: pytest.fail("must not run"))
     assert r["analyzer"]["status"] == "failed"
     assert hits(r, "flow.no-fault-path")
+
+
+NO_JAVA = ("The engine with name '{0}' could not be instantiated. Error: Could not locate Java v11.0.0+.\n  | Attempt 1:\n"
+           "  |     When attempting to find the version of command 'java', an error was thrown.\n"
+           "If you choose not to install Java, set 'engines.{0}.disable_engine' to true.")
+
+
+def engine_error(engine, rule="UninstantiableEngineError", message=NO_JAVA):
+    """What Code Analyzer 0.53 writes for an engine that does not start or breaks off: one entry without a file."""
+    return {"rule": rule, "engine": engine, "severity": 1, "tags": [], "primaryLocationIndex": 0,
+            "locations": [{"comment": "Undefined Code Location"}], "message": message.format(engine), "resources": []}
+
+
+def saved_by(report):
+    """The adapter's own reader in between, as in a real run."""
+    import json
+    from pathlib import Path
+
+    def runner(workspace, output, **kw):
+        Path(output).write_text(json.dumps(report), encoding="utf-8")
+        return adapter.load_report(output)
+    return runner
+
+
+def no_java(t, *extra):
+    report = flow_report(t, [engine_error(e) for e in ("pmd", "cpd", "sfge")] + list(extra))
+    report["versions"].update(regex="0.40.0", flow="0.41.0", pmd="unknown", cpd="unknown", sfge="unknown")
+    return report
+
+
+def test_engines_that_did_not_start_keep_the_findings_of_the_others(tmp_path):
+    t = e10_project(tmp_path)
+    whole = t.check(analyzer_mode="auto", runner=saved_by(flow_report(t)))
+    r = t.check(analyzer_mode="auto", runner=saved_by(no_java(t)))
+    assert r["findings"] == whole["findings"] and hits(r, "code-analyzer:flow:UnusedResource")
+    a = r["analyzer"]
+    assert a["status"] == "partial" and a["findings"] == whole["analyzer"]["findings"] == 6
+    assert a["engines_not_run"] == {e: "Could not locate Java v11.0.0+" for e in ("cpd", "pmd", "sfge")}
+    assert a["rule_selectors"] == ["Recommended", "flow"]
+    assert "ran only in part" in a["summary"] and "cpd, pmd, sfge (Could not locate Java v11.0.0+)" in a["summary"]
+    assert "disable_engine: true" in a["summary"] and "\n" not in a["summary"]
+    assert "the rules of Code Analyzer's engines cpd, pmd, sfge" in r["not_checked"]
+    assert r["complete"] is False and whole["complete"] is True
+
+
+@pytest.mark.parametrize("versions,failed,ran", [
+    ({"regex": "0.40.0"}, (), "regex"),                                     # pmd, cpd and sfge switched off in the yml
+    ({"regex": "0.40.0", "flow": "0.41.0"}, (), "flow, regex"),
+    ({"regex": "0.40.0", "pmd": "unknown", "cpd": "unknown", "sfge": "unknown"}, ("pmd", "cpd", "sfge"), "regex"),
+    ({"regex": "0.40.0", "flow": "0.41.0"}, ("flow",), "regex"),            # broke off, with its version
+    ({"regex": "0.40.0", "pmd": "unknown"}, (), "regex"), ({}, (), None)])
+def test_the_line_names_the_engines_that_ran(tmp_path, versions, failed, ran):
+    """A run with engines switched off is complete, and must not read as a check with all of their rules."""
+    t = Tree(tmp_path)
+    t.apex("SampleHelper", "/** Sample. */ public with sharing class SampleHelper { }")
+    report = {"runDir": str(t.root), "versions": {"code-analyzer": "0.53.0", **versions},
+              "violations": [engine_error(e) for e in failed]}
+    r = t.check(analyzer_mode="auto", runner=saved_by(report))
+    line = r["analyzer"]["summary"]
+    assert r["complete"] is (not failed) and "code-analyzer," not in line
+    assert (f" Engines that ran: {ran}." in line) if ran else ("Engines that ran" not in line)
+    assert all(e in line.split("Engines that did not run: ")[1] for e in failed)
+
+
+def test_an_engine_that_broke_off_is_named_with_its_reason(tmp_path):
+    t = e10_project(tmp_path)
+    broken = engine_error("flow", "UnexpectedEngineError",
+                          "The engine with name '{0}' threw an unexpected error: TypeError: acme is\tnot a function\n    at x.js:1")
+    a = t.check(analyzer_mode="auto", runner=saved_by(flow_report(t, [broken, engine_error("pmd", message="")])))["analyzer"]
+    assert a["engines_not_run"] == {"flow": "TypeError: acme is not a function", "pmd": "it gave no reason"}
+
+
+def test_no_engine_at_all_is_a_run_that_did_not_happen(tmp_path):
+    t = e10_project(tmp_path)
+    report = {"runDir": str(t.root), "versions": {"code-analyzer": "0.53.0", "pmd": "unknown"},
+              "violations": [engine_error("pmd")]}
+    r = t.check(analyzer_mode="auto", runner=saved_by(report))
+    assert r["analyzer"]["status"] == "failed" and "pmd (Could not locate Java v11.0.0+)" in r["analyzer"]["summary"]
+    assert "Code Analyzer's rules" in r["not_checked"]
+
+
+@pytest.mark.parametrize("failed,looked_into", [(("pmd", "cpd", "sfge"), True), (("eslint",), False)])
+def test_a_lightning_component_counts_as_read_when_its_engine_ran(tmp_path, failed, looked_into):
+    t = Tree(tmp_path)
+    folder = t.root / "force-app/main/default/lwc/sampleCard"
+    folder.mkdir(parents=True)
+    (folder / "sampleCard.js").write_text("export default class SampleCard {}\n", encoding="utf-8")
+    (folder / "sampleCard.js-meta.xml").write_text(
+        '<LightningComponentBundle xmlns="http://soap.sforce.com/2006/04/metadata"><apiVersion>65.0</apiVersion>'
+        "</LightningComponentBundle>", encoding="utf-8")
+    report = {"runDir": str(t.root), "versions": {"code-analyzer": "0.53.0", "eslint": "0.1", "regex": "0.1"},
+              "violations": [engine_error(e) for e in failed]}
+    r = t.check(analyzer_mode="auto", runner=saved_by(report))
+    names = [x["name"] for x in r["coverage"]["not_checked"]]
+    assert r["analyzer"]["status"] == "partial" and ("LightningComponentBundle:sampleCard" not in names) is looked_into
+
+
+@pytest.mark.parametrize("mode,state", [("auto", "partial"), ("auto", "failed"), ("required", "partial"),
+                                        ("required", "failed"), ("required", "not-installed")])
+def test_a_check_without_all_its_analyzer_rules_never_ends_as_clean(tmp_path, monkeypatch, capsys, mode, state):
+    """Found in 2.0.0a30 on a Mac without Java: `No findings in scope` and exit 0, with the analyzer's findings thrown away."""
+    from torque import cli
+    t = Tree(tmp_path)
+    t.apex("SampleHelper", "/** Sample. */ public with sharing class SampleHelper { }")
+    elsewhere = {"runDir": str(t.root), "versions": {"code-analyzer": "0.53.0", "regex": "0.1", "pmd": "unknown"},
+                 "violations": [engine_error("pmd")]}
+
+    def missing(*a, **kw):
+        raise (RuntimeError("boom") if state == "failed" else adapter.NotInstalled("sf CLI not found on PATH."))
+    monkeypatch.setattr(adapter, "run_code_analyzer", saved_by(elsewhere) if state == "partial" else missing)
+    line = ["check", "metadata", str(t.root), "--analyzer", mode]
+    assert cli.main(line) == 3
+    seen = capsys.readouterr()
+    assert "No findings" not in seen.out and "not complete" in seen.out
+    wanted = ("exit 3", "--analyzer off") if mode == "auto" else ("--analyzer required: Code Analyzer",)
+    assert all(words in seen.err for words in wanted)
+    assert cli.main([*line[:-1], "off"]) == 0
+    assert "No findings in scope." in capsys.readouterr().out
+
+
+def test_an_analyzer_that_is_not_installed_is_optional_and_the_last_line_says_so(tmp_path, monkeypatch, capsys):
+    """docs/checks.md promises since 2.0.0a22 that the check goes on without it. It must not read as a full pass."""
+    from torque import cli
+    t = Tree(tmp_path)
+    t.apex("SampleHelper", "/** Sample. */ public with sharing class SampleHelper { }")
+
+    def missing(*a, **kw):
+        raise adapter.NotInstalled("sf CLI not found on PATH.")
+    monkeypatch.setattr(adapter, "run_code_analyzer", missing)
+    assert cli.main(["check", "metadata", str(t.root)]) == 0
+    seen = capsys.readouterr()
+    assert seen.out.splitlines()[-1] == "Torque's own rules only, Code Analyzer is not installed." and not seen.err
+    assert "No findings in scope" not in seen.out and "No findings from Torque's own rules." in seen.out
+    r = t.check(analyzer_mode="auto")
+    assert r["complete"] is True and r["gaps"] == [] and "Code Analyzer's rules" in r["not_checked"]
+
+
+def test_fail_on_still_wins_over_an_incomplete_automatic_run(tmp_path, monkeypatch):
+    from torque import cli
+    t = Tree(tmp_path)
+    found = see_all_data(t, 2)
+
+    def runner(workspace, output, **kw):
+        report = found(workspace, output)
+        report["violations"].append(engine_error("sfge"))
+        return report
+    monkeypatch.setattr(adapter, "run_code_analyzer", runner)
+    line = ["check", "metadata", str(t.root), "--fail-on", "error"]
+    assert cli.main(line) == 1 and cli.main([*line, "--analyzer", "required"]) == 3
